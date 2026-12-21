@@ -26,7 +26,9 @@
     "android:icons": "node scripts/force-android-icon.mjs",
     "android:apk": "npm run android:sync && node scripts/build-android-debug.mjs --skip-build",
     "android:keystore": "powershell -ExecutionPolicy Bypass -File .\\scripts\\create-release-keystore.ps1",
-    "test:device-contracts": "node scripts/test-device-contracts.mjs"
+    "test:device-contracts": "node scripts/test-device-contracts.mjs",
+    "typecheck:server": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --types node server/app.ts server/auth.ts server/db.ts 'api/[...path].ts'",
+    "db:migrate": "node scripts/migrate.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.1",
@@ -78,6 +80,7 @@
     "input-otp": "^1.4.2",
     "lucide-react": "^0.525.0",
     "next-themes": "^0.4.6",
+    "pg": "^8.23.1",
     "react": "19.2.8",
     "react-day-picker": "^9.8.0",
     "react-dom": "19.2.8",
@@ -99,8 +102,10 @@
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",
     "@capacitor/cli": "^8.5.1",
+    "@electric-sql/pglite": "^0.6.4",
     "@tailwindcss/vite": "^4.1.13",
     "@types/node": "^24",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/sql.js": "^1.4.9",
