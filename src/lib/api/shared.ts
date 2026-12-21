@@ -35,8 +35,33 @@ export async function currentUser() {
   return query<any>(db, 'SELECT id,username,name,role,active FROM users WHERE id=? AND active=1', [id])[0] ?? null
 }
 export function requireRole(user:any, roles?: string[]) { if (!user) return jsonResponse({ error:'غير مصرح' },401); if (roles && !roles.includes(user.role)) return jsonResponse({error:'صلاحية غير كافية'},403); return null }
-export async function hashPin(pin:string,salt:string){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${salt}:${pin}`));return `${salt}:${[...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,'0')).join('')}`}
-export async function verifyPin(pin:string,stored:string){const [salt,hash]=String(stored||'').split(':');if(!salt||!hash)return false;return (await hashPin(pin,salt)).split(':')[1]===hash}
+// PIN hashing: PBKDF2-HMAC-SHA256, 210k iterations (a 4-digit PIN has only
+// 10k possibilities, so a fast hash like plain SHA-256 falls instantly if the
+// device database leaks). Format: pbkdf2:<iterations>:<salt>:<hash>.
+// Legacy "salt:sha256hex" hashes still verify so existing users keep working;
+// they are upgraded the next time the PIN is set.
+const PBKDF2_ITERATIONS = 210_000
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,'0')).join('')
+async function pbkdf2(pin:string,salt:string,iterations:number){
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits(
+    { name:'PBKDF2', hash:'SHA-256', salt:new TextEncoder().encode(salt), iterations }, key, 256)
+  return hex(bits)
+}
+export async function hashPin(pin:string,salt:string){
+  return `pbkdf2:${PBKDF2_ITERATIONS}:${salt}:${await pbkdf2(pin,salt,PBKDF2_ITERATIONS)}`
+}
+export async function verifyPin(pin:string,stored:string){
+  const parts = String(stored||'').split(':')
+  if (parts[0]==='pbkdf2' && parts.length===4) {
+    const attempt = await pbkdf2(pin, parts[2], Number(parts[1]) || PBKDF2_ITERATIONS)
+    return attempt === parts[3]
+  }
+  const [salt,hash] = parts
+  if(!salt||!hash) return false
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${pin}`))
+  return hex(d) === hash
+}
 export function randSalt(){return crypto.randomUUID().replaceAll('-','')}
 export function serializeSaleById(db:Database, saleId:string){
   const sale=query<any>(db,'SELECT s.*,c.name customerName,c.phone customerPhone FROM sales s LEFT JOIN customers c ON c.id=s.customer_id WHERE s.id=?',[saleId])[0]
