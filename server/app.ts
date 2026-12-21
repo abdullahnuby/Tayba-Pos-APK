@@ -13,7 +13,7 @@ const json = (body: Json, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 const err = (message: string, status = 400) => json({ error: message }, status)
 // Throw inside a transaction so partial writes roll back instead of committing.
-class HttpError extends Error { constructor(message: string, public status = 400) { super(message) } }
+class HttpError extends Error { constructor(message: string, public status = 400, public extra: Record<string, any> = {}) { super(message) } }
 function fail(message: string, status = 400): never { throw new HttpError(message, status) }
 
 const money = (v: unknown) => Math.round(Number(v || 0) * 100) / 100
@@ -208,7 +208,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
            COALESCE(json_agg(json_build_object(
              'id', v.id, 'sku', v.sku, 'barcode', v.barcode, 'size', v.size, 'color', v.color,
              'costPrice', v.cost_price, 'sellPrice', v.sell_price, 'minQuantity', v.min_quantity,
-             'reorderQty', 10, 'baseUnit', v.base_unit, 'purchaseUnit', v.purchase_unit,
+             'reorderQty', 10, 'material', v.material, 'baseUnit', v.base_unit, 'purchaseUnit', v.purchase_unit,
              'purchaseUnitFactor', v.purchase_unit_factor, 'saleUnit', v.sale_unit,
              'saleUnitFactor', v.sale_unit_factor, 'quarterDozenPrice', v.quarter_dozen_price,
              'halfDozenPrice', v.half_dozen_price, 'dozenPrice', v.dozen_price,
@@ -221,8 +221,8 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
          LEFT JOIN branch_inventory bi ON bi.variant_id = v.id AND bi.branch_id = $1
          WHERE ($2 = '' OR pr.name ILIKE '%' || $2 || '%' OR v.sku ILIKE '%' || $2 || '%' OR v.barcode = $2)
          GROUP BY pr.id, c.name, b.name
-         ORDER BY pr.name LIMIT 500`,
-        [branchId, q],
+         ORDER BY pr.name LIMIT $3`,
+        [branchId, q, Math.min(1000, Math.max(1, Math.trunc(Number(u.searchParams.get('pageSize')) || 500)))],
       )
       const items = rows.map((r: any) => ({
         ...aliasRow(r),
@@ -231,6 +231,10 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         variants: (r.variants || []).map((v: any) => ({
           ...v,
           costPrice: Number(v.costPrice || 0), sellPrice: Number(v.sellPrice || 0),
+          quarterDozenPrice: v.quarterDozenPrice == null ? null : Number(v.quarterDozenPrice),
+          halfDozenPrice: v.halfDozenPrice == null ? null : Number(v.halfDozenPrice),
+          dozenPrice: v.dozenPrice == null ? null : Number(v.dozenPrice),
+          minQuantity: Number(v.minQuantity || 0), material: v.material ?? null,
           quantity: Number(v.quantity || 0),
           product: { id: r.id, name: r.name },
         })),
@@ -257,10 +261,17 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
           const sku = String(v.sku || '').trim() ||
             `TAYBA-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`
           const variant = (await tx.query(
-            `INSERT INTO product_variants(product_id, sku, barcode, size, color, cost_price, sell_price, min_quantity)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+            `INSERT INTO product_variants(product_id, sku, barcode, size, color, cost_price, sell_price, min_quantity,
+               base_unit, purchase_unit, purchase_unit_factor, sale_unit, sale_unit_factor,
+               quarter_dozen_price, half_dozen_price, dozen_price)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
             [product.id, sku, v.barcode || null, v.size || null, v.color || null,
-             money(v.costPrice), money(v.sellPrice), Math.max(0, Math.trunc(Number(v.minQuantity ?? 5)))],
+             money(v.costPrice), money(v.sellPrice), Math.max(0, Math.trunc(Number(v.minQuantity ?? 5))),
+             v.baseUnit || 'piece', v.purchaseUnit || 'piece', Math.max(1, Math.trunc(Number(v.purchaseUnitFactor) || 1)),
+             v.saleUnit || 'piece', Math.max(1, Math.trunc(Number(v.saleUnitFactor) || 1)),
+             v.quarterDozenPrice == null || v.quarterDozenPrice === '' ? null : money(v.quarterDozenPrice),
+             v.halfDozenPrice == null || v.halfDozenPrice === '' ? null : money(v.halfDozenPrice),
+             v.dozenPrice == null || v.dozenPrice === '' ? null : money(v.dozenPrice)],
           ))[0]
           const qty = Math.max(0, Math.trunc(Number(v.quantity || 0)))
           await tx.query(
@@ -279,10 +290,28 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     // ---- parties --------------------------------------------------------
     if ((p === '/customers' || p === '/suppliers') && method === 'GET') {
       const q = (u.searchParams.get('q') || '').trim()
-      return json(await db.query(
-        `SELECT * FROM ${p.slice(1)}
-         WHERE ($1 = '' OR name ILIKE '%' || $1 || '%' OR phone ILIKE '%' || $1 || '%')
-         ORDER BY name LIMIT 500`, [q]))
+      const isCust = p === '/customers'
+      const rows = await db.query(
+        isCust
+          ? `SELECT c.*,
+               (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id AND s.status='completed') AS sales_count,
+               (SELECT COALESCE(SUM(total),0) FROM sales s WHERE s.customer_id = c.id AND s.status='completed') AS total_purchases,
+               (SELECT COALESCE(SUM(amount),0) FROM customer_payments cp WHERE cp.customer_id = c.id) AS total_paid
+             FROM customers c
+             WHERE ($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.phone ILIKE '%' || $1 || '%')
+             ORDER BY c.name LIMIT 500`
+          : `SELECT sp.*,
+               (SELECT COUNT(*)::int FROM purchases pu WHERE pu.supplier_id = sp.id) AS purchases_count,
+               (SELECT COALESCE(SUM(total),0) FROM purchases pu WHERE pu.supplier_id = sp.id) AS total_purchases,
+               (SELECT COALESCE(SUM(amount),0) FROM supplier_payments pay WHERE pay.supplier_id = sp.id) AS total_paid
+             FROM suppliers sp
+             WHERE ($1 = '' OR sp.name ILIKE '%' || $1 || '%' OR sp.phone ILIKE '%' || $1 || '%')
+             ORDER BY sp.name LIMIT 500`, [q])
+      return json(rows.map((r: any) => ({ ...aliasRow(r),
+        balance: Number(r.balance || 0),
+        totalPurchases: Number(r.total_purchases || 0),
+        totalPaid: Number(r.total_paid || 0),
+        _count: isCust ? { sales: Number(r.sales_count || 0) } : { purchases: Number(r.purchases_count || 0) } })))
     }
     if ((p === '/customers' || p === '/suppliers') && method === 'POST') {
       const name = String(body.name || '').trim()
@@ -297,18 +326,34 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     if (p === '/register-sessions' && method === 'GET') {
       const bad = needBranch(); if (bad) return bad
       const rows = await db.query(
-        `SELECT rs.*, u.name AS user_name FROM register_sessions rs
+        `SELECT rs.*, u.name AS user_name,
+           COALESCE((SELECT SUM(total) FILTER (WHERE payment_method='cash') FROM sales WHERE register_session_id = rs.id AND status='completed'),0) AS cash_sales,
+           COALESCE((SELECT SUM(total) FILTER (WHERE payment_method='card') FROM sales WHERE register_session_id = rs.id AND status='completed'),0) AS card_sales,
+           COALESCE((SELECT SUM(total) FILTER (WHERE payment_method='transfer') FROM sales WHERE register_session_id = rs.id AND status='completed'),0) AS transfer_sales
+         FROM register_sessions rs
          JOIN users u ON u.id = rs.user_id
-         WHERE rs.branch_id = $1 ORDER BY rs.opened_at DESC LIMIT 100`, [branchId])
-      return json({ items: aliasRows(rows), total: rows.length })
+         WHERE rs.branch_id = $1 AND ($2 OR rs.user_id = $3)
+         ORDER BY rs.opened_at DESC LIMIT 100`, [branchId, isManager, user.id])
+      const items = rows.map((r: any) => ({ ...aliasRow(r),
+        cashSales: money(r.cash_sales), cardSales: money(r.card_sales), transferSales: money(r.transfer_sales),
+        user: { id: r.user_id, name: r.user_name || '' } }))
+      return json({ items, total: items.length })
     }
     if (p === '/register-sessions' && method === 'POST') {
       const bad = needBranch(); if (bad) return bad
+      if (body.pin !== undefined && body.pin !== '') {
+        const me = (await db.query('SELECT pin_hash FROM users WHERE id = $1', [user.id]))[0]
+        if (!me || !verifyPin(String(body.pin), me.pin_hash)) fail('PIN غير صحيح', 403)
+      }
+      const existing = (await db.query(
+        `SELECT id FROM register_sessions WHERE user_id = $1 AND branch_id = $2 AND status = 'open'`,
+        [user.id, branchId]))[0]
+      if (existing) fail('عندك وردية مفتوحة بالفعل', 409)
       const rows = await db.query(
         `INSERT INTO register_sessions(branch_id, user_id, opening_float)
          VALUES ($1,$2,$3) RETURNING *`,
         [branchId, user.id, money(body.openingFloat)])
-      return json(rows[0], 201)
+      return json(aliasRow(rows[0]), 201)
     }
     const closeMatch = p.match(/^\/register-sessions\/([0-9a-f-]{36})\/close$/i)
     if (closeMatch && method === 'POST') {
@@ -335,11 +380,25 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     // ---- sales ----------------------------------------------------------
     if (p === '/sales' && method === 'GET') {
       const bad = needBranch(); if (bad) return bad
+      const status = u.searchParams.get('status') || ''
+      const from = u.searchParams.get('from') || ''
+      const to = u.searchParams.get('to') || ''
+      const search = (u.searchParams.get('search') || u.searchParams.get('q') || '').trim()
+      const limit = Math.min(1000, Math.max(1, Math.trunc(Number(u.searchParams.get('pageSize')) || 200)))
       const rows = await db.query(
-        `SELECT s.*, c.name AS customer_name, c.phone AS customer_phone FROM sales s
+        `SELECT s.*, c.name AS customer_name, c.phone AS customer_phone, usr.name AS user_name,
+           (SELECT COUNT(*)::int FROM sale_items si WHERE si.sale_id = s.id) AS items_count
+         FROM sales s
          LEFT JOIN customers c ON c.id = s.customer_id
-         WHERE s.branch_id = $1 ORDER BY s.created_at DESC LIMIT 200`, [branchId])
-      const items = rows.map((r: any) => ({ ...aliasRow(r),
+         LEFT JOIN users usr ON usr.id = s.user_id
+         WHERE s.branch_id = $1
+           AND ($2 = '' OR s.status = $2)
+           AND ($3 = '' OR (s.created_at AT TIME ZONE 'Africa/Cairo')::date >= $3::date)
+           AND ($4 = '' OR (s.created_at AT TIME ZONE 'Africa/Cairo')::date <= $4::date)
+           AND ($5 = '' OR s.invoice_no ILIKE '%' || $5 || '%' OR c.name ILIKE '%' || $5 || '%')
+         ORDER BY s.created_at DESC LIMIT $6`, [branchId, status, from, to, search, limit])
+      const items = rows.map((r: any) => ({ ...aliasRow(r), itemsCount: r.items_count,
+        user: { name: r.user_name || '' },
         customer: r.customer_id ? { name: r.customer_name || '', phone: r.customer_phone || null } : null, items: [] }))
       return json({ items, total: items.length })
     }
@@ -357,13 +416,20 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey
         ? body.idempotencyKey.slice(0, 128) : null
 
-      // merge duplicate variants, validate quantities
-      const merged = new Map<string, number>()
+      const isDraft = body.status === 'draft'
+      // Merge only identical variant+pack factor: a dozen line must keep its
+      // pack price instead of collapsing into piece pricing.
+      const merged = new Map<string, { variantId: string; qty: number; factor: number }>()
       for (const it of items) {
         if (!isUuid(it.variantId)) fail('صنف غير صالح في الفاتورة')
         const qty = Math.trunc(Number(it.quantity))
+        const factor = [1, 3, 6, 12].includes(Math.trunc(Number(it.factor))) ? Math.trunc(Number(it.factor)) : 1
         if (!Number.isFinite(qty) || qty <= 0) fail('كمية غير صالحة')
-        merged.set(it.variantId, (merged.get(it.variantId) || 0) + qty)
+        if (qty % factor !== 0) fail('كمية وحدة الدستة غير صحيحة')
+        const key = `${it.variantId}::${factor}`
+        const cur = merged.get(key)
+        if (cur) cur.qty += qty
+        else merged.set(key, { variantId: it.variantId, qty, factor })
       }
 
       return await db.tx(async (tx) => {
@@ -371,7 +437,19 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
           const prev = await tx.query(
             'SELECT * FROM sales WHERE branch_id = $1 AND idempotency_key = $2',
             [branchId, idempotencyKey])
-          if (prev.length) return json({ ...prev[0], duplicate: true })
+          if (prev.length) {
+            const prevItems = await tx.query(
+              `SELECT si.*, v.sku, v.size, v.color, pr.name AS product_name
+               FROM sale_items si JOIN product_variants v ON v.id = si.variant_id
+               JOIN products pr ON pr.id = v.product_id WHERE si.sale_id = $1`, [prev[0].id])
+            const prevCustomer = prev[0].customer_id
+              ? (await tx.query('SELECT name, phone FROM customers WHERE id = $1', [prev[0].customer_id]))[0]
+              : null
+            return json({ ...aliasRow(prev[0]), duplicate: true, customer: prevCustomer || null,
+              items: prevItems.map((r: any) => ({ id: r.id, variantId: r.variant_id, quantity: Number(r.quantity),
+                unitPrice: Number(r.unit_price), total: Number(r.total),
+                variant: { sku: r.sku, size: r.size, color: r.color, product: { name: r.product_name } } })) })
+          }
         }
         const session = (await tx.query(
           `SELECT * FROM register_sessions
@@ -382,58 +460,83 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         // Prices and cost come from the database, never from the client.
         let subtotal = 0
         const lines: any[] = []
-        for (const [variantId, qty] of [...merged.entries()].sort()) {
+        for (const { variantId, qty, factor } of [...merged.values()].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
           const v = (await tx.query(
-            'SELECT * FROM product_variants WHERE id = $1', [variantId]))[0]
+            `SELECT v.*, pr.name AS product_name FROM product_variants v
+             JOIN products pr ON pr.id = v.product_id WHERE v.id = $1`, [variantId]))[0]
           if (!v) fail('صنف غير موجود', 404)
-          const dec = await tx.query(
-            `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-             WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3
-             RETURNING quantity`,
-            [branchId, variantId, qty])
-          if (!dec.length) fail(`المخزون لا يكفي للصنف ${v.sku}`, 409)
-          const unitPrice = money(v.sell_price)
-          subtotal = money(subtotal + unitPrice * qty)
-          lines.push({ variantId, qty, unitPrice, unitCost: money(v.cost_price), total: money(unitPrice * qty) })
+          if (!isDraft) {
+            const dec = await tx.query(
+              `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
+               WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3
+               RETURNING quantity`,
+              [branchId, variantId, qty])
+            if (!dec.length) fail(`المخزون لا يكفي للصنف ${v.sku}`, 409)
+          }
+          const packPrice = factor === 3 ? v.quarter_dozen_price
+            : factor === 6 ? v.half_dozen_price
+            : factor === 12 ? v.dozen_price : null
+          const lineTotal = factor > 1 && packPrice != null
+            ? money(Number(packPrice) * (qty / factor))
+            : money(Number(v.sell_price) * qty)
+          const unitPrice = money(lineTotal / qty)
+          subtotal = money(subtotal + lineTotal)
+          lines.push({ variantId, qty, factor, unitPrice, unitCost: money(v.cost_price), total: lineTotal, sku: v.sku, size: v.size, color: v.color, productName: v.product_name })
         }
         if (discount < 0 || discount > subtotal) fail('خصم غير صالح')
-        if (!isManager && subtotal > 0 && discount / subtotal > 0.05)
-          fail('خصم أكبر من 5% يحتاج مديرًا', 403)
+        if (!isManager && !isDraft && subtotal > 0 && discount / subtotal > 0.05) {
+          const mgr = body.managerUsername
+            ? (await tx.query('SELECT * FROM users WHERE username = $1 AND active', [String(body.managerUsername).trim().toLowerCase()]))[0]
+            : null
+          const approved = mgr && ['admin', 'manager'].includes(mgr.role) &&
+            verifyPin(String(body.managerPin || ''), mgr.pin_hash)
+          if (!approved) {
+            throw new HttpError('خصم أكبر من 5% يحتاج موافقة المدير', 403, { needsManagerApproval: true })
+          }
+        }
         const total = money(subtotal - discount)
-        if (paymentMethod !== 'credit' && paid < total) fail('المبلغ المدفوع أقل من الإجمالي')
-        const change = paymentMethod === 'cash' ? money(Math.max(0, paid - total)) : 0
+        if (!isDraft && paymentMethod !== 'credit' && paid < total) fail('المبلغ المدفوع أقل من الإجمالي')
+        const change = !isDraft && paymentMethod === 'cash' ? money(Math.max(0, paid - total)) : 0
 
         const branch = (await tx.query('SELECT code FROM branches WHERE id = $1', [branchId]))[0]
         const invoiceNo = await nextInvoiceNo(tx, branchId!, branch.code, 'sale', 'S')
         const sale = (await tx.query(
           `INSERT INTO sales(branch_id, invoice_no, user_id, customer_id, register_session_id,
-             subtotal, discount, total, paid, change_amount, payment_method, notes, idempotency_key)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+             subtotal, discount, total, paid, change_amount, payment_method, notes, idempotency_key, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
           [branchId, invoiceNo, user.id, customerId, session.id, subtotal, discount, total,
-           paymentMethod === 'credit' ? 0 : paid, change, paymentMethod, body.notes || null, idempotencyKey],
+           isDraft || paymentMethod === 'credit' ? 0 : paid, change, paymentMethod, body.notes || null, idempotencyKey,
+           isDraft ? 'draft' : 'completed'],
         ))[0]
         for (const l of lines) {
-          await tx.query(
+          const inserted = await tx.query(
             `INSERT INTO sale_items(sale_id, variant_id, quantity, unit_price, unit_cost, total)
-             VALUES ($1,$2,$3,$4,$5,$6)`,
+             VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
             [sale.id, l.variantId, l.qty, l.unitPrice, l.unitCost, l.total])
-          await tx.query(
+          l.id = inserted[0]?.id
+          if (!isDraft) await tx.query(
             `INSERT INTO stock_movements(branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
              VALUES ($1,$2,'SALE',$3,'sale',$4,$5)`,
             [branchId, l.variantId, -l.qty, sale.id, user.id])
         }
-        if (paymentMethod === 'cash') {
+        if (!isDraft && paymentMethod === 'cash') {
           await tx.query(
             `INSERT INTO cash_ledger(branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in)
              VALUES ($1,$2,$3,'SALE','sale',$4,$5)`,
             [branchId, session.id, user.id, sale.id, total])
         }
-        if (paymentMethod === 'credit') {
+        if (!isDraft && paymentMethod === 'credit') {
           await tx.query('UPDATE customers SET balance = balance + $2, updated_at = now() WHERE id = $1',
             [customerId, total])
         }
         await audit(tx, user, 'create', 'sale', sale.id, { invoiceNo, total })
-        return json({ ...sale, items: lines }, 201)
+        const customer = customerId
+          ? (await tx.query('SELECT name, phone FROM customers WHERE id = $1', [customerId]))[0]
+          : null
+        return json({ ...aliasRow(sale), customer: customer || null,
+          items: lines.map((l: any) => ({ id: l.id, variantId: l.variantId, quantity: l.qty,
+            unitPrice: l.unitPrice, unitCost: l.unitCost, total: l.total,
+            variant: { sku: l.sku, size: l.size, color: l.color, product: { name: l.productName } } })) }, 201)
       })
     }
 
@@ -444,7 +547,18 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         `SELECT pu.*, s.name AS supplier_name FROM purchases pu
          JOIN suppliers s ON s.id = pu.supplier_id
          WHERE pu.branch_id = $1 ORDER BY pu.created_at DESC LIMIT 200`, [branchId])
-      return json({ items: aliasRows(rows), total: rows.length })
+      const out = []
+      for (const r of rows) {
+        const its = await db.query(
+          `SELECT pi.*, v.sku, v.size, v.color, pr.name AS product_name
+           FROM purchase_items pi JOIN product_variants v ON v.id = pi.variant_id
+           JOIN products pr ON pr.id = v.product_id WHERE pi.purchase_id = $1`, [r.id])
+        out.push({ ...aliasRow(r), taxAmount: 0, supplier: { name: r.supplier_name || '' },
+          items: its.map((i: any) => ({ id: i.id, variantId: i.variant_id, quantity: Number(i.quantity),
+            unitCost: Number(i.unit_cost), total: Number(i.total),
+            variant: { sku: i.sku, size: i.size, color: i.color, product: { name: i.product_name } } })) })
+      }
+      return json({ items: out, total: out.length })
     }
     if (p === '/purchases' && method === 'POST') {
       if (!isManager) fail('صلاحية غير كافية', 403)
@@ -461,17 +575,21 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
           const prev = await tx.query(
             'SELECT * FROM purchases WHERE branch_id = $1 AND idempotency_key = $2',
             [branchId, idempotencyKey])
-          if (prev.length) return json({ ...prev[0], duplicate: true })
+          if (prev.length) return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
         }
         let subtotal = 0
         const lines: any[] = []
         for (const it of items) {
           if (!isUuid(it.variantId)) fail('صنف غير صالح')
           const qty = Math.trunc(Number(it.quantity))
-          const unitCost = money(it.unitCost)
-          if (qty <= 0 || unitCost < 0) fail('كمية أو تكلفة غير صالحة')
-          subtotal = money(subtotal + qty * unitCost)
-          lines.push({ variantId: it.variantId, qty, unitCost, total: money(qty * unitCost) })
+          const factor = Math.max(1, Math.trunc(Number(it.unitFactor) || 1))
+          const enteredQty = Number(it.enteredQuantity) > 0 ? Number(it.enteredQuantity) : qty / factor
+          const enteredUnitCost = money(it.unitCost)
+          if (qty <= 0 || enteredUnitCost < 0) fail('كمية أو تكلفة غير صالحة')
+          const lineTotal = money(enteredQty * enteredUnitCost)
+          const unitCost = money(lineTotal / qty)
+          subtotal = money(subtotal + lineTotal)
+          lines.push({ variantId: it.variantId, qty, unitCost, total: lineTotal })
         }
         if (discount < 0 || discount > subtotal) fail('خصم غير صالح')
         const total = money(subtotal - discount)
@@ -511,7 +629,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
           await tx.query('UPDATE suppliers SET balance = balance + $2, updated_at = now() WHERE id = $1',
             [body.supplierId, due])
         await audit(tx, user, 'create', 'purchase', purchase.id, { invoiceNo, total })
-        return json({ ...purchase, items: lines }, 201)
+        return json({ ...aliasRow(purchase), taxAmount: 0, items: lines.map((l: any) => ({ variantId: l.variantId, quantity: l.qty, unitCost: l.unitCost, total: l.total })) }, 201)
       })
     }
 
@@ -530,7 +648,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
           const prev = await tx.query(
             'SELECT * FROM sale_returns WHERE branch_id = $1 AND idempotency_key = $2',
             [branchId, idempotencyKey])
-          if (prev.length) return json({ ...prev[0], duplicate: true })
+          if (prev.length) return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
         }
         const sale = (await tx.query('SELECT * FROM sales WHERE id = $1 FOR UPDATE', [body.saleId]))[0]
         if (!sale || sale.branch_id !== branchId) fail('الفاتورة غير موجودة في هذا الفرع', 404)
@@ -622,7 +740,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         if (idempotencyKey) {
           const prev = await tx.query(
             `SELECT * FROM ${payTable} WHERE idempotency_key = $1`, [idempotencyKey])
-          if (prev.length) return json({ ...prev[0], duplicate: true })
+          if (prev.length) return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
         }
         const party = (await tx.query(`SELECT * FROM ${table} WHERE id = $1 FOR UPDATE`, [partyId]))[0]
         if (!party) fail('غير موجود', 404)
@@ -672,24 +790,44 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
 
     if (p === '/dashboard/stats' && method === 'GET') {
       const bad = needBranch(); if (bad) return bad
-      const [today] = await db.query(
-        `SELECT COALESCE(SUM(total),0) AS sales_total, COUNT(*)::int AS invoices
-         FROM sales WHERE branch_id = $1 AND status = 'completed'
-           AND (created_at AT TIME ZONE 'Africa/Cairo')::date = $2::date`,
-        [branchId, cairoDate()])
-      const [low] = await db.query(
-        `SELECT COUNT(*)::int AS low_stock FROM branch_inventory bi
-         JOIN product_variants v ON v.id = bi.variant_id
-         WHERE bi.branch_id = $1 AND bi.quantity <= v.min_quantity`, [branchId])
-      const [debts] = await db.query(
-        `SELECT (SELECT COALESCE(SUM(balance),0) FROM customers WHERE balance > 0) AS customer_debt,
-                (SELECT COALESCE(SUM(balance),0) FROM suppliers WHERE balance > 0) AS supplier_debt`)
-      const [methods] = await db.query(
-        `SELECT COALESCE(SUM(total) FILTER (WHERE payment_method='cash'),0) AS cash,
+      const from = u.searchParams.get('from') || cairoDate()
+      const to = u.searchParams.get('to') || cairoDate()
+      const [period] = await db.query(
+        `SELECT COALESCE(SUM(total),0) AS sales_total, COUNT(*)::int AS invoices,
+           COALESCE(SUM(total) FILTER (WHERE payment_method='cash'),0) AS cash,
            COALESCE(SUM(total) FILTER (WHERE payment_method='card'),0) AS card,
            COALESCE(SUM(total) FILTER (WHERE payment_method='transfer'),0) AS transfer
          FROM sales WHERE branch_id = $1 AND status = 'completed'
-           AND (created_at AT TIME ZONE 'Africa/Cairo')::date = $2::date`, [branchId, cairoDate()])
+           AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date`,
+        [branchId, from, to])
+      const [profit] = await db.query(
+        `SELECT COALESCE(SUM(si.quantity * (si.unit_price - si.unit_cost)),0) AS gross,
+           (SELECT COALESCE(SUM(amount),0) FROM expenses
+             WHERE branch_id = $1
+               AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS expenses
+         FROM sale_items si JOIN sales s ON s.id = si.sale_id
+         WHERE s.branch_id = $1 AND s.status = 'completed'
+           AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date`,
+        [branchId, from, to])
+      const [stock] = await db.query(
+        `SELECT COUNT(*) FILTER (WHERE bi.quantity <= v.min_quantity)::int AS low_stock,
+           COUNT(*) FILTER (WHERE bi.quantity = 0)::int AS out_of_stock,
+           COALESCE(SUM(bi.quantity * v.cost_price),0) AS inventory_value,
+           COALESCE(SUM(bi.quantity * v.sell_price),0) AS retail_value
+         FROM branch_inventory bi
+         JOIN product_variants v ON v.id = bi.variant_id
+         WHERE bi.branch_id = $1`, [branchId])
+      const lowList = await db.query(
+        `SELECT v.id, pr.name, v.sku, bi.quantity, v.min_quantity, c.name AS category
+         FROM branch_inventory bi
+         JOIN product_variants v ON v.id = bi.variant_id
+         JOIN products pr ON pr.id = v.product_id
+         LEFT JOIN categories c ON c.id = pr.category_id
+         WHERE bi.branch_id = $1 AND bi.quantity <= v.min_quantity
+         ORDER BY bi.quantity ASC LIMIT 20`, [branchId])
+      const [debts] = await db.query(
+        `SELECT (SELECT COALESCE(SUM(balance),0) FROM customers WHERE balance > 0) AS customer_debt,
+                (SELECT COALESCE(SUM(balance),0) FROM suppliers WHERE balance > 0) AS supplier_debt`)
       const recent = await db.query(
         `SELECT s.*, COALESCE(c.name,'عميل نقدي') AS customer_name,
            (SELECT COUNT(*)::int FROM sale_items si WHERE si.sale_id = s.id) AS items_count
@@ -703,22 +841,35 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
          JOIN product_variants v ON v.id = si.variant_id
          JOIN products pr ON pr.id = v.product_id
          WHERE s.branch_id = $1 AND s.status = 'completed'
-         GROUP BY pr.name, v.sku ORDER BY revenue DESC LIMIT 5`, [branchId])
+           AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         GROUP BY pr.name, v.sku ORDER BY revenue DESC LIMIT 5`, [branchId, from, to])
+      const trend = await db.query(
+        `SELECT (created_at AT TIME ZONE 'Africa/Cairo')::date AS day,
+           COALESCE(SUM(total),0) AS sales
+         FROM sales WHERE branch_id = $1 AND status = 'completed'
+           AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         GROUP BY day ORDER BY day`, [branchId, from, to])
+      const gross = money(profit.gross), expenses = money(profit.expenses)
+      const inventoryValue = money(stock.inventory_value), retailValue = money(stock.retail_value)
+      const lowMapped = lowList.map((r: any) => ({ id: r.id, name: r.name, sku: r.sku,
+        quantity: Number(r.quantity), minQuantity: Number(r.min_quantity), reorderQty: 10,
+        suggestedOrder: Math.max(10, Number(r.min_quantity) * 2 - Number(r.quantity)), category: r.category }))
       return json({
-        today, lowStock: low.low_stock, ...debts,
-        from: cairoDate(), to: cairoDate(),
-        todaySales: money(today.sales_total), todaySalesCount: today.invoices,
-        todayGrossProfit: 0, todayNetProfit: 0, todayProfit: 0, todayExpenses: 0,
-        lowStockCount: low.low_stock, outOfStockCount: 0,
-        inventoryValue: 0, retailValue: 0, potentialProfit: 0,
+        from, to,
+        todaySales: money(period.sales_total), todaySalesCount: period.invoices,
+        todayGrossProfit: gross, todayNetProfit: money(gross - expenses), todayProfit: money(gross - expenses),
+        todayExpenses: expenses,
+        lowStockCount: stock.low_stock, outOfStockCount: stock.out_of_stock,
+        inventoryValue, retailValue, potentialProfit: money(retailValue - inventoryValue),
         customerBalance: money(debts.customer_debt), supplierBalance: money(debts.supplier_debt),
-        periodNetSales: money(today.sales_total), periodGrossProfit: 0,
-        periodNetProfit: 0, periodExpenses: 0,
-        salesTrend: [], lowStockList: [], reorderList: [],
+        periodNetSales: money(period.sales_total), periodGrossProfit: gross,
+        periodNetProfit: money(gross - expenses), periodExpenses: expenses,
+        salesTrend: trend.map((r: any) => ({ date: String(r.day).slice(0, 10), label: String(r.day).slice(5, 10), sales: money(r.sales), profit: 0 })),
+        lowStockList: lowMapped, reorderList: lowMapped,
         topProducts: top.map((r: any) => ({ name: r.name, sku: r.sku, qty: Number(r.qty),
           revenue: money(r.revenue), profit: money(r.profit) })),
         recentSales: recent.map((r: any) => ({ ...aliasRow(r), itemsCount: r.items_count })),
-        todayByMethod: { cash: money(methods.cash), card: money(methods.card), transfer: money(methods.transfer) },
+        todayByMethod: { cash: money(period.cash), card: money(period.card), transfer: money(period.transfer) },
       })
     }
 
@@ -757,11 +908,14 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     }
     if (p === '/store-settings' && (method === 'POST' || method === 'PATCH')) {
       if (!isManager) fail('صلاحية غير كافية', 403)
-      for (const [k, v] of Object.entries(body || {})) {
-        if (typeof v !== 'string' && typeof v !== 'number') continue
+      const input = (body && typeof body.settings === 'object' && body.settings) ? body.settings : (body || {})
+      for (const [k, v] of Object.entries(input)) {
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k)) continue
+        const value = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+          ? String(v) : JSON.stringify(v)
         await db.query(
           `INSERT INTO settings(key, value) VALUES ($1,$2)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [k, String(v)])
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [k, value])
       }
       return json({ ok: true })
     }
@@ -826,6 +980,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       return json({ ...aliasRow(sale),
         customer: sale.customer_id ? { name: sale.customer_name || '', phone: sale.customer_phone || null } : null,
         items: items.map((r: any) => ({ id: r.id, variantId: r.variant_id, quantity: Number(r.quantity),
+          product_name: r.product_name, sku: r.sku,
           unitPrice: Number(r.unit_price), unitCost: Number(r.unit_cost), total: Number(r.total),
           variant: { sku: r.sku, size: r.size, color: r.color, product: { name: r.product_name } } })) })
     }
@@ -845,7 +1000,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     }
     if (p === '/cash-movements' && method === 'POST') {
       const amount = money(body.amount)
-      const type = body.type === 'out' || body.entryType === 'CASH_OUT' ? 'CASH_OUT' : 'CASH_IN'
+      const type = body.direction === 'out' || body.type === 'out' || body.entryType === 'CASH_OUT' ? 'CASH_OUT' : 'CASH_IN'
       if (amount <= 0) fail('مبلغ غير صالح')
       const session = (await db.query(
         `SELECT id FROM register_sessions WHERE user_id = $1 AND branch_id = $2 AND status='open'`,
@@ -864,11 +1019,14 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       return await db.tx(async (tx) => {
         for (const it of items) {
           if (!isUuid(it.variantId)) fail('صنف غير صالح')
-          const actual = Math.max(0, Math.trunc(Number(it.actualQuantity ?? it.quantity ?? 0)))
+          const hasDelta = it.quantityChange !== undefined && it.quantityChange !== null
+          const delta = Math.trunc(Number(it.quantityChange || 0))
           const cur = (await tx.query(
             `SELECT quantity FROM branch_inventory WHERE branch_id=$1 AND variant_id=$2 FOR UPDATE`,
             [branchId, it.variantId]))[0]
           const before = Number(cur?.quantity || 0)
+          const actual = hasDelta ? Math.max(0, before + delta)
+            : Math.max(0, Math.trunc(Number(it.actualQuantity ?? it.quantity ?? before)))
           await tx.query(
             `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
              ON CONFLICT (branch_id, variant_id)
@@ -880,7 +1038,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
             [branchId, it.variantId, actual - before, user.id])
         }
         await audit(tx, user, 'stocktake', 'inventory', null, { count: items.length })
-        return json({ ok: true, count: items.length })
+        return json({ ok: true, count: items.length, applied: items.length })
       })
     }
 
@@ -927,9 +1085,21 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
           if (isUuid(v.id)) {
             await tx.query(
               `UPDATE product_variants SET size=$2, color=$3, cost_price=$4, sell_price=$5,
-                 min_quantity=$6, updated_at=now() WHERE id=$1`,
+                 min_quantity=$6, barcode=COALESCE($7, barcode),
+                 base_unit=COALESCE($8, base_unit), purchase_unit=COALESCE($9, purchase_unit),
+                 purchase_unit_factor=COALESCE($10, purchase_unit_factor),
+                 sale_unit=COALESCE($11, sale_unit), sale_unit_factor=COALESCE($12, sale_unit_factor),
+                 quarter_dozen_price=$13, half_dozen_price=$14, dozen_price=$15,
+                 updated_at=now() WHERE id=$1`,
               [v.id, v.size || null, v.color || null, money(v.costPrice), money(v.sellPrice),
-               Math.max(0, Math.trunc(Number(v.minQuantity ?? 5)))])
+               Math.max(0, Math.trunc(Number(v.minQuantity ?? 5))), v.barcode || null,
+               v.baseUnit || null, v.purchaseUnit || null,
+               v.purchaseUnitFactor == null ? null : Math.max(1, Math.trunc(Number(v.purchaseUnitFactor) || 1)),
+               v.saleUnit || null,
+               v.saleUnitFactor == null ? null : Math.max(1, Math.trunc(Number(v.saleUnitFactor) || 1)),
+               v.quarterDozenPrice == null || v.quarterDozenPrice === '' ? null : money(v.quarterDozenPrice),
+               v.halfDozenPrice == null || v.halfDozenPrice === '' ? null : money(v.halfDozenPrice),
+               v.dozenPrice == null || v.dozenPrice === '' ? null : money(v.dozenPrice)])
           }
         }
         return json(aliasRow(rows[0]))
@@ -937,9 +1107,236 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     }
 
 
+    // ---- missing UI endpoints: voids, payments list, reports, users ----
+    const purchaseMatch = p.match(/^\/purchases\/([0-9a-f-]{36})$/i)
+    if (purchaseMatch && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      return await db.tx(async (tx) => {
+        const pu = (await tx.query('SELECT * FROM purchases WHERE id=$1 FOR UPDATE', [purchaseMatch[1]]))[0]
+        if (!pu) fail('فاتورة الشراء غير موجودة', 404)
+        if (pu.status === 'voided') fail('الفاتورة ملغاة بالفعل', 409)
+        const its = await tx.query('SELECT * FROM purchase_items WHERE purchase_id=$1', [pu.id])
+        for (const i of its) {
+          const dec = await tx.query(
+            `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
+             WHERE branch_id=$1 AND variant_id=$2 AND quantity >= $3 RETURNING quantity`,
+            [pu.branch_id, i.variant_id, i.quantity])
+          if (!dec.length) fail('لا يمكن الإلغاء: جزء من الكمية اتباع بالفعل', 409)
+          await tx.query(
+            `INSERT INTO stock_movements(branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
+             VALUES ($1,$2,'PURCHASE_VOID',$3,'purchase',$4,$5)`,
+            [pu.branch_id, i.variant_id, -Number(i.quantity), pu.id, user.id])
+        }
+        const due = money(Number(pu.total) - Number(pu.paid))
+        if (due > 0) await tx.query(
+          'UPDATE suppliers SET balance = GREATEST(balance - $2, 0), updated_at = now() WHERE id=$1',
+          [pu.supplier_id, due])
+        const rows = await tx.query(
+          "UPDATE purchases SET status='voided' WHERE id=$1 RETURNING *", [pu.id])
+        await audit(tx, user, 'void', 'purchase', pu.id, {})
+        return json(aliasRow(rows[0]))
+      })
+    }
+    if (saleMatch && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      return await db.tx(async (tx) => {
+        const sale = (await tx.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [saleMatch[1]]))[0]
+        if (!sale) fail('الفاتورة غير موجودة', 404)
+        if (body.status === 'voided' || body.action === 'void') {
+          if (sale.status === 'voided') fail('الفاتورة ملغاة بالفعل', 409)
+          if (sale.status === 'completed') {
+            const its = await tx.query('SELECT * FROM sale_items WHERE sale_id=$1', [sale.id])
+            for (const i of its) {
+              await tx.query(
+                `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
+                 ON CONFLICT (branch_id, variant_id)
+                 DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity, updated_at = now()`,
+                [sale.branch_id, i.variant_id, i.quantity])
+              await tx.query(
+                `INSERT INTO stock_movements(branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
+                 VALUES ($1,$2,'SALE_VOID',$3,'sale',$4,$5)`,
+                [sale.branch_id, i.variant_id, Number(i.quantity), sale.id, user.id])
+            }
+            if (sale.payment_method === 'credit' && sale.customer_id) await tx.query(
+              'UPDATE customers SET balance = GREATEST(balance - $2, 0), updated_at = now() WHERE id=$1',
+              [sale.customer_id, sale.total])
+            if (sale.payment_method === 'cash' && sale.register_session_id) await tx.query(
+              `INSERT INTO cash_ledger(branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_out)
+               VALUES ($1,$2,$3,'SALE_VOID','sale',$4,$5)`,
+              [sale.branch_id, sale.register_session_id, user.id, sale.id, sale.total])
+          }
+          const rows = await tx.query(
+            "UPDATE sales SET status='voided', void_reason=$2 WHERE id=$1 RETURNING *",
+            [sale.id, body.voidReason || body.reason || null])
+          await audit(tx, user, 'void', 'sale', sale.id, {})
+          return json(aliasRow(rows[0]))
+        }
+        const rows = await tx.query(
+          'UPDATE sales SET notes = COALESCE($2, notes) WHERE id=$1 RETURNING *',
+          [sale.id, body.notes ?? null])
+        return json(aliasRow(rows[0]))
+      })
+    }
+    if ((p === '/customer-payments' || p === '/supplier-payments') && method === 'GET') {
+      const isCustomer = p === '/customer-payments'
+      const partyId = u.searchParams.get(isCustomer ? 'customerId' : 'supplierId') || ''
+      const table = isCustomer ? 'customer_payments' : 'supplier_payments'
+      const fk = isCustomer ? 'customer_id' : 'supplier_id'
+      const rows = await db.query(
+        `SELECT * FROM ${table} WHERE ($1 = '' OR ${fk}::text = $1)
+         ORDER BY created_at DESC LIMIT 500`, [partyId])
+      return json({ items: aliasRows(rows), total: rows.length })
+    }
+    if (p === '/reports' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const bad = needBranch(); if (bad) return bad
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
+      const from = u.searchParams.get('from') || today
+      const to = u.searchParams.get('to') || today
+      const [agg] = await db.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM sales WHERE branch_id=$1 AND status='completed'
+              AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS sales_count,
+           (SELECT COALESCE(SUM(total),0) FROM sales WHERE branch_id=$1 AND status='completed'
+              AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS total_sales,
+           (SELECT COALESCE(SUM(total),0) FROM sale_returns WHERE branch_id=$1 AND status='completed'
+              AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS total_returns,
+           (SELECT COALESCE(SUM(total),0) FROM purchases WHERE branch_id=$1 AND status='completed'
+              AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS total_purchases,
+           (SELECT COALESCE(SUM(quantity),0)::int FROM sale_items si JOIN sales s ON s.id=si.sale_id
+              WHERE s.branch_id=$1 AND s.status='completed'
+              AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS total_units,
+           (SELECT COALESCE(SUM(si.quantity*si.unit_cost),0) FROM sale_items si JOIN sales s ON s.id=si.sale_id
+              WHERE s.branch_id=$1 AND s.status='completed'
+              AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS cogs_gross,
+           (SELECT COALESCE(SUM(sri.quantity*si.unit_cost),0) FROM sale_return_items sri
+              JOIN sale_returns sr ON sr.id=sri.sale_return_id
+              JOIN sale_items si ON si.id=sri.sale_item_id
+              WHERE sr.branch_id=$1 AND sr.status='completed'
+              AND (sr.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS return_cogs,
+           (SELECT COALESCE(SUM(amount),0) FROM expenses WHERE branch_id=$1
+              AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date) AS expenses,
+           (SELECT COALESCE(SUM(balance),0) FROM customers WHERE balance>0) AS customer_balance,
+           (SELECT COALESCE(SUM(balance),0) FROM suppliers WHERE balance>0) AS supplier_balance`,
+        [branchId, from, to])
+      const [stock] = await db.query(
+        `SELECT COUNT(*)::int AS variants,
+           COUNT(*) FILTER (WHERE bi.quantity <= v.min_quantity)::int AS low_stock,
+           COUNT(*) FILTER (WHERE bi.quantity = 0)::int AS out_of_stock,
+           COALESCE(SUM(bi.quantity*v.cost_price),0) AS cost_value,
+           COALESCE(SUM(bi.quantity*v.sell_price),0) AS retail_value
+         FROM branch_inventory bi JOIN product_variants v ON v.id=bi.variant_id
+         WHERE bi.branch_id=$1`, [branchId])
+      const best = await db.query(
+        `SELECT v.id, pr.name, v.sku, SUM(si.quantity)::int AS qty,
+           SUM(si.total) AS revenue, SUM(si.quantity*(si.unit_price-si.unit_cost)) AS profit
+         FROM sale_items si JOIN sales s ON s.id=si.sale_id
+         JOIN product_variants v ON v.id=si.variant_id
+         JOIN products pr ON pr.id=v.product_id
+         WHERE s.branch_id=$1 AND s.status='completed'
+           AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         GROUP BY v.id, pr.name, v.sku ORDER BY revenue DESC LIMIT 30`, [branchId, from, to])
+      const byCat = await db.query(
+        `SELECT COALESCE(c.name,'بدون تصنيف') AS name, SUM(si.total) AS value
+         FROM sale_items si JOIN sales s ON s.id=si.sale_id
+         JOIN product_variants v ON v.id=si.variant_id
+         JOIN products pr ON pr.id=v.product_id
+         LEFT JOIN categories c ON c.id=pr.category_id
+         WHERE s.branch_id=$1 AND s.status='completed'
+           AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         GROUP BY c.name ORDER BY value DESC`, [branchId, from, to])
+      const byMethod = await db.query(
+        `SELECT payment_method AS name, SUM(total) AS value FROM sales
+         WHERE branch_id=$1 AND status='completed'
+           AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         GROUP BY payment_method`, [branchId, from, to])
+      const trend = await db.query(
+        `SELECT d::date AS day,
+           COALESCE((SELECT SUM(total) FROM sales WHERE branch_id=$1 AND status='completed'
+             AND (created_at AT TIME ZONE 'Africa/Cairo')::date = d::date),0) AS sales,
+           COALESCE((SELECT SUM(total) FROM sale_returns WHERE branch_id=$1 AND status='completed'
+             AND (created_at AT TIME ZONE 'Africa/Cairo')::date = d::date),0) AS returns,
+           COALESCE((SELECT SUM(total) FROM purchases WHERE branch_id=$1 AND status='completed'
+             AND (created_at AT TIME ZONE 'Africa/Cairo')::date = d::date),0) AS purchases,
+           COALESCE((SELECT SUM(si.quantity*(si.unit_price-si.unit_cost)) FROM sale_items si
+             JOIN sales s ON s.id=si.sale_id WHERE s.branch_id=$1 AND s.status='completed'
+             AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date = d::date),0) AS profit
+         FROM generate_series($2::date, $3::date, interval '1 day') d ORDER BY d`,
+        [branchId, from, to])
+      const expCat = await db.query(
+        `SELECT category, '' AS type, SUM(amount) AS total, COUNT(*)::int AS count
+         FROM expenses WHERE branch_id=$1
+           AND (created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         GROUP BY category ORDER BY total DESC`, [branchId, from, to])
+      const totalSales = money(agg.total_sales), totalReturns = money(agg.total_returns)
+      const netSales = money(totalSales - totalReturns)
+      const cogs = money(Number(agg.cogs_gross) - Number(agg.return_cogs))
+      const grossProfit = money(netSales - cogs)
+      const totalExpenses = money(agg.expenses)
+      const netProfit = money(grossProfit - totalExpenses)
+      return json({ from, to, salesCount: agg.sales_count, totalUnits: agg.total_units,
+        totalSales, netSales, totalReturns, totalPurchases: money(agg.total_purchases),
+        cogs, grossProfit, totalExpenses, netProfit,
+        profitMargin: netSales > 0 ? Math.round((netProfit / netSales) * 1000) / 10 : 0,
+        grossMargin: netSales > 0 ? Math.round((grossProfit / netSales) * 1000) / 10 : 0,
+        bestSelling: best.map((r: any) => ({ id: r.id, name: r.name, sku: r.sku, qty: Number(r.qty), revenue: money(r.revenue), profit: money(r.profit) })),
+        salesByCategory: byCat.map((r: any) => ({ name: r.name, value: money(r.value) })),
+        salesByMethod: byMethod.map((r: any) => ({ name: r.name, value: money(r.value) })),
+        dailyTrend: trend.map((r: any) => ({ date: String(r.day).slice(0, 10), sales: money(r.sales), profit: money(r.profit), purchases: money(r.purchases), returns: money(r.returns) })),
+        expensesByCategory: expCat.map((r: any) => ({ category: r.category, type: r.type, total: money(r.total), count: r.count })),
+        inventory: { cost_value: money(stock.cost_value), retail_value: money(stock.retail_value),
+          potential_profit: money(Number(stock.retail_value) - Number(stock.cost_value)),
+          variants: stock.variants, low_stock: stock.low_stock, out_of_stock: stock.out_of_stock },
+        customerBalance: money(agg.customer_balance), supplierBalance: money(agg.supplier_balance) })
+    }
+    if (p === '/sync/report-export' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const bad = needBranch(); if (bad) return bad
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
+      const from = u.searchParams.get('from') || today
+      const to = u.searchParams.get('to') || today
+      const rows = await db.query(
+        `SELECT s.invoice_no, (s.created_at AT TIME ZONE 'Africa/Cairo')::date AS day,
+           COALESCE(c.name,'') AS customer, s.payment_method, s.subtotal, s.discount, s.total, s.status
+         FROM sales s LEFT JOIN customers c ON c.id=s.customer_id
+         WHERE s.branch_id=$1 AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date
+         ORDER BY s.created_at`, [branchId, from, to])
+      const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`
+      const csv = ['invoice_no,date,customer,payment_method,subtotal,discount,total,status',
+        ...rows.map((r: any) => [r.invoice_no, String(r.day).slice(0,10), r.customer, r.payment_method, r.subtotal, r.discount, r.total, r.status].map(esc).join(','))].join('\n')
+      return new Response('﻿' + csv, { status: 200, headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="kayan-sales-${from}-${to}.csv"` } })
+    }
+    const userMatch = p.match(/^\/users\/([0-9a-f-]{36})$/i)
+    if (userMatch && (method === 'PATCH' || method === 'DELETE')) {
+      if (user.role !== 'admin') fail('صلاحية غير كافية', 403)
+      if (userMatch[1] === user.id) fail('لا يمكنك تعديل أو حذف حسابك الحالي', 409)
+      if (method === 'DELETE') {
+        await db.query('UPDATE users SET active=false WHERE id=$1', [userMatch[1]])
+        return json({ ok: true })
+      }
+      const sets: string[] = []; const vals: any[] = []
+      if (body.name !== undefined) { vals.push(String(body.name).trim()); sets.push(`name=$${vals.length}`) }
+      if (body.role !== undefined && ['admin','manager','cashier'].includes(body.role)) { vals.push(body.role); sets.push(`role=$${vals.length}`) }
+      if (body.active !== undefined) { vals.push(Boolean(body.active)); sets.push(`active=$${vals.length}`) }
+      if (body.pin !== undefined) {
+        if (!/^\d{4,8}$/.test(String(body.pin))) fail('PIN يجب أن يكون 4 إلى 8 أرقام')
+        vals.push(hashPin(String(body.pin))); sets.push(`pin_hash=$${vals.length}`)
+      }
+      if (!sets.length) fail('لا توجد تعديلات')
+      vals.push(userMatch[1])
+      const rows = await db.query(
+        `UPDATE users SET ${sets.join(', ')} WHERE id=$${vals.length}
+         RETURNING id, username, name, role, branch_id, active`, vals)
+      if (!rows.length) fail('المستخدم غير موجود', 404)
+      return json(aliasRow(rows[0]))
+    }
+
+
     fail(`Unknown API route: ${p}`, 404)
   } catch (e: any) {
-    if (e instanceof HttpError) return err(e.message, e.status)
+    if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status)
     // Unique violations surface as friendly conflicts, not 500s with internals.
     if (e?.code === '23505') return err('قيمة مكررة (SKU/باركود/اسم مستخدم موجود بالفعل)', 409)
     if (e?.code === '23503') return err('مرجع غير موجود (تصنيف/فرع/طرف)', 400)

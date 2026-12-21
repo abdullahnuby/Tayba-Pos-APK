@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { escapeHtml } from '@/lib/utils'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -68,6 +69,8 @@ export function SalesInvoicesSection() {
 
   const { from, to } = periodRange(period, customFrom, customTo)
 
+  const storeSettings = useQuery<any>({ queryKey: ['store-settings'], queryFn: async () => { const r = await fetch('/api/store-settings'); return r.ok ? r.json() : {} } })
+  const storeName = String(storeSettings.data?.storeName || 'طيبه ستور')
   const listQuery = useQuery<{ items: InvoiceRow[] }>({
     queryKey: ['sales-invoices', from, to, search],
     queryFn: async () => {
@@ -163,8 +166,8 @@ export function SalesInvoicesSection() {
   function printInvoice(d: InvoiceDetail) {
     const win = window.open('', '_blank', 'width=900,height=900')
     if (!win) return toast.error('اسمح بفتح نافذة الطباعة')
-    const itemsHtml = d.items.map(it => `<tr><td>${it.product_name || 'صنف'}<div class="muted">${it.sku || ''}${it.variant?.size ? ` · ${it.variant.size}` : ''}${it.variant?.color ? ` · ${it.variant.color}` : ''}</div></td><td>${it.quantity}</td><td>${formatEGP(it.unitPrice)} ج.م</td><td>${formatEGP(it.total)} ج.م</td></tr>`).join('')
-    win.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>فاتورة ${d.invoiceNo}</title><style>body{font-family:Arial,sans-serif;margin:0;padding:24px;color:#111}.sheet{max-width:780px;margin:auto}.head{text-align:center;border-bottom:1px dashed #999;padding-bottom:14px}.title{font-size:26px;font-weight:800}.meta{font-size:12px;color:#555;margin-top:6px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:9px 6px;border-bottom:1px solid #eee;text-align:right;font-size:13px}th{background:#f5f5f5}.muted{font-size:10px;color:#777;margin-top:3px}.totals{margin-top:18px;margin-right:auto;width:300px}.row{display:flex;justify-content:space-between;padding:6px 0}.grand{font-size:18px;font-weight:800;border-top:1px solid #222;margin-top:6px;padding-top:10px}@media print{@page{margin:8mm}body{padding:0}.sheet{max-width:none}}</style></head><body><div class="sheet"><div class="head"><div class="title">KAYAN</div><div>فاتورة مبيعات</div><div class="meta">رقم الفاتورة: ${d.invoiceNo} · ${formatDateTime(d.date)} · ${d.user?.name || ''}</div><div class="meta">العميل: ${d.customer?.name || 'عميل نقدي'} · الدفع: ${paymentMethodLabel(d.paymentMethod)}</div></div><table><thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead><tbody>${itemsHtml}</tbody></table><div class="totals"><div class="row"><span>الخصم</span><b>${formatEGP(d.discount)} ج.م</b></div><div class="row grand"><span>الإجمالي</span><b>${formatEGP(d.total)} ج.م</b></div><div class="row"><span>المدفوع</span><b>${formatEGP(d.paid)} ج.م</b></div><div class="row"><span>الباقي</span><b>${formatEGP(Math.max(0,d.total-d.paid))} ج.م</b></div></div><p style="text-align:center;margin-top:28px;font-size:11px;color:#666">شكرًا لتعاملكم مع KAYAN</p></div><script>window.onload=()=>{window.print();setTimeout(()=>window.close(),500)}</script></body></html>`)
+    const itemsHtml = d.items.map(it => `<tr><td>${escapeHtml(it.product_name || 'صنف')}<div class="muted">${escapeHtml(it.sku || '')}${it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}${it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''}</div></td><td>${it.quantity}</td><td>${formatEGP(it.unitPrice)} ج.م</td><td>${formatEGP(it.total)} ج.م</td></tr>`).join('')
+    win.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>فاتورة ${escapeHtml(d.invoiceNo)}</title><style>body{font-family:Arial,sans-serif;margin:0;padding:24px;color:#111}.sheet{max-width:780px;margin:auto}.head{text-align:center;border-bottom:1px dashed #999;padding-bottom:14px}.title{font-size:26px;font-weight:800}.meta{font-size:12px;color:#555;margin-top:6px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:9px 6px;border-bottom:1px solid #eee;text-align:right;font-size:13px}th{background:#f5f5f5}.muted{font-size:10px;color:#777;margin-top:3px}.totals{margin-top:18px;margin-right:auto;width:300px}.row{display:flex;justify-content:space-between;padding:6px 0}.grand{font-size:18px;font-weight:800;border-top:1px solid #222;margin-top:6px;padding-top:10px}@media print{@page{margin:8mm}body{padding:0}.sheet{max-width:none}}</style></head><body><div class="sheet"><div class="head"><div class="title">${escapeHtml(storeName)}</div><div>فاتورة مبيعات</div><div class="meta">رقم الفاتورة: ${escapeHtml(d.invoiceNo)} · ${escapeHtml(formatDateTime(d.date))} · ${escapeHtml(d.user?.name || '')}</div><div class="meta">العميل: ${escapeHtml(d.customer?.name || 'عميل نقدي')} · الدفع: ${escapeHtml(paymentMethodLabel(d.paymentMethod))}</div></div><table><thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead><tbody>${itemsHtml}</tbody></table><div class="totals"><div class="row"><span>الخصم</span><b>${formatEGP(d.discount)} ج.م</b></div><div class="row grand"><span>الإجمالي</span><b>${formatEGP(d.total)} ج.م</b></div><div class="row"><span>المدفوع</span><b>${formatEGP(d.paid)} ج.م</b></div><div class="row"><span>الباقي</span><b>${formatEGP(Math.max(0,d.total-d.paid))} ج.م</b></div></div><p style="text-align:center;margin-top:28px;font-size:11px;color:#666">شكرًا لتعاملكم مع ${escapeHtml(storeName)}</p></div><script>window.onload=()=>{window.print();setTimeout(()=>window.close(),500)}</script></body></html>`)
     win.document.close()
   }
 
@@ -208,7 +211,7 @@ export function SalesInvoicesSection() {
       <Card>
         <CardContent className="p-0">
           {listQuery.isLoading ? (
-            <div className="p-8 text-center text-muted-foreground">جاري التحميل...</div>
+            <div className="p-8 text-center text-muted-foreground">جارٍ التحميل...</div>
           ) : items.length === 0 ? (
             <div className="p-8 text-center text-muted-foreground">لا توجد فواتير في هذه الفترة</div>
           ) : (
@@ -251,7 +254,7 @@ export function SalesInvoicesSection() {
             <DialogDescription>{d && formatDateTime(d.date)} — {d && paymentMethodLabel(d.paymentMethod)}</DialogDescription>
           </DialogHeader>
 
-          {detailQuery.isLoading && <div className="p-6 text-center text-muted-foreground">جاري التحميل...</div>}
+          {detailQuery.isLoading && <div className="p-6 text-center text-muted-foreground">جارٍ التحميل...</div>}
 
           {d && !editMode && (
             <div className="space-y-3">
@@ -261,7 +264,7 @@ export function SalesInvoicesSection() {
               <div className="space-y-1.5">
                 {d.items.map(it => (
                   <div key={it.id} className="flex items-center justify-between rounded-xl border p-2.5 text-sm">
-                    <div><b>{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${it.variant.size}` : ''}{it.variant?.color ? ` · ${it.variant.color}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
+                    <div><b>{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
                     <b>{money(it.total)}</b>
                   </div>
                 ))}

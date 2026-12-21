@@ -6,6 +6,7 @@ type VariantPickerDialogProps = {
   money: (value: number) => string
   onOpenChange: (open: boolean) => void
   onPickVariant: (variant: Variant, productName: string) => void
+  onPickUnit?: (variant: Variant, productName: string) => void
 }
 
 /** Shown only when a product has more than one in-stock size/color line —
@@ -13,7 +14,7 @@ type VariantPickerDialogProps = {
  * colors. A cashier must never have a different size silently substituted
  * for the one the customer picked, so this step is not optional and there
  * is no "skip" path back to auto-picking the first variant. */
-export function VariantPickerDialog({ selectedProduct, money, onOpenChange, onPickVariant }: VariantPickerDialogProps) {
+export function VariantPickerDialog({ selectedProduct, money, onOpenChange, onPickVariant, onPickUnit }: VariantPickerDialogProps) {
   return (
     <Dialog open={!!selectedProduct} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-1rem)] max-w-xl rounded-3xl p-4">
@@ -34,6 +35,11 @@ export function VariantPickerDialog({ selectedProduct, money, onOpenChange, onPi
                 <div className="mt-1 text-sm text-muted-foreground">{v.color || 'لون عام'}</div>
                 <div className="mt-3 text-lg font-black text-primary">{money(v.sellPrice)}</div>
                 <div className="mt-1 text-xs text-muted-foreground">متوفر {v.quantity}</div>
+                {onPickUnit && ((v.quarterDozenPrice ?? 0) > 0 || (v.halfDozenPrice ?? 0) > 0 || (v.dozenPrice ?? 0) > 0) && (
+                  <span role="button" tabIndex={0} aria-label="اختيار وحدة الدستة"
+                    onClick={e => { e.stopPropagation(); onPickUnit(v, selectedProduct.name) }}
+                    className="mt-2 inline-block rounded-full bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-800">دستة / وحدات</span>
+                )}
               </button>
             ))}
           </div>

@@ -173,7 +173,7 @@ export function DashboardSection() {
       </CardContent></Card>
 
       {/* Primary KPIs — 4 big cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         {isLoading ? (
           <><KpiSkeleton /><KpiSkeleton /><KpiSkeleton /><KpiSkeleton /></>
         ) : (
@@ -215,7 +215,7 @@ export function DashboardSection() {
       </div>
 
       {/* Secondary KPIs — balances */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
         {isLoading ? (
           <><KpiSkeleton /><KpiSkeleton /><KpiSkeleton /></>
         ) : (

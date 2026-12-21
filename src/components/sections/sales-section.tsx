@@ -413,11 +413,9 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
     // Single in-stock option: no real choice to make, skip straight to quantity/unit.
     if (available.length === 1) {
-      const v = available[0]
-      // Fast entry: one tap adds one piece immediately; pack-priced
-      // variants open the unit picker, whose choice adds x1 directly.
-      if (hasPackPricing(v)) { setUnitPickerFor({ v, productName: p.name }); return }
-      addVariant(v, p.name)
+      // Fast entry: one tap always adds one piece. Pack/dozen pricing is
+      // an explicit secondary action (the small وحدات button on the card).
+      addVariant(available[0], p.name)
       return
     }
 
@@ -429,8 +427,13 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   function handlePickVariant(v: Variant, productName: string) {
     if (v.quantity <= 0) return toast.error('الصنف غير متوفر')
     setSelectedProduct(null)
-    if (hasPackPricing(v)) { setUnitPickerFor({ v, productName }); return }
     addVariant(v, productName)
+  }
+
+  function openUnitPicker(p: Product) {
+    const available = p.variants.filter(v => v.quantity > 0 && hasPackPricing(v))
+    if (available.length === 1) { setUnitPickerFor({ v: available[0], productName: p.name }); return }
+    if (available.length > 1) setSelectedProduct(p)
   }
 
   function addVariant(
@@ -666,7 +669,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   }
 
   function receiptText(s: Sale) {
-    const lines = [`كيان`, `فاتورة رقم: ${s.invoiceNo}`, `التاريخ: ${formatDateTime(s.date)}`]
+    const lines = [deviceSettings.data?.storeName || 'طيبه ستور', `فاتورة رقم: ${s.invoiceNo}`, `التاريخ: ${formatDateTime(s.date)}`]
 
     for (const item of s.items || []) {
       lines.push(`${item.variant?.product?.name || 'صنف'} × ${item.quantity} = ${money(item.total)}`)
@@ -708,8 +711,22 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
   if (shiftLoading) {
     return (
-      <div className="p-6">
-        <Skeleton className="h-40 w-full rounded-3xl" />
+      <div className="mx-auto mt-8 max-w-2xl px-3" aria-busy="true">
+        <div className="kayan-surface overflow-hidden">
+          <div className="grid gap-0 md:grid-cols-[1.1fr_.9fr]">
+            <div className="bg-primary p-7 text-primary-foreground sm:p-9">
+              <div className="flex size-12 items-center justify-center rounded-2xl bg-white/10"><ReceiptText className="size-6" /></div>
+              <p className="mt-6 text-[10px] font-black uppercase tracking-normal opacity-70">كيان</p>
+              <h2 className="mt-2 text-3xl font-black tracking-tight">نقطة البيع</h2>
+              <p className="mt-3 text-sm leading-7 text-primary-foreground/75">جارٍ تحميل حالة الوردية…</p>
+            </div>
+            <div className="flex flex-col justify-center gap-3 p-7 sm:p-9">
+              <Skeleton className="h-11 w-full rounded-xl" />
+              <Skeleton className="h-11 w-full rounded-xl" />
+              <Skeleton className="h-12 w-full rounded-2xl" />
+            </div>
+          </div>
+        </div>
       </div>
     )
   }
@@ -804,13 +821,13 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             <div><div className="text-sm font-black">الأصناف</div><div className="text-[10px] font-bold text-muted-foreground">{visible.length} نتيجة</div></div>
             <div className="rounded-full bg-secondary px-2.5 py-1 text-[10px] font-black text-muted-foreground">اضغط للإضافة</div>
           </div>
-          <ProductsPane loading={productsQuery.isLoading} visible={visible} chooseProduct={chooseProduct} money={money} />
+          <ProductsPane loading={productsQuery.isLoading} visible={visible} chooseProduct={chooseProduct} onOpenUnits={openUnitPicker} money={money} />
         </div>
         <CartPanel cart={cart} setCart={setCart} selectedCustomer={selectedCustomer} customerPickerOpen={customerPickerOpen} setCustomerPickerOpen={setCustomerPickerOpen} setCustomerDialog={setCustomerDialog} customerSearch={customerSearch} setCustomerSearch={setCustomerSearch} customerId={customerId} setCustomerId={setCustomerId} visibleCustomers={visibleCustomers} lineKey={lineKey} removeItem={removeItem} changeQty={changeQty} money={money} discount={discount} setDiscount={setDiscount} subtotal={subtotal} total={total} user={user} saveSalePending={saveSale.isPending} setPaid={setPaid} setCheckout={setCheckout} />
       </div>
 
       <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} />
-      <VariantPickerDialog selectedProduct={selectedProduct} money={money} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
+      <VariantPickerDialog selectedProduct={selectedProduct} money={money} onPickUnit={(v, name) => { setSelectedProduct(null); setUnitPickerFor({ v, productName: name }) }} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
       <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} onAddUnit={(v, name, pack) => addVariant(v, name, pack, 1)} money={money} />
       <CheckoutDialog checkout={checkout} saveSalePending={saveSale.isPending} setCheckout={setCheckout} subtotal={subtotal} discount={discount} total={total} paymentMethod={paymentMethod} quickPay={quickPay} paid={paid} setPaid={setPaid} change={change} remaining={remaining} selectedCustomer={selectedCustomer} submit={submit} money={money} />
       <QuickCustomerDialog customerDialog={customerDialog} setCustomerDialog={setCustomerDialog} customerForm={customerForm} setCustomerForm={setCustomerForm} saveCustomerPending={saveCustomer.isPending} onSave={() => saveCustomer.mutate(customerForm)} />
