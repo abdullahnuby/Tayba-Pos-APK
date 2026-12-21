@@ -10,7 +10,7 @@ type PrintPreviewDialogProps = {
   title: string
   html: string
   onOpenChange: (open: boolean) => void
-  onPrint?: () => void | Promise<void>
+  onPrint?: (printPreviewFrame: () => void) => void | Promise<void>
 }
 
 export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint }: PrintPreviewDialogProps) {
@@ -25,12 +25,15 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint }:
     return () => frame.removeEventListener('load', focus)
   }, [open, html])
 
-  const print = async () => {
-    if (onPrint) { await onPrint(); return }
+  const printPreviewFrame = () => {
     const frame = iframeRef.current
     if (!frame?.contentWindow) return
     frame.contentWindow.focus()
     frame.contentWindow.print()
+  }
+  const print = async () => {
+    if (onPrint) { await onPrint(printPreviewFrame); return }
+    printPreviewFrame()
   }
 
   return (

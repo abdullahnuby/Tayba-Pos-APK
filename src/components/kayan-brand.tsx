@@ -9,10 +9,10 @@ export function KayanMark({ className }: { className?: string }) {
   )
 }
 
-export function KayanBrand({ compact = false, className }: { compact?: boolean; className?: string }) {
+export function KayanBrand({ compact = false, className, onDark = false }: { compact?: boolean; className?: string; onDark?: boolean }) {
   return (
     <div className={cn('kayan-brand', compact && 'is-compact', className)}>
-      <img src="/kayan-logo.svg" alt="KAYAN — كيان" className="kayan-brand__logo" />
+      <img src={onDark ? "/kayan-logo-light.svg" : "/kayan-logo.svg"} alt="KAYAN — كيان" className="kayan-brand__logo" />
       {compact && <KayanMark className="kayan-brand__compact-mark" />}
     </div>
   )
