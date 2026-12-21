@@ -51,6 +51,7 @@ import { QuickCustomerDialog } from './sales/QuickCustomerDialog'
 import { ManagerApprovalDialog } from './sales/ManagerApprovalDialog'
 import { ProductsPane } from './sales/ProductsPane'
 import { CartPanel } from './sales/CartPanel'
+import { BarcodeScannerDialog } from './sales/BarcodeScannerDialog'
 import type { ApiError, CartItem, Customer, PaymentMethod, Product, Sale, SessionUser, Variant } from './sales/sales-types'
 
 function normalizePaymentMethod(value: string | null | undefined, fallback: PaymentMethod): PaymentMethod {
@@ -69,6 +70,7 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
 
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
+  const [scannerOpen, setScannerOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -288,7 +290,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       setCustomerId(c.id)
       setCustomerDialog(false)
       setCustomerForm({ name: '', phone: '' })
-      toast.success('تم إضافة العميل')
+      toast.success('تمت إضافة العميل')
     },
     onError: e => {
       toast.error(e.message)
@@ -412,11 +414,10 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     // Single in-stock option: no real choice to make, skip straight to quantity/unit.
     if (available.length === 1) {
       const v = available[0]
-      if (hasPackPricing(v)) {
-        setUnitPickerFor({ v, productName: p.name })
-        return
-      }
-      openQuantityPad(v, p.name)
+      // Fast entry: one tap adds one piece immediately; pack-priced
+      // variants open the unit picker, whose choice adds x1 directly.
+      if (hasPackPricing(v)) { setUnitPickerFor({ v, productName: p.name }); return }
+      addVariant(v, p.name)
       return
     }
 
@@ -428,11 +429,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   function handlePickVariant(v: Variant, productName: string) {
     if (v.quantity <= 0) return toast.error('الصنف غير متوفر')
     setSelectedProduct(null)
-    if (hasPackPricing(v)) {
-      setUnitPickerFor({ v, productName })
-      return
-    }
-    openQuantityPad(v, productName)
+    if (hasPackPricing(v)) { setUnitPickerFor({ v, productName }); return }
+    addVariant(v, productName)
   }
 
   function addVariant(
@@ -481,11 +479,6 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
     setUnitPickerFor(null)
     setSearch('')
-
-    toast.success(
-      `أُضيف للسلة: ${productName}${pack?.label ? ` (${pack.label})` : ''} × ${quantity}`,
-      { duration: 1400 },
-    )
 
     setTimeout(() => {
       barcodeRef.current?.focus()
@@ -673,7 +666,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   }
 
   function receiptText(s: Sale) {
-    const lines = [`KAYAN`, `فاتورة رقم: ${s.invoiceNo}`, `التاريخ: ${formatDateTime(s.date)}`]
+    const lines = [`كيان`, `فاتورة رقم: ${s.invoiceNo}`, `التاريخ: ${formatDateTime(s.date)}`]
 
     for (const item of s.items || []) {
       lines.push(`${item.variant?.product?.name || 'صنف'} × ${item.quantity} = ${money(item.total)}`)
@@ -731,7 +724,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
                 <div className="flex size-12 items-center justify-center rounded-2xl bg-white/10">
                   <ReceiptText className="size-6" />
                 </div>
-                <p className="mt-6 text-[10px] font-black uppercase tracking-[.2em] opacity-70">KAYAN POS</p>
+                <p className="mt-6 text-[10px] font-black uppercase tracking-normal opacity-70">كيان</p>
                 <h2 className="mt-2 text-3xl font-black tracking-tight">ابدأ وردية العمل</h2>
                 <p className="mt-3 max-w-md text-sm leading-7 text-primary-foreground/75">افتح الوردية أولًا، وبعدها تتحول الشاشة مباشرة إلى نقطة بيع سريعة وواضحة.</p>
               </div>
@@ -752,12 +745,12 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
   return (
     <div className="cashier-pos kayan-sales-shell flex h-[100dvh] flex-col overflow-hidden lg:h-auto lg:min-h-[calc(100vh-4rem)] lg:rounded-[28px] lg:border lg:border-border/80">
-      <div className="shrink-0 border-b border-border/80 bg-card/95 px-3 py-3 backdrop-blur sm:px-4">
+      <div className="pos-topbar shrink-0 border-b border-border/80 bg-card/95 px-3 py-3 backdrop-blur sm:px-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="hidden size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground sm:flex"><ReceiptText className="size-5" /></div>
             <div className="min-w-0">
-              <div className="text-[10px] font-black tracking-[.14em] text-muted-foreground">KAYAN POS</div>
+              <div className="text-[10px] font-black tracking-normal text-muted-foreground">كيان</div>
               <div className="mt-0.5 truncate text-base font-black">نقطة البيع</div>
             </div>
             {openShift && <Badge className="rounded-full bg-secondary text-foreground hover:bg-secondary">وردية مفتوحة</Badge>}
@@ -780,7 +773,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         )}
       </div>
 
-      <div className="shrink-0 border-b border-border/80 bg-background/75 px-3 py-2 sm:px-4">
+      <div className="pos-searchbar shrink-0 border-b border-border/80 bg-background/75 px-3 py-2 sm:px-4">
         <div className="flex items-center gap-2">
           {searchOpen ? (
             <div className="kayan-search-shell flex min-w-0 flex-1 items-center gap-1.5 p-1">
@@ -794,9 +787,9 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             </Button>
           )}
           <input ref={barcodeRef} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); scanBarcode((e.target as HTMLInputElement).value); ;(e.target as HTMLInputElement).value = '' } }} inputMode="none" autoComplete="off" className="absolute size-px opacity-0" tabIndex={-1} aria-hidden />
-          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => { const code = prompt('أدخل الباركود'); if (code) scanBarcode(code) }} aria-label="مسح باركود"><Barcode className="size-5" /></Button>
+          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => setScannerOpen(true)} aria-label="مسح باركود بالكاميرا"><Barcode className="size-5" /></Button>
         </div>
-        <div className="mt-2 flex gap-2 overflow-x-auto pb-0.5">
+        <div className="pos-categories mt-2 flex gap-2 overflow-x-auto pb-0.5">
           {categories.map(c => (
             <button key={c.id} type="button" onClick={() => setCategory(c.id)} className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[11px] font-black transition ${category === c.id ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'bg-card text-muted-foreground hover:text-foreground'}`}>
               <span>{c.name}</span><span className={category === c.id ? 'opacity-65' : 'opacity-60'}>{c.count}</span>
@@ -807,7 +800,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
       <div className="pos-body flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[minmax(0,1fr)_400px]">
         <div className="flex min-h-0 min-w-0 flex-col border-b border-border/80 lg:border-b-0 lg:border-e">
-          <div className="flex items-center justify-between px-4 pt-3 sm:px-5">
+          <div className="hidden items-center justify-between px-4 pt-3 sm:px-5 md:flex">
             <div><div className="text-sm font-black">الأصناف</div><div className="text-[10px] font-bold text-muted-foreground">{visible.length} نتيجة</div></div>
             <div className="rounded-full bg-secondary px-2.5 py-1 text-[10px] font-black text-muted-foreground">اضغط للإضافة</div>
           </div>
@@ -816,8 +809,9 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         <CartPanel cart={cart} setCart={setCart} selectedCustomer={selectedCustomer} customerPickerOpen={customerPickerOpen} setCustomerPickerOpen={setCustomerPickerOpen} setCustomerDialog={setCustomerDialog} customerSearch={customerSearch} setCustomerSearch={setCustomerSearch} customerId={customerId} setCustomerId={setCustomerId} visibleCustomers={visibleCustomers} lineKey={lineKey} removeItem={removeItem} changeQty={changeQty} money={money} discount={discount} setDiscount={setDiscount} subtotal={subtotal} total={total} user={user} saveSalePending={saveSale.isPending} setPaid={setPaid} setCheckout={setCheckout} />
       </div>
 
+      <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} />
       <VariantPickerDialog selectedProduct={selectedProduct} money={money} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
-      <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} openQuantityPad={openQuantityPad} money={money} />
+      <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} onAddUnit={(v, name, pack) => addVariant(v, name, pack, 1)} money={money} />
       <CheckoutDialog checkout={checkout} saveSalePending={saveSale.isPending} setCheckout={setCheckout} subtotal={subtotal} discount={discount} total={total} paymentMethod={paymentMethod} quickPay={quickPay} paid={paid} setPaid={setPaid} change={change} remaining={remaining} selectedCustomer={selectedCustomer} submit={submit} money={money} />
       <QuickCustomerDialog customerDialog={customerDialog} setCustomerDialog={setCustomerDialog} customerForm={customerForm} setCustomerForm={setCustomerForm} saveCustomerPending={saveCustomer.isPending} onSave={() => saveCustomer.mutate(customerForm)} />
       <ManagerApprovalDialog managerDialog={managerDialog} saveSalePending={saveSale.isPending} setManagerDialog={setManagerDialog} managerUsername={managerUsername} setManagerUsername={setManagerUsername} managerPin={managerPin} setManagerPin={setManagerPin} pendingSalePayload={pendingSalePayload} setPendingSalePayload={setPendingSalePayload} approveAndRetry={approveAndRetry} />
