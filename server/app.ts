@@ -1,12 +1,12 @@
 // Cloud API router. Same /api/* surface the UI already calls, but every rule
 // (auth, roles, stock, money) is enforced here on the server against Postgres.
 // The client is never trusted for prices, totals, stock, or identity.
-import type { Db } from './db'
+import type { Db } from './db.js'
 import {
   hashPin, verifyPin, createSession, sessionCookie, clearCookie,
   userFromRequest, destroySession, MAX_FAILED_LOGINS, LOCK_MINUTES,
   type SessionUser,
-} from './auth'
+} from './auth.js'
 
 type Json = Record<string, any> | any[] | null
 const json = (body: Json, status = 200, headers: Record<string, string> = {}) =>
