@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, Moon, Sun, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb } from 'lucide-react'
+import { Menu, LogOut, Moon, Sun, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb, Store } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -37,6 +37,7 @@ export interface SessionUser {
 interface NavItem {
   key: SectionKey
   label: string
+  mobileLabel?: string
   icon: ComponentType<{ className?: string }>
   roles: Array<SessionUser['role']>
   group: 'operations' | 'inventory' | 'people' | 'management'
@@ -53,7 +54,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, roles: ['admin', 'manager'], group: 'operations' },
   { key: 'sales', label: 'نقطة البيع', icon: TrendingUp, roles: ['admin', 'manager', 'cashier'], group: 'operations' },
   { key: 'register', label: 'الورديات', icon: Banknote, roles: ['admin', 'manager'], group: 'operations' },
-  { key: 'products', label: 'المنتجات والمخزون', icon: Package, roles: ['admin', 'manager'], group: 'inventory' },
+  { key: 'products', label: 'المنتجات والمخزون', mobileLabel: 'المنتجات', icon: Package, roles: ['admin', 'manager'], group: 'inventory' },
   { key: 'purchases', label: 'المشتريات', icon: ShoppingCart, roles: ['admin', 'manager'], group: 'inventory' },
   { key: 'stock-adjustments', label: 'الجرد والتسويات', icon: ClipboardList, roles: ['admin', 'manager'], group: 'inventory' },
   { key: 'returns', label: 'المرتجعات', icon: RotateCcw, roles: ['admin', 'manager'], group: 'operations' },
@@ -69,6 +70,11 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'settings', label: 'الإعدادات', icon: Settings, roles: ['admin'], group: 'management' },
   { key: 'devices', label: 'الأجهزة والاتصال', icon: Usb, roles: ['admin', 'manager'], group: 'management' },
 ]
+
+// Mobile bottom bar: نقطة البيع sits in the exact center, raised and
+// highlighted, flanked by the four everyday sections. Desktop/sidebar
+// order (NAV_ITEMS) is untouched.
+const MOBILE_NAV_KEYS: SectionKey[] = ['dashboard', 'register', 'sales', 'products', 'purchases']
 
 function ThemeToggle() {
   const { theme, setTheme } = useTheme()
@@ -163,18 +169,18 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
         <div className="flex h-16 items-center gap-3 px-4 lg:px-6">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild><Button variant="ghost" size="icon" className="lg:hidden" aria-label="فتح القائمة"><Menu className="size-5" /></Button></SheetTrigger>
-            <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
+            <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand onDark /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
           </Sheet>
-          <div className="flex items-center gap-3"><BrandMark className="hidden size-10 lg:block" /><div><h1 className="kayan-wordmark">KAYAN</h1><p className="hidden text-[11px] font-bold text-muted-foreground sm:block">{currentLabel}</p></div></div>
+          <div className="flex items-center gap-3"><BrandMark className="hidden size-10 lg:block" /><div><h1 className="kayan-wordmark">كيان</h1><p className="hidden text-[11px] font-bold text-muted-foreground sm:block">{currentLabel}</p></div></div>
           <div className="ms-auto flex items-center gap-2"><div className={cn('hidden rounded-full border px-2.5 py-1 text-[11px] sm:flex sm:items-center sm:gap-1.5', online ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-300' : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-300')}><span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-500' : 'bg-amber-500')} />{online ? 'متصل' : 'غير متصل — البيع مستمر'}</div><span className="hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div><ThemeToggle />{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-10 rounded-2xl px-3 gap-1.5" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
         </div>
       </header>
       <div className="flex flex-1 min-h-0">
-        <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto"><div className="border-b px-5 py-5"><KayanBrand /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p></div><NavList user={user} /></div></aside>
+        <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto"><div className="border-b px-5 py-5"><KayanBrand onDark /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p></div><NavList user={user} /></div></aside>
         <main className="min-w-0 flex-1"><div className={cn('mx-auto w-full max-w-7xl p-4 lg:p-8', activeSection === 'sales' && 'max-w-none p-0 lg:p-8')}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></div></main>
       </div>
-      <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{NAV_ITEMS.filter(i => i.roles.includes(user.role)).slice(0, 5).map(item => { const Icon=item.icon; const active=activeSection===item.key; return <button key={item.key} type="button" onClick={()=>setSection(item.key)} className={cn('touch-bottom-nav__item', active && 'is-active')} aria-current={active?'page':undefined}><Icon className="size-5"/><span>{item.label}</span></button> })}</div></nav>
-      <footer className={cn('border-t py-3 text-center text-[10px] font-bold tracking-wide text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} KAYAN — نظام تشغيل المتاجر</footer>
+      <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon"><Icon className="size-5" /></span><span>{item.mobileLabel ?? item.label}</span></button> })}</div></nav>
+      <footer className={cn('border-t py-3 text-center text-[10px] font-bold tracking-normal text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} كيان — نظام تشغيل المتاجر</footer>
     </div>
   )
 }
