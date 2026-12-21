@@ -103,7 +103,7 @@ async function saveOnAndroid(bytes: Uint8Array, filename: string): Promise<Backu
     const canShare = await Share.canShare().catch(() => ({ value: true }))
     if (canShare.value) {
       await Share.share({
-        title: 'نسخة احتياطية — طيبة POS',
+        title: 'نسخة احتياطية — كيان POS',
         text: filename,
         files: [temp.uri],
         dialogTitle: 'اختر مكان حفظ النسخة الاحتياطية',
