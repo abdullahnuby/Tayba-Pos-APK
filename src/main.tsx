@@ -13,8 +13,13 @@ import { NumericPadProvider } from './components/numeric-pad'
 // Capacitor is intentionally imported only for native lifecycle compatibility.
 // The POS remains fully functional in the browser/PWA runtime as well.
 
-installLocalApi()
-void ensureDailyLocalArchive().catch(() => undefined)
+// VITE_API_MODE=server: /api/* goes to the Vercel functions + Neon (shared
+// data across phones/branches). Default stays offline-first on the device.
+const serverMode = import.meta.env.VITE_API_MODE === 'server'
+if (!serverMode) {
+  installLocalApi()
+  void ensureDailyLocalArchive().catch(() => undefined)
+}
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
 })
@@ -25,7 +30,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <QueryClientProvider client={queryClient}>
         <App />
         <NumericPadProvider />
-        <Toaster position="top-center" richColors />
+        <Toaster position="bottom-center" richColors offset={{ bottom: 96 }} mobileOffset={{ bottom: 96 }} />
           </QueryClientProvider>
     </ThemeProvider>
   </React.StrictMode>,

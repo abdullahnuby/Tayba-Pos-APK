@@ -808,7 +808,7 @@ button, [role="button"] {
 .kayan-brand__logo { display: block; width: 174px; max-width: 100%; height: auto; }
 .kayan-brand.is-compact .kayan-brand__logo { display: none; }
 .kayan-brand__compact-mark { display: none; }
-.kayan-wordmark { font-size: 1rem; font-weight: 950; letter-spacing: .22em; line-height: 1; }
+.kayan-wordmark { font-size: 1rem; font-weight: 950; letter-spacing: 0; line-height: 1; }
 .kayan-page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 1.25rem; padding: .4rem .15rem .8rem; }
 .kayan-eyebrow { margin-bottom: .45rem; color: #8b6a47; font-size: 10px; font-weight: 950; letter-spacing: .14em; text-transform: uppercase; }
 .kayan-page-title { font-size: clamp(1.55rem, 2.4vw, 2.15rem); font-weight: 950; line-height: 1.05; letter-spacing: -.035em; }
@@ -965,4 +965,539 @@ button, [role="button"] {
   .cashier-pos .kayan-product-card { min-height: 104px !important; height: 104px !important; }
   .cashier-pos .pos-searchbar,
   .cashier-pos .kayan-search-shell { box-shadow: none !important; }
+}
+
+/* ============================================================
+   Mobile fast-entry (phone-first): big touch targets, no iOS
+   zoom on focus, sticky checkout above the bottom nav, and
+   one-thumb product grid. RTL-safe.
+   ============================================================ */
+@media (max-width: 767px) {
+  /* 16px inputs stop iOS Safari auto-zoom while typing */
+  input, select, textarea { font-size: 16px !important; }
+  /* minimum 48px touch targets for cashier actions */
+  .cashier-pos button { min-height: 48px; }
+  .cashier-pos .pos-product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px !important; }
+  .cashier-pos .kayan-product-card { min-height: 118px !important; height: auto !important; }
+  .cashier-pos .kayan-product-card:active { transform: scale(.97); }
+  /* search stays reachable while scrolling products */
+  .cashier-pos .pos-searchbar { position: sticky; top: 0; z-index: 30; }
+  /* checkout bar pinned above bottom navigation */
+  .cashier-pos .pos-checkout-bar {
+    position: sticky; bottom: calc(78px + env(safe-area-inset-bottom)); z-index: 40;
+  }
+  /* quantity steppers: fat fingers welcome */
+  .cashier-pos .pos-qty-btn { min-width: 48px; min-height: 48px; font-size: 20px; }
+  /* dialogs become bottom sheets on phones */
+  [data-radix-dialog-content] {
+    inset-inline: 0 !important; bottom: 0 !important; top: auto !important;
+    translate: none !important; max-height: 92dvh; overflow-y: auto;
+    border-radius: 22px 22px 0 0 !important;
+  }
+}
+
+/* ============================================================
+   Desktop POS fill + totals never clipped (2026-12-21)
+   ============================================================ */
+@media (min-width: 1024px) {
+  .pos-embedded-shell main > div { padding: 1rem !important; }
+  .cashier-pos { height: 100% !important; }
+  .cashier-pos .pos-body {
+    grid-template-columns: minmax(0, 1fr) 420px !important;
+    height: auto !important;
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+  }
+  .cashier-pos .pos-product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
+    gap: 14px !important;
+  }
+  .cashier-pos .kayan-product-card {
+    min-height: 168px !important;
+    height: auto !important;
+    padding: 14px !important;
+  }
+  .cashier-pos .kayan-product-card .text-sm { font-size: 16px !important; line-height: 1.5 !important; }
+  .cashier-pos .kayan-product-card .text-\[17px\] { font-size: 20px !important; }
+  .cashier-pos .pos-cart { min-height: 0 !important; overflow: hidden !important; }
+  .cashier-pos .pos-cart-list { min-height: 0 !important; flex: 1 1 auto !important; }
+  .cashier-pos .pos-cart > .border-t { flex-shrink: 0 !important; }
+  .kayan-brand__logo { width: 190px; }
+}
+/* Brand logo sits on light surfaces in login/setup: keep it readable */
+.kayan-brand { background: transparent; }
+
+/* ============================================================
+   MOBILE POS CART FIT (2026-12-22)
+   Phone layout: products pane flexes/scrolls, cart sizes to its
+   content (header + scrollable list + totals + checkout) and can
+   never spill over the bottom navigation or clip totals.
+   Fixes: cart row was fixed at 42% of the body while its fixed
+   header/footer need ~330px, so with overflow:visible the totals
+   and checkout button were pushed behind the bottom nav.
+   ============================================================ */
+@media (max-width: 767px) {
+  /* Cap the cart ROW (not just the cart) so the products pane always
+     keeps usable height; the cart list scrolls inside its row. */
+  .cashier-pos .pos-body {
+    grid-template-rows: minmax(0, 1fr) minmax(0, calc(100% - 8rem)) !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .cashier-pos .pos-cart {
+    height: 100% !important;
+    max-height: 100% !important;
+    min-height: 0 !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+  .cashier-pos .pos-cart-header,
+  .cashier-pos .pos-cart-footer { flex-shrink: 0 !important; min-width: 0; }
+  .cashier-pos .pos-cart-list {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    padding: 8px 12px !important;
+  }
+  /* Compact empty-cart state so it does not eat the products pane */
+  .cashier-pos .pos-cart-list > div { min-height: 0 !important; }
+  .cashier-pos .pos-cart-list .max-w-sm { padding: 8px 12px !important; }
+  .cashier-pos .pos-cart-list .max-w-sm p { display: none; }
+  .cashier-pos .pos-cart-list .size-12 { width: 36px !important; height: 36px !important; }
+  /* Slimmer header/footer chrome, touch targets stay >=40px */
+  .cashier-pos .pos-cart-header { padding: 6px 12px 8px !important; }
+  .cashier-pos .pos-cart-header .size-9 { width: 40px !important; height: 40px !important; min-height: 40px !important; }
+  .cashier-pos .pos-cart-header > .relative { margin-top: 6px !important; }
+  .cashier-pos .pos-cart-footer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)) !important; }
+  .cashier-pos .pos-cart-footer .mb-2 { margin-bottom: 4px !important; }
+  .cashier-pos .pos-cart-footer .mb-3 { margin-bottom: 8px !important; padding-block: 4px !important; }
+  .cashier-pos .pos-cart-footer .kayan-cart-total { padding-block: 8px !important; }
+  .cashier-pos .pos-cart-footer > button { margin-top: 8px !important; min-height: 48px; }
+  /* Fat-finger quantity steppers inside the cart */
+  .cashier-pos .pos-cart-list .size-8 {
+    width: 44px !important; height: 44px !important;
+    min-width: 44px !important; min-height: 44px !important;
+  }
+  /* No horizontal clipping anywhere in the cart column */
+  .cashier-pos .pos-cart * { max-width: 100%; }
+  .cashier-pos .pos-cart .tabular-nums { white-space: nowrap; }
+  /* Compact chrome above the body */
+  .cashier-pos .pos-topbar { padding-block: 6px !important; }
+  .cashier-pos .pos-searchbar { padding-block: 6px !important; }
+  .cashier-pos .pos-categories { margin-top: 6px !important; }
+  .cashier-pos .pos-categories button { min-height: 40px !important; }
+  /* One-row topbar on phones: icon-only switch-user, no eyebrow */
+  .cashier-pos .pos-topbar .text-\[10px\] { display: none !important; }
+  .cashier-pos .pos-topbar button span { display: none !important; }
+  .cashier-pos .pos-topbar > div { flex-wrap: nowrap !important; }
+}
+
+/* ============================================================
+   MOBILE POS REDESIGN (2026-12-22, Abdullah review)
+   "الفاتورة مختفية وكل حاجة كبيرة" — compact density on phones:
+   small chrome, 3-col product cards, invoice always visible with
+   single-row items, clear checkout. Desktop untouched.
+   ============================================================ */
+@media (max-width: 767px) {
+  /* Slim topbar + search + categories */
+  .cashier-pos .pos-topbar { min-height: 0 !important; padding: 6px 10px !important; }
+  .cashier-pos .pos-topbar .text-base { font-size: 15px !important; line-height: 1.2 !important; }
+  .cashier-pos .pos-topbar button { height: 36px !important; min-height: 36px !important; width: 36px !important; padding: 0 !important; border-radius: 10px !important; }
+  .cashier-pos .pos-topbar .rounded-full { font-size: 10px !important; padding: 2px 8px !important; }
+  .cashier-pos .pos-searchbar { padding: 6px 10px !important; }
+  .cashier-pos .pos-searchbar button { height: 38px !important; min-height: 38px !important; border-radius: 11px !important; font-size: 13px !important; }
+  .cashier-pos .pos-searchbar .size-11 { width: 38px !important; }
+  .cashier-pos .pos-searchbar input:not([type="hidden"]):not(.absolute) { height: 38px !important; }
+  .cashier-pos .pos-categories { margin-top: 6px !important; gap: 6px !important; }
+  .cashier-pos .pos-categories button { height: 30px !important; min-height: 30px !important; padding: 0 10px !important; border-radius: 9px !important; font-size: 11px !important; }
+
+  /* Body: products flex/scroll, invoice sized to content, always visible */
+  .cashier-pos .pos-body {
+    grid-template-rows: minmax(0, 1fr) auto !important;
+    grid-template-columns: 1fr !important;
+  }
+  .cashier-pos .pos-products-pane { padding: 8px !important; }
+  .cashier-pos .pos-product-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+  }
+  .cashier-pos .pos-product-grid > button {
+    min-height: 84px !important;
+    padding: 6px !important;
+    border-radius: 12px !important;
+  }
+  .cashier-pos .kayan-product-card::before { inset-inline: .5rem; }
+  .cashier-pos .kayan-product-card__stock { font-size: 9px !important; padding: 1px 5px !important; gap: .25rem !important; }
+
+  /* Invoice: capped so products keep room; items scroll inside */
+  .cashier-pos .pos-cart {
+    height: auto !important;
+    max-height: 54% !important;
+    border-top: 1px solid var(--border) !important;
+  }
+  .cashier-pos .pos-cart-header { padding: 6px 10px !important; }
+  .cashier-pos .pos-cart-header .size-9 { width: 36px !important; height: 36px !important; min-height: 36px !important; }
+  .cashier-pos .pos-cart-list { padding: 6px 8px !important; }
+  .cashier-pos .pos-cart-list .size-8 {
+    width: 32px !important; height: 32px !important;
+    min-width: 32px !important; min-height: 32px !important;
+  }
+  .cashier-pos .pos-cart-footer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)) !important; }
+  .cashier-pos .pos-cart-footer .kayan-cart-total { padding: 6px 12px !important; }
+}
+
+@media (max-width: 767px) {
+  /* Legacy !important rules outrank utilities; match their specificity */
+  .cashier-pos { height: calc(100dvh - 84px) !important; max-height: calc(100dvh - 84px) !important; }
+  .cashier-pos .pos-body {
+    flex: 1 1 auto !important;
+    height: auto !important;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 45%) !important;
+  }
+  .cashier-pos .pos-cart { height: 100% !important; max-height: none !important; }
+  .cashier-pos .pos-topbar .size-10,
+  .cashier-pos .pos-topbar .h-10 { width: 36px !important; height: 36px !important; min-height: 36px !important; }
+  .cashier-pos .pos-searchbar .size-11 { width: 38px !important; height: 38px !important; min-height: 38px !important; }
+  .cashier-pos .pos-searchbar .h-11 { height: 38px !important; min-height: 38px !important; }
+  .cashier-pos .kayan-product-card__category { display: none !important; }
+  .cashier-pos .pos-product-grid > button { min-height: 80px !important; }
+  .cashier-pos .pos-product-grid button .line-clamp-2 { font-size: 12.5px !important; line-height: 1.35 !important; }
+  .cashier-pos .pos-product-grid button .text-primary { font-size: 14px !important; }
+  .cashier-pos .pos-cart-list .text-\[13px\] { font-size: 13px !important; }
+}
+
+@media (max-width: 767px) {
+  .cashier-pos .pos-body { grid-template-rows: minmax(0, 1fr) minmax(0, 50%) !important; }
+  .cashier-pos .pos-product-grid > button { min-height: 68px !important; padding: 6px !important; }
+  .cashier-pos .pos-cart-list > div { gap: 4px !important; }
+  .cashier-pos .pos-cart-list > div > div { min-height: 0 !important; }
+}
+
+@media (max-width: 767px) {
+  .cashier-pos .pos-body { grid-template-rows: minmax(0, 1fr) minmax(0, 54%) !important; }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-primary { font-size: 14px !important; white-space: nowrap !important; }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-muted-foreground,
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-destructive { font-size: 9px !important; white-space: nowrap !important; }
+}
+
+@media (max-width: 767px) {
+  .cashier-pos .pos-searchbar { padding-block: 5px !important; }
+  .cashier-pos .pos-categories button { height: 28px !important; min-height: 28px !important; }
+  .cashier-pos .pos-cart-header { padding-block: 5px !important; }
+  .cashier-pos .pos-cart-header button { height: 34px !important; min-height: 34px !important; }
+  .cashier-pos .pos-cart-header .size-9 { width: 34px !important; height: 34px !important; min-height: 34px !important; }
+  .cashier-pos .pos-cart-list .size-8 { width: 30px !important; height: 30px !important; min-width: 30px !important; min-height: 30px !important; }
+  .cashier-pos .pos-cart-footer { padding-block: 6px !important; }
+  .cashier-pos .pos-cart-footer button { min-height: 44px !important; }
+  .cashier-pos .pos-cart-footer .kayan-cart-total { padding-block: 4px !important; }
+}
+
+@media (max-width: 767px) {
+  .cashier-pos .pos-cart-footer button { min-height: 0 !important; }
+  .cashier-pos .pos-cart-footer .pos-checkout-btn { min-height: 46px !important; }
+  .cashier-pos .pos-cart-list .size-8 { width: 28px !important; height: 28px !important; min-width: 28px !important; min-height: 28px !important; }
+  .cashier-pos .pos-cart-list .size-7 { width: 24px !important; height: 24px !important; }
+}
+
+@media (max-width: 767px) {
+  .cashier-pos .pos-cart-list button { min-height: 0 !important; }
+  .cashier-pos .pos-cart-header button { min-height: 34px !important; }
+}
+
+/* ============================================================
+   MOBILE PRODUCT CARDS — SMALLER (2026-12-22)
+   Abdullah review of the redesign screenshot: card height and
+   the text inside it still too big. Cards ~82px -> ~58px actual (56px min),
+   name 12.5px -> 11px, price 14px -> 12px, stock 9px -> 8px,
+   tighter padding/gaps. Touch target stays >= 56px tall.
+   Desktop untouched.
+   ============================================================ */
+@media (max-width: 767px) {
+  .cashier-pos .pos-product-grid { gap: 5px !important; }
+  .cashier-pos .pos-product-grid > button.kayan-product-card {
+    min-height: 56px !important;
+    padding: 5px 6px !important;
+    border-radius: 10px !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card::before {
+    inset-inline: .45rem;
+    height: 2px;
+  }
+  /* name block: less vertical padding, smaller text */
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:nth-child(2) {
+    padding-block: 1px !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .line-clamp-2 {
+    font-size: 11px !important;
+    line-height: 1.2 !important;
+  }
+  /* price + stock row */
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:last-child {
+    padding-top: 3px !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-primary {
+    font-size: 12px !important;
+    line-height: 1.15 !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-muted-foreground,
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-destructive {
+    font-size: 8px !important;
+  }
+}
+
+/* ============================================================
+   MOBILE POS — APPROVED SELLER CONCEPT (2026-12-22)
+   Abdullah approved the concept image: fast working seller,
+   light balanced colors (not dark), clear bottom nav, small
+   logo, compact text cards 3 columns, compact invoice below,
+   clear checkout. Reference: light blue-gray ground, white
+   cards, navy text, orange price/checkout, navy active pills.
+   Mobile only; desktop untouched.
+   ============================================================ */
+@media (max-width: 767px) {
+  .cashier-pos {
+    --pos-navy: #0b2a5b;
+    --pos-orange: #f59e0b;
+    --pos-orange-dark: #d97706;
+    --pos-ink: #16283f;
+    --pos-line: #e0e7f1;
+    background: #edf1f7 !important;
+    color: var(--pos-ink);
+  }
+
+  /* --- Topbar: small logo mark + store name, white bar --- */
+  .cashier-pos .pos-topbar {
+    background: #ffffff !important;
+    border-bottom: 1px solid var(--pos-line) !important;
+    padding: 7px 10px !important;
+  }
+  .cashier-pos .pos-topbar > div > div:first-child { gap: 8px !important; }
+  /* the navy mark box (hidden on phones before) = small logo */
+  .cashier-pos .pos-topbar > div > div:first-child > div:first-child {
+    display: flex !important;
+    width: 34px !important; height: 34px !important;
+    border-radius: 10px !important;
+    background: var(--pos-navy) !important;
+    color: #ffb020 !important;
+  }
+  /* store name on top, section name under it, both visible */
+  .cashier-pos .pos-topbar > div > div:first-child > div:nth-child(2) {
+    display: flex !important; flex-direction: column;
+  }
+  .cashier-pos .pos-topbar .text-\[10px\] {
+    display: block !important;
+    order: 1; font-size: 14px !important; font-weight: 950 !important;
+    color: var(--pos-navy) !important; line-height: 1.15 !important; white-space: nowrap !important;
+  }
+  .cashier-pos .pos-topbar .text-base {
+    order: 2; margin-top: 0 !important;
+    font-size: 10px !important; font-weight: 800 !important;
+    color: #7c8aa0 !important; line-height: 1.2 !important;
+  }
+  /* open-shift badge: green dot pill like the concept */
+  .cashier-pos .pos-topbar .rounded-full {
+    background: #e8f7ee !important; color: #15803d !important;
+    border: 1px solid #bbe6c9; font-size: 10px !important;
+    padding: 3px 9px !important;
+  }
+  .cashier-pos .pos-topbar button {
+    background: #ffffff !important; border: 1px solid var(--pos-line) !important;
+    color: var(--pos-navy) !important; border-radius: 11px !important;
+    box-shadow: 0 1px 3px rgba(11,42,91,.05);
+  }
+
+  /* --- Search + barcode --- */
+  .cashier-pos .pos-searchbar {
+    background: transparent !important; border-bottom: 0 !important;
+    padding: 8px 10px 2px !important;
+  }
+  .cashier-pos .pos-searchbar button {
+    background: #ffffff !important; border: 1px solid var(--pos-line) !important;
+    color: #7c8aa0 !important; border-radius: 13px !important;
+    box-shadow: 0 1px 4px rgba(11,42,91,.05);
+  }
+  .cashier-pos .pos-searchbar button[aria-label="مسح باركود بالكاميرا"] {
+    background: #fff4e0 !important; border-color: #ffd9a0 !important;
+    color: var(--pos-orange-dark) !important;
+  }
+  .cashier-pos .pos-categories { gap: 6px !important; padding-bottom: 4px !important; }
+  .cashier-pos .pos-categories button {
+    background: #ffffff !important; border: 1px solid var(--pos-line) !important;
+    color: #5b6b82 !important; border-radius: 11px !important;
+    height: 31px !important; min-height: 31px !important; font-size: 11px !important;
+  }
+  .cashier-pos .pos-categories button.border-primary {
+    background: var(--pos-navy) !important; border-color: var(--pos-navy) !important;
+    color: #ffffff !important;
+  }
+
+  /* --- Product cards: white, navy name, orange price, + badge --- */
+  .cashier-pos .pos-products-pane { padding: 6px 8px 8px !important; }
+  .cashier-pos .pos-product-grid { gap: 5px !important; }
+  .cashier-pos .pos-product-grid > button.kayan-product-card {
+    position: relative;
+    background: #ffffff !important;
+    border: 1px solid var(--pos-line) !important;
+    border-radius: 10px !important;
+    box-shadow: 0 2px 6px rgba(11,42,91,.05) !important;
+    /* Abdullah: card height grew again in this concept block — keep it
+       compact (52px min, still a comfortable seller tap target) */
+    min-height: 52px !important;
+    padding: 4px 5px !important;
+  }
+  .cashier-pos .kayan-product-card::before { display: none !important; }
+  .cashier-pos .pos-product-grid button.kayan-product-card::after {
+    content: '+';
+    position: absolute; bottom: 4px; inset-inline-end: 4px;
+    width: 14px; height: 14px; border-radius: 999px;
+    background: #fff1d6; color: var(--pos-orange-dark);
+    font-size: 11px; font-weight: 950; line-height: 13px; text-align: center;
+    pointer-events: none;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:nth-child(2) {
+    padding-block: 0 !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .line-clamp-2 {
+    color: var(--pos-navy) !important;
+    font-size: 10.5px !important; line-height: 1.15 !important;
+  }
+  /* price over stock, centered like the concept */
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:last-child {
+    flex-direction: column !important; align-items: center !important;
+    gap: 0 !important; border-top: 0 !important; padding-top: 1px !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-primary {
+    color: var(--pos-orange-dark) !important;
+    font-size: 11.5px !important; line-height: 1.15 !important; font-weight: 950 !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-muted-foreground,
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-destructive {
+    color: #8494ab !important; font-size: 7.5px !important; line-height: 1.15 !important;
+  }
+
+  /* --- Invoice: white panel, dashed rows, orange steppers --- */
+  .cashier-pos .pos-cart {
+    background: #ffffff !important;
+    border: 1px solid var(--pos-line) !important;
+    border-radius: 16px !important;
+    margin: 0 8px 8px !important;
+    box-shadow: 0 4px 14px rgba(11,42,91,.07) !important;
+  }
+  .cashier-pos .pos-cart-header { border-bottom: 1px solid #edf1f7 !important; background: #ffffff !important; }
+  .cashier-pos .pos-cart-header .text-\[13px\] { color: var(--pos-navy) !important; font-size: 13.5px !important; }
+  .cashier-pos .pos-cart-header .rounded-full {
+    background: #fff1d6 !important; color: var(--pos-orange-dark) !important;
+  }
+  .cashier-pos .pos-cart-header button {
+    border-color: var(--pos-line) !important; background: #f7f9fc !important;
+    color: var(--pos-navy) !important; border-radius: 10px !important;
+  }
+  .cashier-pos .pos-cart-header button[aria-label="تفريغ السلة"] {
+    background: transparent !important; border: 0 !important; color: #d92d20 !important;
+  }
+  .cashier-pos .pos-cart-list > div > div {
+    background: transparent !important; border: 0 !important;
+    border-bottom: 1px dashed #e6ecf4 !important; border-radius: 0 !important;
+    padding: 4px 2px !important;
+  }
+  .cashier-pos .pos-cart-list .text-\[13px\] { color: var(--pos-ink) !important; }
+  .cashier-pos .pos-cart-list button[aria-label="حذف البند"] { color: #d92d20 !important; }
+  .cashier-pos .pos-cart-list .size-8 {
+    border-radius: 999px !important; border: 1px solid var(--pos-line) !important;
+    background: #ffffff !important; color: var(--pos-navy) !important;
+    width: 27px !important; height: 27px !important;
+    min-width: 27px !important; min-height: 27px !important;
+  }
+  .cashier-pos .pos-cart-list button[aria-label="زيادة الكمية"] {
+    background: #fff1d6 !important; border-color: #ffd9a0 !important;
+    color: var(--pos-orange-dark) !important;
+  }
+
+  /* --- Footer: total line, then full-width orange checkout --- */
+  .cashier-pos .pos-cart-footer {
+    border-top: 1px solid #edf1f7 !important; background: #ffffff !important;
+    padding: 7px 10px 9px !important;
+  }
+  .cashier-pos .pos-cart-footer > div:last-child {
+    flex-direction: column !important; gap: 6px !important;
+  }
+  .cashier-pos .pos-cart-footer .kayan-cart-total {
+    background: transparent !important; box-shadow: none !important;
+    flex-direction: row !important; align-items: baseline !important;
+    justify-content: space-between !important; padding: 0 2px !important;
+    color: var(--pos-navy) !important;
+  }
+  .cashier-pos .pos-cart-footer .kayan-cart-total span:first-child {
+    font-size: 12px !important; font-weight: 900 !important; opacity: 1 !important;
+  }
+  .cashier-pos .pos-cart-footer .kayan-cart-total span:last-child {
+    font-size: 19px !important; font-weight: 950 !important; line-height: 1.2 !important;
+  }
+  .cashier-pos .pos-cart-footer .pos-checkout-btn {
+    width: 100% !important; min-height: 48px !important;
+    border-radius: 13px !important; font-size: 16px !important;
+    background: linear-gradient(180deg, #ffa812, #f59e0b) !important;
+    color: #ffffff !important; border: 0 !important;
+    box-shadow: 0 6px 16px rgba(245,158,11,.35) !important;
+  }
+  .cashier-pos .pos-cart-footer .pos-checkout-btn:disabled {
+    background: #e8edf4 !important; color: #93a3ba !important; box-shadow: none !important;
+  }
+
+  /* --- Bottom nav: white bar, نقطة البيع raised in the exact center --- */
+  .touch-bottom-nav {
+    background: #ffffff !important;
+    border-top: 1px solid #e0e7f1 !important;
+    /* extra top room so the raised center button sits inside the bar,
+       never over the checkout button above it */
+    padding: 13px 8px calc(8px + env(safe-area-inset-bottom)) !important;
+    box-shadow: 0 -4px 16px rgba(11,42,91,.06);
+  }
+  .touch-bottom-nav__inner { align-items: end !important; }
+  .touch-bottom-nav__item {
+    min-height: 50px !important; border-radius: 14px !important;
+    color: #7c8aa0 !important; font-size: 9.5px !important; gap: 2px !important;
+  }
+  .touch-bottom-nav__icon {
+    display: flex; align-items: center; justify-content: center;
+  }
+  .touch-bottom-nav__item.is-active {
+    background: #eef3fb !important; color: #0b2a5b !important;
+    border-color: #d7e2f2 !important;
+    box-shadow: none !important;
+  }
+  /* center POS: raised orange medallion + navy label, always prominent */
+  .touch-bottom-nav__item.is-pos-center {
+    grid-column: 3;
+    min-height: 58px !important;
+    margin-top: -13px;
+    background: transparent !important; border-color: transparent !important;
+    box-shadow: none !important;
+    color: #0b2a5b !important; font-size: 10px !important; font-weight: 900 !important;
+    gap: 3px !important;
+  }
+  .touch-bottom-nav__item.is-pos-center .touch-bottom-nav__icon {
+    width: 46px; height: 46px; border-radius: 999px;
+    background: linear-gradient(180deg, #ffa812, #f59e0b);
+    color: #ffffff;
+    border: 3px solid #ffffff;
+    box-shadow: 0 8px 18px rgba(245,158,11,.42), 0 2px 6px rgba(11,42,91,.18);
+  }
+  .touch-bottom-nav__item.is-pos-center .touch-bottom-nav__icon svg {
+    width: 22px; height: 22px;
+  }
+  .touch-bottom-nav__item.is-pos-center.is-active { color: #d97706 !important; }
+  .touch-bottom-nav__item.is-pos-center.is-active .touch-bottom-nav__icon {
+    background: linear-gradient(180deg, #f59e0b, #d97706);
+    box-shadow: 0 8px 20px rgba(217,119,6,.5), 0 0 0 3px #fde9c8;
+  }
+  .touch-bottom-nav__item.is-pos-center:active .touch-bottom-nav__icon {
+    transform: scale(.94);
+  }
+}
+
+@media (max-width: 380px) {
+  .cashier-pos .pos-topbar .text-\[10px\] { font-size: 12.5px !important; }
+  .cashier-pos .pos-topbar .rounded-full { font-size: 9px !important; padding: 2px 7px !important; }
 }
