@@ -4,11 +4,11 @@ import type { Variant } from './sales-types'
 type Props = {
   unitPickerFor: { v: Variant; productName: string } | null
   setUnitPickerFor: (v: { v: Variant; productName: string } | null) => void
-  openQuantityPad: (v: Variant, productName: string, pack?: { factor: number; price: number; unit: string; label: string }) => void
+  onAddUnit: (v: Variant, productName: string, pack?: { factor: number; price: number; unit: string; label: string }) => void
   money: (value: number) => string
 }
 
-export function UnitPickerDialog({ unitPickerFor, setUnitPickerFor, openQuantityPad, money }: Props) {
+export function UnitPickerDialog({ unitPickerFor, setUnitPickerFor, onAddUnit, money }: Props) {
   return (
     <Dialog open={!!unitPickerFor} onOpenChange={o => !o && setUnitPickerFor(null)}>
       <DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4">
@@ -21,7 +21,7 @@ export function UnitPickerDialog({ unitPickerFor, setUnitPickerFor, openQuantity
           <div className="space-y-2">
             <button
               type="button"
-              onClick={() => openQuantityPad(unitPickerFor.v, unitPickerFor.productName)}
+              onClick={() => onAddUnit(unitPickerFor.v, unitPickerFor.productName)}
               className="flex min-h-16 w-full items-center justify-between rounded-2xl border p-4 text-right active:scale-[.98]"
             >
               <div>
@@ -35,7 +35,7 @@ export function UnitPickerDialog({ unitPickerFor, setUnitPickerFor, openQuantity
               <button
                 type="button"
                 disabled={unitPickerFor.v.quantity < 3}
-                onClick={() => openQuantityPad(unitPickerFor.v, unitPickerFor.productName, {
+                onClick={() => onAddUnit(unitPickerFor.v, unitPickerFor.productName, {
                   factor: 3,
                   price: unitPickerFor.v.quarterDozenPrice!,
                   unit: 'quarter-dozen',
@@ -55,16 +55,16 @@ export function UnitPickerDialog({ unitPickerFor, setUnitPickerFor, openQuantity
               <button
                 type="button"
                 disabled={unitPickerFor.v.quantity < 6}
-                onClick={() => openQuantityPad(unitPickerFor.v, unitPickerFor.productName, {
+                onClick={() => onAddUnit(unitPickerFor.v, unitPickerFor.productName, {
                   factor: 6,
                   price: unitPickerFor.v.halfDozenPrice!,
                   unit: 'half-dozen',
-                  label: 'نص دستة',
+                  label: 'نصف دستة',
                 })}
                 className="flex min-h-16 w-full items-center justify-between rounded-2xl border p-4 text-right active:scale-[.98] disabled:opacity-40"
               >
                 <div>
-                  <div className="font-black">نص دستة (6 قطع)</div>
+                  <div className="font-black">نصف دستة (6 قطع)</div>
                   <div className="text-xs text-muted-foreground">متوفر {Math.floor(unitPickerFor.v.quantity / 6)} وحدة</div>
                 </div>
                 <span className="text-lg font-black text-primary">{money(unitPickerFor.v.halfDozenPrice)}</span>
@@ -75,7 +75,7 @@ export function UnitPickerDialog({ unitPickerFor, setUnitPickerFor, openQuantity
               <button
                 type="button"
                 disabled={unitPickerFor.v.quantity < 12}
-                onClick={() => openQuantityPad(unitPickerFor.v, unitPickerFor.productName, {
+                onClick={() => onAddUnit(unitPickerFor.v, unitPickerFor.productName, {
                   factor: 12,
                   price: unitPickerFor.v.dozenPrice!,
                   unit: 'dozen',
