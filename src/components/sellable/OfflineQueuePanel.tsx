@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { openNumericPad } from '@/components/numeric-pad'
 import { offlineView } from '@/lib/sellable'
 import type { ConflictStrategy, QueuedSale } from '@/lib/offline/sale-queue'
 import { HonestNote, PanelCard, StateBadge } from './status-bits'
@@ -189,7 +190,7 @@ export function OfflineQueuePanel() {
               <div key={l.variantId} className="flex items-center gap-2 rounded-2xl border bg-card p-2.5 text-xs">
                 <span className="min-w-0 flex-1 truncate font-black">{l.label}</span>
                 <span className="text-muted-foreground">{l.unitPrice} ج</span>
-                <input aria-label="الكمية" type="number" min={1} value={l.quantity} onChange={e => setLines(prev => prev.map(x => x.variantId === l.variantId ? { ...x, quantity: Math.max(1, Number(e.target.value) || 1) } : x))} className="h-9 w-16 rounded-lg border text-center font-black" dir="ltr" />
+                <button type="button" aria-label="الكمية" title="اضغط لإدخال الكمية" onClick={() => openNumericPad({ value: String(l.quantity), title: `كمية ${l.label}`, min: 1, onCommit: val => setLines(prev => prev.map(x => x.variantId === l.variantId ? { ...x, quantity: Math.max(1, Math.floor(Number(val) || 1)) } : x)) })} className="h-9 w-16 rounded-lg border text-center font-black tabular-nums" dir="ltr">{l.quantity}</button>
                 <Button variant="ghost" size="icon" aria-label="حذف السطر" onClick={() => setLines(prev => prev.filter(x => x.variantId !== l.variantId))}><Trash2 className="size-4" /></Button>
               </div>
             ))}
