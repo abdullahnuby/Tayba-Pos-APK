@@ -11,9 +11,10 @@ import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
 
 type PrinterInfo = { name: string; isDefault: boolean; workOffline: boolean; status: number; portName: string; driverName: string }
-type DeviceConfig = { receiptPrinter: string; a4Printer: string; drawerPrinter: string; scannerName: string; scannerMode: string }
+type DeviceConfig = { receiptPrinter: string; a4Printer: string; labelPrinter: string; drawerPrinter: string; scannerName: string; scannerMode: string }
 
-const DEFAULTS: DeviceConfig = { receiptPrinter: '', a4Printer: '', drawerPrinter: '', scannerName: '', scannerMode: 'usb-hid-keyboard' }
+const DEFAULTS: DeviceConfig = { receiptPrinter: '', a4Printer: '', labelPrinter: '', drawerPrinter: '', scannerName: '', scannerMode: 'usb-hid-keyboard' }
+const DEVICE_CONFIG_KEY = 'kayan-device-config-v1'
 
 function getDeviceApi() { return typeof window !== 'undefined' ? window.taybaDevices : undefined }
 
@@ -33,19 +34,21 @@ export function DeviceSettingsSection() {
     queryFn: async () => getDeviceApi()?.listPrinters() || [],
   })
 
+  const [loaded, setLoaded] = useState(false)
   useEffect(() => {
-    if (!settings.data) return
-    const raw = settings.data.deviceConfig
-    if (!raw) return
-    try { setConfig({ ...DEFAULTS, ...JSON.parse(raw) }) } catch { /* keep defaults */ }
+    try {
+      const local = localStorage.getItem(DEVICE_CONFIG_KEY)
+      if (local) setConfig({ ...DEFAULTS, ...JSON.parse(local) })
+      else if (settings.data?.deviceConfig) setConfig({ ...DEFAULTS, ...JSON.parse(settings.data.deviceConfig) })
+    } catch { /* keep defaults */ }
+    setLoaded(true)
   }, [settings.data])
 
   const printerNames = useMemo(() => (printers.data || []).map(p => p.name), [printers.data])
   const save = async () => {
-    const res = await fetch('/api/store-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { deviceConfig: JSON.stringify(config) } }) })
-    if (!res.ok) { toast.error('فشل حفظ إعدادات الأجهزة'); return }
-    qc.invalidateQueries({ queryKey: ['device-settings'] })
-    toast.success('تم حفظ تعريف الأجهزة')
+    // Printer names belong to THIS device; never overwrite another branch/device via shared settings.
+    localStorage.setItem(DEVICE_CONFIG_KEY, JSON.stringify(config))
+    toast.success('تم حفظ تعريف أجهزة هذا الجهاز')
   }
   const testPrint = async (mode: 'receipt'|'a4') => {
     const api = getDeviceApi(); if (!api) { toast.error('واجهة الأجهزة متاحة في نسخة Windows Desktop فقط'); return }
@@ -70,11 +73,11 @@ export function DeviceSettingsSection() {
     <Card>
       <CardHeader><CardTitle className="flex items-center gap-2"><Printer className="size-5" /> الطابعات</CardTitle><CardDescription>يتم اكتشاف طابعات Windows المثبتة على الجهاز الحالي.</CardDescription></CardHeader>
       <CardContent className="space-y-5">
-        {!getDeviceApi() && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">لا يوجد اتصال Electron بهذه النسخة؛ هذه الصفحة تحفظ التعريفات فقط، بينما اكتشاف الطابعات والاختبارات يعمل على Windows Desktop.</div>}
+        {!getDeviceApi() && <div className="rounded-xl border border-[#ffd9a0] bg-[#fff1d6] p-3 text-sm text-[#d97706]">لا يوجد اتصال Electron بهذه النسخة؛ هذه الصفحة تحفظ التعريفات فقط، بينما اكتشاف الطابعات والاختبارات يعمل على Windows Desktop.</div>}
         <div className="flex items-center gap-2"><Badge variant="outline">{printers.isLoading ? 'جارٍ الاكتشاف' : `${printerNames.length} طابعة`}</Badge><Button variant="outline" size="sm" onClick={()=>void printers.refetch()}><RefreshCw className="me-2 size-4"/>تحديث</Button></div>
         {printers.data?.length ? <div className="overflow-x-auto rounded-xl border"><table className="w-full text-sm"><thead><tr className="border-b bg-muted/40"><th className="p-3 text-start">الطابعة</th><th className="p-3 text-start">المنفذ</th><th className="p-3 text-start">التعريف</th><th className="p-3 text-start">الحالة</th></tr></thead><tbody>{printers.data.map(p=><tr key={p.name} className="border-b last:border-0"><td className="p-3 font-semibold">{p.name}{p.isDefault&&<Badge className="ms-2">افتراضية</Badge>}</td><td className="p-3 font-mono text-xs">{p.portName||'—'}</td><td className="p-3 text-xs text-muted-foreground">{p.driverName||'—'}</td><td className="p-3">{p.workOffline?<Badge variant="destructive">Offline</Badge>:<Badge variant="secondary">متاحة</Badge>}</td></tr>)}</tbody></table></div> : <div className="rounded-xl border border-dashed p-5 text-center text-sm text-muted-foreground">لم يتم العثور على طابعات Windows.</div>}
         <div className="grid gap-4 md:grid-cols-2">
-          {[['receiptPrinter','طابعة الإيصال الحراري'],['a4Printer','طابعة A4'],['drawerPrinter','الطابعة المتصلة بالدرج']].map(([key,label])=><div className="space-y-1.5" key={key}><Label>{label}</Label><select className="h-11 w-full rounded-xl border bg-background px-3" value={config[key as keyof DeviceConfig]} onChange={e=>setConfig(c=>({...c,[key]:e.target.value}))}><option value="">غير محدد</option>{printerNames.map(name=><option key={name} value={name}>{name}</option>)}</select></div>)}
+          {[['receiptPrinter','طابعة الإيصال الحراري'],['a4Printer','طابعة A4'],['labelPrinter','طابعة ملصقات الباركود'],['drawerPrinter','الطابعة المتصلة بالدرج']].map(([key,label])=><div className="space-y-1.5" key={key}><Label>{label}</Label><select className="h-11 w-full rounded-xl border bg-background px-3" value={config[key as keyof DeviceConfig]} onChange={e=>setConfig(c=>({...c,[key]:e.target.value}))}><option value="">غير محدد</option>{config[key as keyof DeviceConfig] && !printerNames.includes(config[key as keyof DeviceConfig]) && <option value={config[key as keyof DeviceConfig]}>{config[key as keyof DeviceConfig]} (محفوظة — غير ظاهرة الآن)</option>}{printerNames.map(name=><option key={name} value={name}>{name}</option>)}</select></div>)}
         </div>
         <div className="flex flex-wrap gap-2"><Button onClick={()=>void testPrint('receipt')} disabled={testing==='receipt'}><Printer className="me-2 size-4"/>{testing==='receipt'?'جارٍ الاختبار...':'اختبار طابعة الإيصال'}</Button><Button variant="outline" onClick={()=>void testPrint('a4')} disabled={testing==='a4'}><Printer className="me-2 size-4"/>{testing==='a4'?'جارٍ الاختبار...':'اختبار A4'}</Button><Button variant="outline" onClick={()=>void testDrawer()} disabled={testing==='drawer'}><WalletCards className="me-2 size-4"/>{testing==='drawer'?'جارٍ الاختبار...':'اختبار فتح الدرج'}</Button></div>
       </CardContent>
@@ -84,13 +87,13 @@ export function DeviceSettingsSection() {
       <CardHeader><CardTitle className="flex items-center gap-2"><Barcode className="size-5" /> قارئ الباركود</CardTitle><CardDescription>الأكثر موثوقية في Windows هو قارئ USB HID Keyboard Wedge؛ لا يحتاج Driver خاص داخل التطبيق.</CardDescription></CardHeader>
       <CardContent className="space-y-4">
         <div className="grid gap-4 md:grid-cols-2"><div className="space-y-1.5"><Label>اسم/مكان الجهاز</Label><Input value={config.scannerName} onChange={e=>setConfig(c=>({...c,scannerName:e.target.value}))} placeholder="مثال: قارئ الكاشير 1"/></div><div className="space-y-1.5"><Label>وضع الاتصال</Label><select className="h-11 w-full rounded-xl border bg-background px-3" value={config.scannerMode} onChange={e=>setConfig(c=>({...c,scannerMode:e.target.value}))}><option value="usb-hid-keyboard">USB HID Keyboard</option><option value="bluetooth-hid-keyboard">Bluetooth HID Keyboard</option></select></div></div>
-        <div className="rounded-xl border bg-muted/30 p-4"><div className="mb-2 flex items-center gap-2 font-semibold"><Usb className="size-4"/> اختبار القراءة</div><Input autoFocus value={scanValue} onChange={e=>setScanValue(e.target.value)} onKeyDown={handleScanKey} placeholder="امسح باركود هنا ثم Enter" dir="ltr"/><div className="mt-2 text-xs text-muted-foreground">آخر قراءة: <span className="font-mono font-bold text-foreground">{scanLast||'لا توجد'}</span></div></div>
+        <div className="rounded-xl border bg-muted/30 p-4"><div className="mb-2 flex items-center gap-2 font-semibold"><Usb className="size-4"/> اختبار القراءة</div><Input value={scanValue} onChange={e=>setScanValue(e.target.value)} onKeyDown={handleScanKey} placeholder="امسح باركود هنا ثم Enter" dir="ltr"/><div className="mt-2 text-xs text-muted-foreground">آخر قراءة: <span className="font-mono font-bold text-foreground">{scanLast||'لا توجد'}</span></div></div>
         <div className="flex items-start gap-2 rounded-xl border p-3 text-sm text-muted-foreground"><CircleHelp className="mt-0.5 size-4 shrink-0"/>لا نحاول قراءة USB Raw مباشرة من المتصفح؛ قارئ HID يتصرف كلوحة مفاتيح، لذلك تعمل نفس آلية البحث بالباركود الموجودة في نقطة البيع.</div>
       </CardContent>
     </Card>
 
-    <div className="flex justify-end"><Button onClick={()=>void save()}><Save className="me-2 size-4"/>حفظ تعريف الأجهزة</Button></div>
+    <div className="flex justify-end"><Button onClick={()=>void save()} disabled={!loaded}><Save className="me-2 size-4"/>حفظ تعريف الأجهزة</Button></div>
 
-    {settings.data?.deviceConfig && <div className="flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="size-4 text-emerald-600"/> تم تحميل تعريفات الأجهزة المحفوظة.</div>}
+    {loaded && <div className="flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="size-4 text-[#15803d]"/> تعريفات الطابعات محفوظة على هذا الجهاز فقط ولا تؤثر على أجهزة أو فروع أخرى.</div>}
   </div>
 }

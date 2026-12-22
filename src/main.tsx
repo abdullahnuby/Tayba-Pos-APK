@@ -26,7 +26,7 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem storageKey="tayba-theme">
+    <ThemeProvider attribute="class" forcedTheme="light" enableSystem={false} storageKey="tayba-theme">
       <QueryClientProvider client={queryClient}>
         <App />
         <NumericPadProvider />

@@ -260,7 +260,7 @@ export function DashboardSection() {
                 <p className="mt-1 text-lg font-bold">{isLoading ? '...' : `${data?.lowStockCount || 0} منخفض`}</p>
                 <p className="text-xs text-muted-foreground">{isLoading ? '' : `${data?.outOfStockCount || 0} صنف نفد بالكامل`}</p>
               </div>
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#fff1d6]0/10 text-[#d97706]">
                 <Package className="size-5" />
               </div>
             </div>
@@ -275,7 +275,7 @@ export function DashboardSection() {
                 <p className="mt-1 text-lg font-bold">{isLoading ? '...' : formatEGP(todayByMethod.cash)}</p>
                 <p className="text-xs text-muted-foreground">نقدي · راجع باقي طرق الدفع في التقارير</p>
               </div>
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#e8f7ee]0/10 text-[#15803d]">
                 <Banknote className="size-5" />
               </div>
             </div>
@@ -419,7 +419,7 @@ export function DashboardSection() {
                 {reorderList.map((p) => (
                   <div key={p.id} className="flex items-center justify-between gap-3 py-2.5 border-b last:border-0">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600">
+                      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#fff1d6]0/10 text-[#d97706]">
                         <AlertTriangle className="size-4" />
                       </div>
                       <div className="min-w-0 flex-1">

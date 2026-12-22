@@ -52,7 +52,7 @@ export function SuppliersSection() {
 
   const { data: suppliersData, isLoading } = useQuery<Supplier[] | { items?: Supplier[] }>({
     queryKey: ['suppliers'],
-    queryFn: async () => (await fetch('/api/suppliers')).json(),
+    queryFn: async () => { const r = await fetch('/api/suppliers'); if (!r.ok) throw new Error('تعذر تحميل الموردين'); return r.json() },
   })
 
   const suppliers: Supplier[] = Array.isArray(suppliersData) ? suppliersData : (suppliersData?.items ?? [])
@@ -101,12 +101,13 @@ export function SuppliersSection() {
     onError: (e: Error) => toast.error(e.message),
   })
 
+  const [payIdemKey, setPayIdemKey] = useState(() => crypto.randomUUID())
   const payMutation = useMutation({
     mutationFn: async (data: { supplierId: string; amount: number; method: string }) => {
       const res = await fetch('/api/supplier-payments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
+        body: JSON.stringify({ ...data, idempotencyKey: payIdemKey }),
       })
       if (!res.ok) {
         const e = await res.json()
@@ -124,7 +125,7 @@ export function SuppliersSection() {
     onError: (e: Error) => toast.error(e.message),
   })
 
-  const totalOwed = suppliers.reduce((s, x) => s + (x.balance || 0), 0)
+  const totalOwed = suppliers.reduce((s, x) => s + Math.max(0, x.balance || 0), 0)
 
   return (
     <div className="space-y-6">
@@ -140,13 +141,13 @@ export function SuppliersSection() {
 
       {/* Summary card */}
       {totalOwed > 0 && (
-        <Card className="border-amber-200 bg-amber-50 dark:border-amber-900/40 dark:bg-amber-950/20">
+        <Card className="border-[#ffd9a0] bg-[#fff1d6]">
           <CardContent className="flex items-center justify-between p-5">
             <div>
-              <p className="text-xs text-amber-800 dark:text-amber-300">إجمالي المستحق للموردين</p>
-              <p className="text-2xl font-bold text-amber-900 dark:text-amber-200">{formatEGP(totalOwed)} ج.م</p>
+              <p className="text-xs text-[#d97706]">إجمالي المستحق للموردين</p>
+              <p className="text-2xl font-bold text-[#d97706]">{formatEGP(totalOwed)} ج.م</p>
             </div>
-            <div className="flex size-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-600">
+            <div className="flex size-12 items-center justify-center rounded-xl bg-[#fff1d6]0/20 text-[#d97706]">
               <Wallet className="size-6" />
             </div>
           </CardContent>
@@ -215,7 +216,7 @@ export function SuppliersSection() {
                 {/* Actions */}
                 <div className="flex items-center gap-2 mt-3">
                   {s.balance > 0 && (
-                    <Button size="sm" variant="default" className="flex-1 h-11" onClick={() => { setPayDialog(s); setPayAmount(s.balance) }}>
+                    <Button size="sm" variant="default" className="flex-1 h-11" onClick={() => { setPayDialog(s); setPayAmount(s.balance); setPayIdemKey(crypto.randomUUID()) }}>
                       <Wallet className="size-4" /> سداد {formatEGP(s.balance)}
                     </Button>
                   )}
@@ -325,7 +326,7 @@ export function SuppliersSection() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPayDialog(null)}>إلغاء</Button>
-            <Button onClick={() => payDialog && payMutation.mutate({ supplierId: payDialog.id, amount: payAmount, method: payMethod })}>
+            <Button disabled={payMutation.isPending} onClick={() => payDialog && !payMutation.isPending && payMutation.mutate({ supplierId: payDialog.id, amount: payAmount, method: payMethod })}>
               سداد {formatEGP(payAmount)} ج.م
             </Button>
           </DialogFooter>

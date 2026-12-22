@@ -25,12 +25,13 @@ export function ProductExcelTools() {
   const [fileName, setFileName] = useState('')
   const [busy, setBusy] = useState(false)
   const [mode, setMode] = useState<'update'|'skip'>('update')
+  const [updateQuantities, setUpdateQuantities] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
 
   const validRows = useMemo(() => rows.filter(r => String(r.productName||'').trim() && String(r.categoryName||'').trim()), [rows])
 
   const downloadTemplate = () => {
-    const sample = [emptyRow(), {...emptyRow(), productName:'مثال شرابات', categoryName:'شرابات', brandName:'Solo', sku:'SOCK-001', barcode:'', costPrice:8, sellPrice:15, quantity:12}]
+    const sample = [{...emptyRow(), productName:'مثال شرابات', categoryName:'شرابات', brandName:'Solo', sku:'SOCK-001', barcode:'', costPrice:8, sellPrice:15, quantity:12}]
     const data = sample.map(r => Object.fromEntries(HEADERS.map((h,i)=>[h,r[KEYS[i]]])))
     const wb=XLSX.utils.book_new(); const ws=XLSX.utils.json_to_sheet(data); XLSX.utils.book_append_sheet(wb,ws,'المنتجات');
     const out=XLSX.write(wb,{bookType:'xlsx',type:'array'}); downloadBlob(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'tayba-products-template.xlsx')
@@ -53,8 +54,22 @@ export function ProductExcelTools() {
       const raw=XLSX.utils.sheet_to_json<Record<string,any>>(ws,{defval:''});
       if(!raw.length) throw new Error('لا توجد بيانات في أول ورقة')
       const aliases: Record<string,string> = Object.fromEntries(HEADERS.map((h,i)=>[h,KEYS[i]]))
-      const parsed: Row[] = raw.map((r:any)=>{ const out:any=emptyRow(); for(const [header,key] of Object.entries(aliases)) if(header in r) out[key]=r[header]; for(const key of KEYS) if(key in r) out[key]=r[key]; return out })
-      const errs:string[]=[]; parsed.forEach((r,i)=>{ if(!String(r.productName||'').trim()) errs.push(`صف ${i+2}: اسم المنتج مطلوب`); if(!String(r.categoryName||'').trim()) errs.push(`صف ${i+2}: التصنيف مطلوب`); if(Number(r.costPrice)<0||Number(r.sellPrice)<0) errs.push(`صف ${i+2}: السعر لا يمكن أن يكون سالبًا`); if(Number(r.quantity)<0) errs.push(`صف ${i+2}: الكمية لا يمكن أن تكون سالبة`) })
+      const unitAliases: Record<string,string> = {'قطعة':'piece','ربع دستة':'quarter-dozen','نصف دستة':'half-dozen','نص دستة':'half-dozen','دستة':'dozen','زوج':'pair','باك':'pack','كرتونة':'box','متر':'meter','كيلو':'kg','لتر':'liter'}
+      const numericKeys = new Set(['costPrice','sellPrice','quantity','minQuantity','reorderQty','purchaseUnitFactor','saleUnitFactor','quarterDozenPrice','halfDozenPrice','dozenPrice'])
+      const normalize = (key:string, value:any) => {
+        if (['baseUnit','purchaseUnit','saleUnit'].includes(key)) return unitAliases[String(value||'').trim()] || String(value||'piece').trim() || 'piece'
+        if (numericKeys.has(key)) {
+          if (value === '' || value == null) return key.includes('DozenPrice') ? null : 0
+          const text = String(value).replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/,/g,'').replace(/[^0-9.\-]/g,'')
+          const n = Number(text); return Number.isFinite(n) ? n : NaN
+        }
+        return typeof value === 'string' ? value.trim() : value
+      }
+      const parsed: Row[] = raw
+        .filter((r:any)=>Object.values(r).some(v=>String(v??'').trim()!==''))
+        .map((r:any)=>{ const out:any=emptyRow(); for(const [header,key] of Object.entries(aliases)) if(header in r) out[key]=normalize(key,r[header]); for(const key of KEYS) if(key in r) out[key]=normalize(key,r[key]); out.sku=String(out.sku||'').trim(); out.barcode=String(out.barcode||'').trim(); return out })
+      const errs:string[]=[]; parsed.forEach((r,i)=>{ if(!String(r.productName||'').trim()) errs.push(`صف ${i+2}: اسم المنتج مطلوب`); if(!String(r.categoryName||'').trim()) errs.push(`صف ${i+2}: التصنيف مطلوب`); if(Number(r.costPrice)<0||Number(r.sellPrice)<0) errs.push(`صف ${i+2}: السعر لا يمكن أن يكون سالبًا`); if(Number(r.quantity)<0) errs.push(`صف ${i+2}: الكمية لا يمكن أن تكون سالبة`); for(const k of ['costPrice','sellPrice','quantity'] as const) if(!Number.isFinite(Number(r[k]))) errs.push(`صف ${i+2}: قيمة رقمية غير صالحة في ${k}`); if(!['piece','quarter-dozen','half-dozen','dozen','pair','pack','box','meter','kg','liter'].includes(String(r.baseUnit))) errs.push(`صف ${i+2}: وحدة أساسية غير معروفة: ${r.baseUnit}`) })
+      const seenSku=new Set<string>(), seenBarcode=new Set<string>(); parsed.forEach((r,i)=>{const sku=String(r.sku||'').trim(), bc=String(r.barcode||'').trim(); if(sku&&seenSku.has(sku))errs.push(`صف ${i+2}: SKU مكرر داخل الملف`); if(bc&&seenBarcode.has(bc))errs.push(`صف ${i+2}: باركود مكرر داخل الملف`); if(sku)seenSku.add(sku); if(bc)seenBarcode.add(bc)})
       setRows(parsed); setErrors(errs); setOpen(true)
     } catch(e){ toast.error(e instanceof Error?e.message:'تعذر قراءة ملف Excel') }
     finally{ setBusy(false); if(inputRef.current) inputRef.current.value='' }
@@ -64,7 +79,7 @@ export function ProductExcelTools() {
     if(!validRows.length || errors.length) return
     setBusy(true)
     try {
-      const r=await fetch('/api/products/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,rows:validRows})})
+      const r=await fetch('/api/products/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,updateQuantities,rows:validRows})})
       const data=await r.json(); if(!r.ok) throw new Error(data.error||'فشل الاستيراد')
       toast.success(`تم الاستيراد: ${data.created} جديد، ${data.updated} تحديث، ${data.skipped} متروك`)
       setOpen(false); setRows([]); setErrors([]); window.dispatchEvent(new CustomEvent('tayba-products-imported'))
@@ -84,12 +99,12 @@ export function ProductExcelTools() {
       <DialogContent className="w-[calc(100vw-1rem)] max-w-5xl rounded-3xl p-4 sm:p-6">
         <DialogHeader><DialogTitle className="font-black">استيراد المنتجات من Excel</DialogTitle><DialogDescription>{fileName} — تمت قراءة {rows.length} صف. راجع المعاينة قبل الحفظ.</DialogDescription></DialogHeader>
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 rounded-2xl border bg-muted/20 p-3 text-sm"><span className="font-black">عند وجود SKU/باركود موجود:</span><button onClick={()=>setMode('update')} className={`rounded-xl px-3 py-2 font-bold ${mode==='update'?'bg-primary text-primary-foreground':'border bg-card'}`}>تحديث البيانات</button><button onClick={()=>setMode('skip')} className={`rounded-xl px-3 py-2 font-bold ${mode==='skip'?'bg-primary text-primary-foreground':'border bg-card'}`}>تجاهل الصف</button></div>
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border bg-muted/20 p-3 text-sm"><span className="font-black">عند وجود SKU/باركود موجود:</span><button onClick={()=>setMode('update')} className={`rounded-xl px-3 py-2 font-bold ${mode==='update'?'bg-primary text-primary-foreground':'border bg-card'}`}>تحديث البيانات</button><button onClick={()=>setMode('skip')} className={`rounded-xl px-3 py-2 font-bold ${mode==='skip'?'bg-primary text-primary-foreground':'border bg-card'}`}>تجاهل الصف</button><label className="flex cursor-pointer items-center gap-2 rounded-xl border bg-card px-3 py-2 font-bold"><input type="checkbox" className="size-5 accent-primary" checked={updateQuantities} onChange={e=>setUpdateQuantities(e.target.checked)}/> تحديث الكميات من الملف (يستبدل المخزون الحالي)</label></div>
           {errors.length>0 && <div className="max-h-32 overflow-auto rounded-2xl border border-destructive/30 bg-destructive/5 p-3 text-sm font-bold text-destructive">{errors.slice(0,30).map((e,i)=><div key={i}>• {e}</div>)}{errors.length>30&&<div>… و{errors.length-30} أخطاء أخرى</div>}</div>}
-          <div className="max-h-[45vh] overflow-auto rounded-2xl border"><table className="w-full min-w-[1200px] text-xs"><thead className="sticky top-0 bg-muted"><tr>{HEADERS.slice(0,13).map(h=><th key={h} className="p-2 text-right">{h}</th>)}</tr></thead><tbody>{rows.slice(0,100).map((r,i)=><tr key={i} className="border-t">{KEYS.slice(0,13).map(k=><td key={k} className="max-w-40 truncate p-2">{String(r[k]??'')}</td>)}</tr>)}</tbody></table></div>
+          <div className="max-h-[45vh] overflow-auto rounded-2xl border"><table className="w-full min-w-[1800px] text-xs"><thead className="sticky top-0 bg-muted"><tr>{HEADERS.map(h=><th key={h} className="p-2 text-right">{h}</th>)}</tr></thead><tbody>{rows.slice(0,100).map((r,i)=><tr key={i} className="border-t">{KEYS.map(k=><td key={k} className="max-w-40 truncate p-2">{String(r[k]??'')}</td>)}</tr>)}</tbody></table></div>
           {rows.length>100&&<p className="text-xs text-muted-foreground">المعاينة تعرض أول 100 صف، وسيتم معالجة كل الصفوف عند الاستيراد.</p>}
         </div>
-        <DialogFooter><Button variant="outline" onClick={()=>setOpen(false)} className="h-12 rounded-2xl">إلغاء</Button><Button onClick={()=>void importRows()} disabled={busy||!validRows.length||errors.length>0} className="h-12 rounded-2xl font-black">{busy?'جاري الاستيراد...':`استيراد ${validRows.length} صف`}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" onClick={()=>setOpen(false)} className="h-12 rounded-2xl">إلغاء</Button><Button onClick={()=>void importRows()} disabled={busy||!validRows.length||errors.length>0} className="h-12 rounded-2xl font-black">{busy?'جارٍ الاستيراد...':`استيراد ${validRows.length} صف`}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </>

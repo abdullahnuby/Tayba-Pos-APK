@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { getDeviceConfig } from '@/lib/device-config'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -113,6 +114,8 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
    * It must NOT be used by customer creation.
    */
   const [pendingSalePayload, setPendingSalePayload] = useState<Record<string, unknown> | null>(null)
+  const [resumedDraftId, setResumedDraftId] = useState<string | null>(null)
+  const [cartIdemKey, setCartIdemKey] = useState(() => crypto.randomUUID())
 
 
   interface OpenShift {
@@ -189,7 +192,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     const api = typeof window !== 'undefined' ? window.taybaDevices : undefined
     if (!api) return
     let printer = ''
-    try { printer = JSON.parse(deviceSettings.data?.deviceConfig || '{}').drawerPrinter || '' } catch { printer = '' }
+    printer = getDeviceConfig(deviceSettings.data?.deviceConfig).drawerPrinter
     if (!printer) return
     try { await api.openDrawer(printer) } catch (error) { toast.error(error instanceof Error ? `تعذر فتح درج النقدية: ${error.message}` : 'تعذر فتح درج النقدية') }
   }
@@ -362,6 +365,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
   function resetSale() {
     setCart([])
+    setResumedDraftId(null)
+    setCartIdemKey(crypto.randomUUID())
     setCustomerId('')
     setCustomerPickerOpen(false)
     setCustomerSearch('')
@@ -413,9 +418,11 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
     // Single in-stock option: no real choice to make, skip straight to quantity/unit.
     if (available.length === 1) {
-      // Fast entry: one tap always adds one piece. Pack/dozen pricing is
-      // an explicit secondary action (the small وحدات button on the card).
-      addVariant(available[0], p.name)
+      const v = available[0]
+      // Pack-priced variants open the unit picker first (old behavior);
+      // plain piece variants add one immediately.
+      if (hasPackPricing(v)) { setUnitPickerFor({ v, productName: p.name }); return }
+      addVariant(v, p.name)
       return
     }
 
@@ -427,13 +434,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   function handlePickVariant(v: Variant, productName: string) {
     if (v.quantity <= 0) return toast.error('الصنف غير متوفر')
     setSelectedProduct(null)
+    if (hasPackPricing(v)) { setUnitPickerFor({ v, productName }); return }
     addVariant(v, productName)
-  }
-
-  function openUnitPicker(p: Product) {
-    const available = p.variants.filter(v => v.quantity > 0 && hasPackPricing(v))
-    if (available.length === 1) { setUnitPickerFor({ v: available[0], productName: p.name }); return }
-    if (available.length > 1) setSelectedProduct(p)
   }
 
   function addVariant(
@@ -556,7 +558,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         lineTotalCents: Math.max(0, Math.round(i.price * i.quantity * 100)),
         lineTotal: roundMoney(i.price * i.quantity),
       })),
-      idempotencyKey: `${user.id}-${status}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      idempotencyKey: `${user.id}-${status}-${cartIdemKey}`,
+      resumeDraftId: status === 'completed' ? (resumedDraftId || undefined) : undefined,
     }
   }
 
@@ -585,13 +588,15 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           color: item.color ?? v?.color ?? null,
           price: Number(item.unit_price ?? item.unitPrice ?? v?.sellPrice ?? 0),
           quantity: Number(item.quantity || 0),
-          max: Number(v?.quantity ?? 0) + Number(item.quantity || 0),
+          max: Number(v?.quantity ?? 0),
           unit: item.unit || 'piece',
           factor: Number(item.factor) || 1,
         }
       })
 
       setCart(next)
+      setResumedDraftId(s.id)
+      setCartIdemKey(crypto.randomUUID())
       setCustomerId(j.customer_id || '')
       setDiscount(Number(j.discount || 0))
       setPaymentMethod('cash')
@@ -770,7 +775,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
               <div className="text-[10px] font-black tracking-normal text-muted-foreground">كيان</div>
               <div className="mt-0.5 truncate text-base font-black">نقطة البيع</div>
             </div>
-            {openShift && <Badge className="rounded-full bg-secondary text-foreground hover:bg-secondary">وردية مفتوحة</Badge>}
+            {openShift && <Badge className="kayan-shift-open rounded-full hover:bg-[#e8f7ee]">وردية مفتوحة</Badge>}
           </div>
 
           <div className="flex items-center gap-2">
@@ -778,7 +783,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" onClick={() => setHistoryOpen(true)} aria-label="سجل الفواتير"><History className="size-4" /></Button>
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" disabled={!cart.length || saveSale.isPending} onClick={holdSale} aria-label="تعليق الفاتورة"><Pause className="size-4" /></Button>
             {user.role !== 'cashier' && <Button type="button" variant="outline" size="sm" className="hidden h-10 rounded-xl font-bold md:inline-flex" onClick={() => setHistorical(v => !v)}>{historical ? 'بيع عادي' : 'مبيعات سابقة'}</Button>}
-            <Button type="button" variant="outline" size="sm" className="hidden h-10 rounded-xl font-bold lg:inline-flex" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }}><Square className="size-3.5" /> إغلاق الوردية</Button>
+            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }}><Square className="size-3.5" /> إغلاق الوردية</Button>
           </div>
         </div>
 
@@ -821,13 +826,13 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             <div><div className="text-sm font-black">الأصناف</div><div className="text-[10px] font-bold text-muted-foreground">{visible.length} نتيجة</div></div>
             <div className="rounded-full bg-secondary px-2.5 py-1 text-[10px] font-black text-muted-foreground">اضغط للإضافة</div>
           </div>
-          <ProductsPane loading={productsQuery.isLoading} visible={visible} chooseProduct={chooseProduct} onOpenUnits={openUnitPicker} money={money} />
+          <ProductsPane loading={productsQuery.isLoading} visible={visible} chooseProduct={chooseProduct} money={money} />
         </div>
         <CartPanel cart={cart} setCart={setCart} selectedCustomer={selectedCustomer} customerPickerOpen={customerPickerOpen} setCustomerPickerOpen={setCustomerPickerOpen} setCustomerDialog={setCustomerDialog} customerSearch={customerSearch} setCustomerSearch={setCustomerSearch} customerId={customerId} setCustomerId={setCustomerId} visibleCustomers={visibleCustomers} lineKey={lineKey} removeItem={removeItem} changeQty={changeQty} money={money} discount={discount} setDiscount={setDiscount} subtotal={subtotal} total={total} user={user} saveSalePending={saveSale.isPending} setPaid={setPaid} setCheckout={setCheckout} />
       </div>
 
       <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} />
-      <VariantPickerDialog selectedProduct={selectedProduct} money={money} onPickUnit={(v, name) => { setSelectedProduct(null); setUnitPickerFor({ v, productName: name }) }} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
+      <VariantPickerDialog selectedProduct={selectedProduct} money={money} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
       <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} onAddUnit={(v, name, pack) => addVariant(v, name, pack, 1)} money={money} />
       <CheckoutDialog checkout={checkout} saveSalePending={saveSale.isPending} setCheckout={setCheckout} subtotal={subtotal} discount={discount} total={total} paymentMethod={paymentMethod} quickPay={quickPay} paid={paid} setPaid={setPaid} change={change} remaining={remaining} selectedCustomer={selectedCustomer} submit={submit} money={money} />
       <QuickCustomerDialog customerDialog={customerDialog} setCustomerDialog={setCustomerDialog} customerForm={customerForm} setCustomerForm={setCustomerForm} saveCustomerPending={saveCustomer.isPending} onSave={() => saveCustomer.mutate(customerForm)} />

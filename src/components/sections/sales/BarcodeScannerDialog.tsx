@@ -154,7 +154,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
           {/* scan frame */}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div className="relative h-[38%] w-[82%] rounded-xl border-2 border-white/90 shadow-[0_0_0_999px_rgba(0,0,0,.45)]">
-              <div className="absolute inset-x-3 top-1/2 h-0.5 -translate-y-1/2 bg-red-500/90" />
+              <div className="absolute inset-x-3 top-1/2 h-0.5 -translate-y-1/2 bg-[#d92d20]" />
             </div>
           </div>
           {state === 'starting' && (
@@ -174,7 +174,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
               type="button"
               onClick={toggleTorch}
               aria-label="تشغيل الكشاف"
-              className={`absolute bottom-3 end-3 flex size-11 items-center justify-center rounded-full ${torchOn ? 'bg-amber-400 text-black' : 'bg-white/20 text-white'}`}
+              className={`absolute bottom-3 end-3 flex size-11 items-center justify-center rounded-full ${torchOn ? 'bg-[#f59e0b] text-black' : 'bg-white/20 text-white'}`}
             >
               <Flashlight className="size-5" />
             </button>

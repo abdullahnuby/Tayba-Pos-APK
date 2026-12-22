@@ -1,5 +1,6 @@
 import { Badge } from '@/components/ui/badge'
 import { useQuery } from '@tanstack/react-query'
+import { getDeviceConfig } from '@/lib/device-config'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -75,7 +76,7 @@ export function SalesDialogs({
     if (!preview) return
     const api = typeof window !== 'undefined' ? window.taybaDevices : undefined
     let printer = ''
-    try { printer = JSON.parse(deviceSettings.data?.deviceConfig || '{}').receiptPrinter || '' } catch { /* fallback */ }
+    printer = getDeviceConfig(deviceSettings.data?.deviceConfig).receiptPrinter
     if (!api || !printer) { printPreviewFrame(); return }
     try { await api.printHtml(printer, preview.html, 'receipt'); toast.success('تم إرسال الفاتورة للطابعة') }
     catch (error) { toast.error(error instanceof Error ? error.message : 'فشل إرسال الفاتورة للطابعة'); printPreviewFrame() }

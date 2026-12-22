@@ -72,12 +72,12 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
     <div dir="rtl" className="flex min-h-screen items-center justify-center bg-background p-6">
       <div className="w-full max-w-lg rounded-3xl border bg-card p-8 text-center shadow-xl">
         <KayanMark className="mx-auto mb-4 size-16" />
-        <h1 className="text-2xl font-black">تفعيل KAYAN POS</h1>
+        <h1 className="text-2xl font-black">تفعيل كيان</h1>
         <p className="mt-2 text-sm text-muted-foreground">أدخل كود الترخيص الدائم الذي حصلت عليه بعد الشراء.</p>
         <input dir="ltr" value={key} onChange={e => setKey(e.target.value)} placeholder="License Key" className="mt-6 h-14 w-full rounded-2xl border bg-background px-4 text-center font-mono text-xs outline-none focus:border-primary" />
         {error && <div className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm font-bold text-destructive">{error}</div>}
-        {status.state === 'expired' && <div className="mt-3 rounded-xl bg-amber-500/10 p-3 text-sm font-bold text-amber-700">انتهت الفترة التجريبية. لن يتم حذف بياناتك؛ فعّل الترخيص الدائم للمتابعة بنفس قاعدة البيانات.</div>}
-        <button onClick={() => void activate()} disabled={busy || !key.trim()} className="mt-5 h-12 w-full rounded-2xl bg-primary font-black text-primary-foreground disabled:opacity-50">{busy ? 'جاري التحقق...' : 'تفعيل دائم'}</button>
+        {status.state === 'expired' && <div className="mt-3 rounded-xl bg-[#fff1d6]0/10 p-3 text-sm font-bold text-[#d97706]">انتهت الفترة التجريبية. لن يتم حذف بياناتك؛ فعّل الترخيص الدائم للمتابعة بنفس قاعدة البيانات.</div>}
+        <button onClick={() => void activate()} disabled={busy || !key.trim()} className="mt-5 h-12 w-full rounded-2xl bg-primary font-black text-primary-foreground disabled:opacity-50">{busy ? 'جارٍ التحقق...' : 'تفعيل دائم'}</button>
         {status.state === 'trial' && <button onClick={() => setShowActivation(false)} className="mt-3 h-11 w-full rounded-2xl border font-bold">العودة للبرنامج ({days} يوم)</button>}
         <p className="mt-5 text-[11px] text-muted-foreground">معرّف الجهاز: <span dir="ltr" className="font-mono">{status.machineId || '—'}</span></p>
       </div>

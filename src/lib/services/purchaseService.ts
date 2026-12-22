@@ -31,16 +31,15 @@ export async function completePurchase(input:CompletePurchaseInput){
       const costKey=toCents(l.unitCost)
       const key=`${l.variantId}:${unitKey}:${factor}:${costKey}`
       const old=lines.get(key)
-      lines.set(key,old?{...old,quantity:old.quantity+l.quantity}:({...l,unitFactor:factor}))
+      lines.set(key,old?{...old,quantity:old.quantity+l.quantity,enteredQuantity:(Number(old.enteredQuantity)||old.quantity/factor)+(Number(l.enteredQuantity)||l.quantity/factor)}:({...l,unitFactor:factor}))
     }
     let subtotalCents=0
     const normalized = new Map<string, PurchaseLine>()
     for(const l of lines.values()){
       if(!query(db,'SELECT id FROM product_variants WHERE id=?',[l.variantId])[0])throw new Error('الصنف غير موجود')
       const factor = Math.max(1, Number(l.unitFactor)||1)
-      const enteredQuantity = Number.isFinite(Number(l.enteredQuantity)) && Number(l.enteredQuantity)>0
-        ? Number(l.enteredQuantity)
-        : l.quantity / factor
+      const enteredQuantity = l.quantity / factor
+      if(l.enteredQuantity!=null && Math.abs(Number(l.enteredQuantity)-enteredQuantity)>0.001) throw new Error('كمية الشراء لا تطابق الوحدة المختارة')
       const baseQuantity = Number.isInteger(l.quantity) && l.quantity>0 ? l.quantity : Math.round(enteredQuantity*factor)
       const baseUnitCost = Number(l.unitCost) / factor
       if(!Number.isInteger(baseQuantity) || baseQuantity<=0 || !Number.isFinite(baseUnitCost) || baseUnitCost<0)throw new Error('بيانات شراء غير صحيحة')
@@ -50,7 +49,7 @@ export async function completePurchase(input:CompletePurchaseInput){
       subtotalCents += toCents(enteredQuantity * Number(l.unitCost))
     }
     const roundedSubtotal=fromCents(subtotalCents)
-    const discountCents=Math.max(0,toCents(input.discount??0))
+    const discountCents=Math.max(0,toCents(input.discount??0)); if(discountCents>subtotalCents) throw new Error('الخصم أكبر من إجمالي الفاتورة')
     const discount=fromCents(discountCents)
     const taxRate=Math.max(0,input.taxRate??0)
     const taxableCents=Math.max(0,subtotalCents-discountCents)
@@ -88,7 +87,7 @@ export async function voidPurchase(input:{userId:string;purchaseId:string;reason
   const items=query<any>(db,'SELECT * FROM purchase_items WHERE purchase_id=?',[input.purchaseId])
   for(const item of items){ const stock=query<any>(db,'SELECT quantity FROM product_variants WHERE id=?',[item.variant_id])[0]; if(!stock || Number(stock.quantity)<Number(item.quantity)) throw new Error('لا يمكن إلغاء الشراء: المخزون الحالي أقل من الكمية التي ستُسحب'); applyStockDelta(db,{variantId:item.variant_id,quantityChange:-item.quantity,type:'PURCHASE_RETURN',referenceType:'purchase_void',referenceId:input.purchaseId}) }
   const due=Math.max(0,Number(purchase.total)-Number(purchase.paid))
-  if(due) { run(db,"UPDATE suppliers SET balance=MAX(0,balance-?),updated_at=datetime('now') WHERE id=?",[due,purchase.supplier_id]); addSupplierDebit(db,purchase.supplier_id,due,'purchase_void',input.purchaseId,'عكس مديونية فاتورة شراء ملغاة') }
+  if(due) { run(db,"UPDATE suppliers SET balance=balance-?,updated_at=datetime('now') WHERE id=?",[due,purchase.supplier_id]); addSupplierDebit(db,purchase.supplier_id,due,'purchase_void',input.purchaseId,'عكس مديونية فاتورة شراء ملغاة') }
   if(Number(purchase.paid)>0){
     const payments=query<{method:string;amount:number}>(
       db,
@@ -123,7 +122,7 @@ export async function voidPurchase(input:{userId:string;purchaseId:string;reason
       })
     }
   }
-  run(db,"UPDATE purchases SET status='voided',notes=? WHERE id=?",[input.reason||'إلغاء',input.purchaseId])
+  run(db,'DELETE FROM supplier_payments WHERE purchase_id=?',[input.purchaseId]); run(db,"UPDATE purchases SET status='voided',notes=COALESCE(notes || ' | ','') || ? WHERE id=?",[input.reason||'إلغاء',input.purchaseId])
   run(db,'INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)',[uuid(),input.userId,'VOID','purchase',input.purchaseId,JSON.stringify({status:'voided',reason:input.reason})])
   enqueueSync(db,{entityType:'purchase',entityId:input.purchaseId,operation:'void',payload:mapEntity(db,'purchase',input.purchaseId)})
   return {ok:true,id:input.purchaseId,status:'voided'}

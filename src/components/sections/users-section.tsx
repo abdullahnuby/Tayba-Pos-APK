@@ -172,7 +172,7 @@ export function UsersSection() {
 
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['users'] })
-      toast.success('تم حذف المستخدم')
+      toast.success('تم تعطيل المستخدم')
     },
 
     onError: (e: Error) => toast.error(e.message),
@@ -374,7 +374,7 @@ export function UsersSection() {
         <CardContent>
           {isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
-              جاري التحميل...
+              جارٍ التحميل...
             </p>
           ) : (
             <Table>
@@ -608,7 +608,7 @@ export function UsersSection() {
                                 }
                                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                               >
-                                حذف نهائي
+                                تعطيل المستخدم
                               </AlertDialogAction>
 
                             </AlertDialogFooter>

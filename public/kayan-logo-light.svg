@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300">
-<defs><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#D4AF7C"/><stop offset="1" stop-color="#8B6A47"/></linearGradient></defs>
-<g transform="translate(20 18) scale(.88)"><path d="M42 196 L108 48 Q128 14 148 48 L214 196 L181 196 L128 83 L75 196 Z" fill="url(#gold)"/><circle cx="128" cy="181" r="19" fill="url(#gold)"/></g>
-<text x="278" y="126" font-family="Arial, Helvetica, sans-serif" font-size="88" font-weight="700" letter-spacing="16" fill="#F8FAFC">KAYAN</text>
-<text x="448" y="212" text-anchor="middle" direction="rtl" font-family="Tajawal, Cairo, Arial, sans-serif" font-size="66" font-weight="700" fill="#F8FAFC">كيان</text>
+<defs><linearGradient id="orange" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFA812"/><stop offset="1" stop-color="#D97706"/></linearGradient></defs>
+<g transform="translate(20 18) scale(.88)"><path d="M42 196 L108 48 Q128 14 148 48 L214 196 L181 196 L128 83 L75 196 Z" fill="url(#orange)"/><circle cx="128" cy="181" r="19" fill="url(#orange)"/></g>
+<text x="278" y="126" font-family="Arial, Helvetica, sans-serif" font-size="88" font-weight="700" letter-spacing="16" fill="#0B2A5B">KAYAN</text>
+<text x="448" y="212" text-anchor="middle" direction="rtl" font-family="Tajawal, Cairo, Arial, sans-serif" font-size="66" font-weight="700" fill="#0B2A5B">كيان</text>
 
 </svg>

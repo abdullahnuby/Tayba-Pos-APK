@@ -195,7 +195,7 @@ export function StoreSettingsSection() {
         </CardContent>
       </Card>
 
-      <Card className="border-destructive/40 bg-destructive/5">
+      {import.meta.env.VITE_API_MODE !== 'server' && (<Card className="border-destructive/40 bg-destructive/5">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2 text-destructive">
             <Trash2 className="size-4" /> مسح البيانات المحلية
@@ -226,7 +226,7 @@ export function StoreSettingsSection() {
             </Button>
           </div>
         </CardContent>
-      </Card>
+      </Card>)}
 
       <div className="flex justify-end">
         <Button onClick={save} disabled={saveMutation.isPending} size="lg">

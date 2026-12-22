@@ -51,7 +51,7 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
     }
   }
   let subtotalCents=0; const variantCache=new Map<string,{quantity:number;cost_price:number;sell_price:number;name:string;sku:string}>()
-  for(const line of merged.values()){const row=query<any>(db,'SELECT pv.quantity,pv.cost_price,pv.sell_price,p.name,pv.sku FROM product_variants pv JOIN products p ON p.id=pv.product_id WHERE pv.id=?',[line.variantId])[0];if(!row)throw new Error(`الصنف غير موجود: ${line.sku}`);variantCache.set(line.variantId,row); if(status==='completed'&&row.quantity<line.quantity)throw new Error(`المخزون غير كافٍ لـ ${row.name} (${row.sku})`); if(status==='completed'){const priceCheck=checkLocalSalePrice(db,line.variantId,line.price,input.role??'cashier',!!input.managerApproved);if(!priceCheck.ok)throw new Error(priceCheck.error||'السعر غير مسموح')} subtotalCents += Number.isFinite(Number(line.lineTotalCents)) ? Math.max(0, Math.round(Number(line.lineTotalCents))) : (line.lineTotal != null ? Math.round((Number(line.lineTotal)||0)*100) : Math.round((Number(line.price)||0)*100)*line.quantity)}
+  for(const line of merged.values()){const row=query<any>(db,'SELECT pv.quantity,pv.cost_price,pv.sell_price,p.name,pv.sku FROM product_variants pv JOIN products p ON p.id=pv.product_id WHERE pv.id=?',[line.variantId])[0];if(!row)throw new Error(`الصنف غير موجود: ${line.sku}`);variantCache.set(line.variantId,row); if(status==='completed'&&row.quantity<line.quantity)throw new Error(`المخزون غير كافٍ لـ ${row.name} (${row.sku})`); if(status==='completed'){const effectiveUnitPrice=(Number.isFinite(Number(line.lineTotalCents))?Number(line.lineTotalCents)/100:(line.lineTotal!=null?Number(line.lineTotal):line.price*line.quantity))/line.quantity;const priceCheck=checkLocalSalePrice(db,line.variantId,effectiveUnitPrice,input.role??'cashier',!!input.managerApproved);if(!priceCheck.ok)throw new Error(priceCheck.error||'السعر غير مسموح')} subtotalCents += Number.isFinite(Number(line.lineTotalCents)) ? Math.max(0, Math.round(Number(line.lineTotalCents))) : (line.lineTotal != null ? Math.round((Number(line.lineTotal)||0)*100) : Math.round((Number(line.price)||0)*100)*line.quantity)}
   const discountCents=Math.max(0,Math.round((Number(input.discount)||0)*100));
   if(status==='completed' && input.role==='cashier' && !input.managerApproved && discountCents>Math.round(subtotalCents*0.05)) throw new Error('خصم الكاشير يتجاوز 5% ويحتاج موافقة المدير')
   const paidCents=Math.max(0,Math.round((Number(input.paid)||0)*100));
@@ -82,6 +82,7 @@ export async function voidSale(input:{userId:string;saleId:string;reason:string}
   const sale=query<any>(db,'SELECT * FROM sales WHERE id=?',[input.saleId])[0]
   if(!sale) throw new Error('الفاتورة غير موجودة')
   if(sale.status!=='completed') throw new Error('يمكن إلغاء الفواتير المكتملة فقط')
+  if(query(db,'SELECT 1 FROM sale_returns WHERE sale_id=? AND status=\'completed\' LIMIT 1',[input.saleId]).length) throw new Error('لا يمكن إلغاء فاتورة لها مرتجعات مسجلة')
   const items=query<any>(db,'SELECT * FROM sale_items WHERE sale_id=?',[input.saleId])
   for(const item of items) applyStockDelta(db,{variantId:item.variant_id,quantityChange:item.quantity,type:'SALE_RETURN',referenceType:'sale_void',referenceId:input.saleId})
   if(sale.customer_id){ const receivable=Math.max(0,Number(sale.total)-Number(sale.paid)); if(receivable){run(db,"UPDATE customers SET balance=MAX(0,balance-?),updated_at=datetime('now') WHERE id=?",[receivable,sale.customer_id]); addCustomerCredit(db,sale.customer_id,receivable,'sale_void',input.saleId,'عكس مديونية فاتورة ملغاة')} }
@@ -112,6 +113,7 @@ export async function editSale(input:EditSaleInput) {
     const sale = query<any>(db, 'SELECT * FROM sales WHERE id=?', [input.saleId])[0]
     if (!sale) throw new Error('الفاتورة غير موجودة')
     if (sale.status !== 'completed') throw new Error('يمكن تعديل الفواتير المكتملة فقط')
+    if (query(db,'SELECT 1 FROM sale_returns WHERE sale_id=? AND status=\'completed\' LIMIT 1',[input.saleId]).length) throw new Error('لا يمكن تعديل فاتورة لها مرتجعات مسجلة')
 
     const before = { date: sale.date, discount: sale.discount, total: sale.total, paymentMethod: sale.payment_method }
     const oldItems = query<any>(db, 'SELECT * FROM sale_items WHERE sale_id=?', [input.saleId])

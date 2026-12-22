@@ -27,13 +27,13 @@ export function LoginSection({ onLogin }: LoginProps) {
       const res = await fetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ username, pin }) })
       const data = await res.json()
       if (!res.ok) { toast.error(data.error || 'فشل تسجيل الدخول'); return }
-      toast.success(`أهلاً ${data.name}!`)
+      toast.success(`أهلاً ${(data.user?.name ?? data.name)}!`)
       onLogin()
     } catch { toast.error('تعذر تسجيل الدخول محليًا') }
     finally { setLoading(false) }
   }
 
-  return <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-amber-50/60 via-background to-stone-100/50 dark:from-amber-950/20 dark:via-background dark:to-stone-950/20 p-4">
+  return <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#eef3fb] via-background to-[#fff1d6] p-4">
     <motion.div initial={{opacity:0,y:20}} animate={{opacity:1,y:0}} transition={{duration:.5,ease:'easeOut'}} className="w-full max-w-md">
       <Card className="shadow-2xl border-border/50">
         <CardHeader className="text-center pb-6 pt-8">

@@ -21,7 +21,7 @@ export function SetupSection({ onSetupComplete }: SetupProps) {
     username: 'admin',
     pin: '',
     name: 'المدير العام',
-    storeName: 'كيان',
+    storeName: 'طيبه ستور',
     storeAddress: '',
     storePhone: '',
     vatEnabled: false,
@@ -52,7 +52,7 @@ export function SetupSection({ onSetupComplete }: SetupProps) {
         toast.error(data.error || 'فشل الإعداد')
         return
       }
-      toast.success('تم إعداد النظام! سجل دخول الآن.')
+      toast.success('تم إعداد النظام! سجّل الدخول الآن.')
       onSetupComplete()
     } catch {
       toast.error('خطأ في الاتصال')
@@ -82,7 +82,7 @@ export function SetupSection({ onSetupComplete }: SetupProps) {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-amber-50/60 via-background to-stone-100/50 dark:from-amber-950/20 dark:via-background dark:to-stone-950/20 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#eef3fb] via-background to-[#fff1d6] p-4">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -193,8 +193,8 @@ export function SetupSection({ onSetupComplete }: SetupProps) {
                       <button type="button" id="setup-vat" className="flex h-12 w-full items-center justify-center rounded-xl border bg-background font-black" onClick={() => openNumericPad({ value: String(form.vatRate), title: 'نسبة الضريبة (%)', min: 0, max: 100, decimal: true, onCommit: v => setForm({ ...form, vatRate: Number(v) || 0 }) })}>{form.vatRate}</button>
                     </div>
                   )}
-                  <div className="rounded-md border bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs">
-                    <div className="flex items-center gap-1 mb-1 text-emerald-700 dark:text-emerald-400">
+                  <div className="rounded-md border bg-[#e8f7ee] p-3 text-xs">
+                    <div className="flex items-center gap-1 mb-1 text-[#15803d]">
                       <CheckCircle2 className="size-4" /> جاهز للإعداد
                     </div>
                     <p className="text-muted-foreground">

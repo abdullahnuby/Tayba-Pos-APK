@@ -5,7 +5,7 @@ import { jsonResponse, body, hashPin, randSalt, type RouteCtx } from '../shared'
 
 export async function handleAdminRoutes(ctx: RouteCtx): Promise<Response | null> {
   const { req, u, p, method, user } = ctx
-  if(p==='/audit-logs'&&method==='GET'){ if(user!.role!=='admin')return jsonResponse({error:'صلاحية غير كافية'},403); const db=await getDb(); return jsonResponse({items:query<any>(db,'SELECT a.*,u.name user_name FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC LIMIT 200').map((x:any)=>({...x,createdAt:x.created_at,after_json:x.after_json,before_json:x.before_json}))}) }
+  if(p==='/audit-logs'&&method==='GET'){ if(user!.role!=='admin')return jsonResponse({error:'صلاحية غير كافية'},403); const db=await getDb(); return jsonResponse({items:query<any>(db,'SELECT a.*,u.name user_name FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC LIMIT 200').map((x:any)=>({...x,createdAt:x.created_at,action:String(x.action||'').toLowerCase(),entityId:x.entity_id,after:x.after_json,user:{name:x.user_name||''}}))}) }
   if((p==='/settings'||p==='/store-settings')&&method==='GET'){
     if(!['admin','manager'].includes(user!.role))
       return jsonResponse({error:'صلاحية غير كافية'},403)

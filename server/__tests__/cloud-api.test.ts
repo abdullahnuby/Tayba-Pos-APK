@@ -50,10 +50,11 @@ async function call(method: string, p: string, body?: any, useCookie = true) {
 
 beforeAll(async () => {
   const pg = new PGlite()
-  const sql = readFileSync(path.join(process.cwd(), 'db/migrations/0001_init.sql'), 'utf8')
-  await pg.exec(sql)
+  for (const f of ['0001_init.sql','0002_legacy_history.sql']) {
+    await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
+  }
   db = wrap(pg)
-})
+}, 60000)
 
 describe('cloud API', () => {
   it('rejects unauthenticated access', async () => {
@@ -102,7 +103,7 @@ describe('cloud API', () => {
       idempotencyKey: 'sale-1',
     })
     expect(noShift.status).toBe(409)
-    const shift = await call('POST', '/api/register-sessions', { openingFloat: 500 })
+    const shift = await call('POST', '/api/register-sessions', { openingFloat: 500, pin: '1234' })
     expect(shift.status).toBe(201)
     const sale = await call('POST', '/api/sales', {
       items: [{ variantId, quantity: 2 }], paymentMethod: 'cash', paid: 1000,
@@ -190,7 +191,7 @@ describe('cloud API', () => {
   it('dashboard and pnl respond with numbers', async () => {
     const dash = await call('GET', '/api/dashboard/stats')
     expect(dash.status).toBe(200)
-    expect(dash.data.todaySales).toBe(1050)
+    expect(dash.data.todaySales).toBe(700) // net of 350 return
     expect(dash.data.inventoryValue).toBe(1600)
     expect(dash.data.retailValue).toBe(2800)
     expect(dash.data.potentialProfit).toBe(1200)
@@ -232,6 +233,87 @@ describe('cloud API', () => {
     expect(Array.isArray(report.data.dailyTrend)).toBe(true)
   })
 
+
+  it('accounting, Excel, health and reconciliation endpoints work', async () => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
+    const expense = await call('POST', '/api/expenses', { category: 'إيجار', amount: 100, date: today, expenseType: 'fixed', note: 'اختبار' })
+    expect(expense.status).toBe(201)
+    const expenses = await call('GET', `/api/expenses?from=${today}&to=${today}`)
+    expect(expenses.data.items.some((e:any)=>e.category==='إيجار' && e.expense_type==='fixed')).toBe(true)
+    const recurring = await call('POST', '/api/recurring-expenses', { name: 'إيجار المحل', category: 'إيجار', amount: 1000, dayOfMonth: 1 })
+    expect(recurring.status).toBe(201)
+    const generated = await call('POST', '/api/recurring-expenses/generate-due', {})
+    expect(generated.data.created).toBe(1)
+    const generatedAgain = await call('POST', '/api/recurring-expenses/generate-due', {})
+    expect(generatedAgain.data.created).toBe(0)
+    const owner = await call('POST', '/api/owner-transactions', { type: 'contribution', amount: 5000, date: today })
+    expect(owner.status).toBe(201)
+    const ownerList = await call('GET', '/api/owner-transactions')
+    expect(ownerList.data.netBalance).toBe(5000)
+    const budget = await call('POST', '/api/budgets', { periodMonth: today.slice(0,7), category: 'إيجار', plannedAmount: 1200 })
+    expect(budget.status).toBe(200)
+    const pnl = await call('GET', `/api/reports/pnl?from=${today.slice(0,7)}-01&to=${today}`)
+    expect(pnl.data.budgetVsActual[0].planned).toBe(1200)
+    expect(pnl.data.fixedExpenses).toBe(1100)
+    const exported = await call('GET', '/api/products/export')
+    expect(exported.data.items[0]['اسم المنتج']).toBeTruthy()
+    const imported = await call('POST', '/api/products/import', { mode:'update', rows:[{ productName:'شراب أطفال', categoryName:'شرابات', sku:'SK-001', barcode:'622000000001', costPrice:5, sellPrice:10, quantity:25, dozenPrice:100 }] })
+    expect(imported.data.created).toBe(1)
+    const importedAgain = await call('POST', '/api/products/import', { mode:'skip', rows:[{ productName:'شراب أطفال', categoryName:'شرابات', sku:'SK-001', quantity:99 }] })
+    expect(importedAgain.data.skipped).toBe(1)
+    const health = await call('GET', '/api/infrastructure/health')
+    expect(health.data.mode).toBe('server')
+    const rec = await call('GET', '/api/reconciliation')
+    expect(rec.status).toBe(200)
+    expect(rec.data.summary.salesCount).toBeGreaterThan(0)
+  })
+
+  it('barcode generation, import stock guard and stale stocktake guard', async () => {
+    const cats = await call('GET', '/api/categories')
+    const created = await call('POST', '/api/products', { name:'منتج باركود', categoryId:cats.data[0].id, variants:[{ size:'M', costPrice:10, sellPrice:20, quantity:3, material:'قطن', reorderQty:7 }] })
+    expect(created.status).toBe(201)
+    expect(created.data.variants[0].barcode).toMatch(/^200\d{10}$/)
+    expect(created.data.variants[0].material).toBe('قطن')
+    const reimport = await call('POST', '/api/products/import', { mode:'update', rows:[{ productName:'شراب أطفال', categoryName:'شرابات', sku:'SK-001', quantity:99 }] })
+    expect(reimport.data.updated).toBe(1)
+    const socks = await call('GET', '/api/products?q=SK-001')
+    expect(socks.data.items[0].variants[0].quantity).toBe(25)
+    const stale = await call('POST', '/api/stock-adjustments', { items:[{ variantId, actualQuantity:8, expectedQuantity:999 }] })
+    expect(stale.status).toBe(409)
+  })
+
+  it('invoice edit works, void after return and duplicate return lines are blocked', async () => {
+    const sale = await call('POST', '/api/sales', {
+      items: [{ variantId, quantity: 1 }], paymentMethod: 'cash', paid: 350,
+      idempotencyKey: 'sale-edit-1',
+    })
+    expect(sale.status).toBe(201)
+    const edited = await call('PATCH', `/api/sales/${sale.data.id}`, {
+      action: 'edit', discount: 50,
+      items: [{ variantId, quantity: 1, price: 350 }],
+    })
+    expect(edited.status).toBe(200)
+    expect(Number(edited.data.total)).toBe(300)
+    const detail = await call('GET', `/api/sales/${sale.data.id}`)
+    const itemId = detail.data.items[0].id
+    const dup = await call('POST', '/api/sale-returns', {
+      saleId: sale.data.id, refundMethod: 'cash', idempotencyKey: 'ret-dup-1',
+      items: [{ saleItemId: itemId, quantity: 1 }, { saleItemId: itemId, quantity: 1 }],
+    })
+    expect(dup.status).toBe(400)
+    const ret = await call('POST', '/api/sale-returns', {
+      saleId: sale.data.id, refundMethod: 'cash', idempotencyKey: 'ret-ok-1',
+      items: [{ saleItemId: itemId, quantity: 1 }],
+    })
+    expect(ret.status).toBe(201)
+    expect(Number(ret.data.total)).toBe(300)
+    const voided = await call('PATCH', `/api/sales/${sale.data.id}`, { action: 'void' })
+    expect(voided.status).toBe(409)
+    const returns = await call('GET', '/api/sale-returns')
+    expect(returns.data.items[0].sale.invoiceNo).toBeTruthy()
+    expect(returns.data.items[0].items.length).toBeGreaterThan(0)
+  })
+
   it('cashier cannot create products or big discounts', async () => {
     const cashier = await call('POST', '/api/users', {
       username: 'cashier1', pin: '5555', name: 'كاشير', role: 'cashier', branchId,
@@ -241,7 +323,7 @@ describe('cloud API', () => {
     await call('POST', '/api/auth/login', { username: 'cashier1', pin: '5555' }, false)
     const cat = await call('POST', '/api/categories', { name: 'ممنوع' })
     expect(cat.status).toBe(403)
-    await call('POST', '/api/register-sessions', { openingFloat: 0 })
+    await call('POST', '/api/register-sessions', { openingFloat: 0, pin: '5555' })
     const bigDiscount = await call('POST', '/api/sales', {
       items: [{ variantId, quantity: 1 }], paymentMethod: 'cash',
       discount: 100, paid: 250, idempotencyKey: 'sale-disc',

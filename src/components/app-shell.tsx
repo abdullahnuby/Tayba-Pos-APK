@@ -1,8 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, Moon, Sun, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb, Store } from 'lucide-react'
-import { useTheme } from 'next-themes'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb, Store } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -76,14 +75,6 @@ const NAV_ITEMS: NavItem[] = [
 // order (NAV_ITEMS) is untouched.
 const MOBILE_NAV_KEYS: SectionKey[] = ['dashboard', 'register', 'sales', 'products', 'purchases']
 
-function ThemeToggle() {
-  const { theme, setTheme } = useTheme()
-  const [mounted, setMounted] = useState(false)
-  useEffect(() => setMounted(true), [])
-  if (!mounted) return <div className="size-9" />
-  return <Button variant="ghost" size="icon" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label="تبديل السمة">{theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}</Button>
-}
-
 function BrandMark({ className }: { className?: string }) {
   return <KayanMark className={className} />
 }
@@ -109,7 +100,7 @@ function NavList({ user, onNavigate }: { user: SessionUser; onNavigate?: () => v
                   className={cn('kayan-nav-item flex w-full items-center gap-3 px-3 text-sm font-bold transition outline-none', active ? 'is-active' : 'text-muted-foreground')}
                   aria-current={active ? 'page' : undefined}
                 >
-                  <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', active ? 'bg-white/10' : 'bg-transparent')}>
+                  <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', active ? 'bg-[#f59e0b] text-white' : 'bg-[#eef3fb] text-[#0b2a5b]')}>
                     <Icon className="size-[17px]" />
                   </span>
                   <span className="truncate">{item.label}</span>
@@ -124,6 +115,8 @@ function NavList({ user, onNavigate }: { user: SessionUser; onNavigate?: () => v
 }
 
 function SectionRenderer({ section, user, onLogout }: { section: SectionKey; user: SessionUser; onLogout: () => void }) {
+  const allowed = NAV_ITEMS.find(n => n.key === section)?.roles
+  if (allowed && !allowed.includes(user.role)) section = user.role === 'cashier' ? 'sales' : 'dashboard'
   switch (section) {
     case 'dashboard': return <DashboardSection />
     case 'products': return <ProductsSection />
@@ -137,7 +130,7 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
     case 'stock-adjustments': return <StockAdjustmentsSection />
     case 'reports': return <ReportsSection />
     case 'accounting': return <AccountingSection />
-    case 'sync': return <SyncSection />
+    case 'sync': return <SyncSection user={user} />
     case 'audit': return <AuditLogSection />
     case 'users': return <UsersSection />
     case 'settings': return <StoreSettingsSection />
@@ -165,18 +158,18 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
 
   return (
     <div className={cn('min-h-screen bg-background flex flex-col', user.role === 'cashier' && 'cashier-app-shell', user.role !== 'cashier' && activeSection === 'sales' && 'pos-embedded-shell')}>
-      <header className={cn('sticky top-0 z-40 border-b bg-background/88 backdrop-blur-xl', activeSection === 'sales' && 'hidden lg:block')}>
+      <header className={cn('sticky top-0 z-40 border-b bg-white/95 backdrop-blur-xl', activeSection === 'sales' && 'hidden lg:block')}>
         <div className="flex h-16 items-center gap-3 px-4 lg:px-6">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild><Button variant="ghost" size="icon" className="lg:hidden" aria-label="فتح القائمة"><Menu className="size-5" /></Button></SheetTrigger>
-            <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand onDark /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
+            <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
           </Sheet>
           <div className="flex items-center gap-3"><BrandMark className="hidden size-10 lg:block" /><div><h1 className="kayan-wordmark">كيان</h1><p className="hidden text-[11px] font-bold text-muted-foreground sm:block">{currentLabel}</p></div></div>
-          <div className="ms-auto flex items-center gap-2"><div className={cn('hidden rounded-full border px-2.5 py-1 text-[11px] sm:flex sm:items-center sm:gap-1.5', online ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-300' : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-300')}><span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-500' : 'bg-amber-500')} />{online ? 'متصل' : 'غير متصل — البيع مستمر'}</div><span className="hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div><ThemeToggle />{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-10 rounded-2xl px-3 gap-1.5" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
+          <div className="ms-auto flex items-center gap-2"><div className={cn('hidden rounded-full border px-2.5 py-1 text-[11px] sm:flex sm:items-center sm:gap-1.5', online ? 'border-[#bbe6c9] bg-[#e8f7ee] text-[#15803d]' : 'border-[#ffd9a0] bg-[#fff1d6] text-[#d97706]')}><span className={cn('size-1.5 rounded-full', online ? 'bg-[#15803d]' : 'bg-[#f59e0b]')} />{online ? 'متصل' : (import.meta.env.VITE_API_MODE === 'server' ? 'غير متصل — البيع يحتاج اتصالًا' : 'غير متصل — البيع مستمر')}</div><span className="hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div>{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-10 rounded-2xl px-3 gap-1.5" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
         </div>
       </header>
       <div className="flex flex-1 min-h-0">
-        <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto"><div className="border-b px-5 py-5"><KayanBrand onDark /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p></div><NavList user={user} /></div></aside>
+        <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto"><div className="border-b px-5 py-5"><KayanBrand /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p></div><NavList user={user} /></div></aside>
         <main className="min-w-0 flex-1"><div className={cn('mx-auto w-full max-w-7xl p-4 lg:p-8', activeSection === 'sales' && 'max-w-none p-0 lg:p-8')}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></div></main>
       </div>
       <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon"><Icon className="size-5" /></span><span>{item.mobileLabel ?? item.label}</span></button> })}</div></nav>

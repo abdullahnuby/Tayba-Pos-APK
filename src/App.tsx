@@ -6,6 +6,7 @@ import { LicenseGate } from './components/license-gate'
 import type { User } from './lib/types'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { runAutomaticDesktopBackup } from './lib/services/desktopBackupService'
+import { useQueryClient } from '@tanstack/react-query'
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
   state = { hasError: false, message: '' }
@@ -21,6 +22,7 @@ type View = 'loading' | 'setup' | 'login' | 'app'
 interface SessionUser extends User { role: 'admin'|'manager'|'cashier' }
 
 export default function App() {
+  const queryClient = useQueryClient()
   const [view, setView] = useState<View>('loading')
   const [user, setUser] = useState<SessionUser | null>(null)
   const checkSession = useCallback(async () => {
@@ -36,14 +38,14 @@ export default function App() {
   }, [])
   useEffect(() => {
     void checkSession()
-    void runAutomaticDesktopBackup().catch((error) => console.warn('Automatic desktop backup failed', error))
+    if (import.meta.env.VITE_API_MODE !== 'server') void runAutomaticDesktopBackup().catch((error) => console.warn('Automatic desktop backup failed', error))
   }, [checkSession])
   return (
     <LicenseGate>
       {view === 'loading' ? <div className="min-h-screen flex items-center justify-center"><div className="size-8 animate-pulse rounded-full bg-primary/30" /></div>
       : view === 'setup' ? <SetupSection onSetupComplete={checkSession} />
       : (view === 'login' || !user) ? <LoginSection onLogin={checkSession} />
-      : <AppErrorBoundary><AppShell user={user} onLogout={async () => { await fetch('/api/auth/logout', { method: 'POST' }); setUser(null); setView('login') }} /></AppErrorBoundary>}
+      : <AppErrorBoundary><AppShell user={user} onLogout={async () => { try { await fetch('/api/auth/logout', { method: 'POST' }) } catch { /* clear locally anyway */ } finally { queryClient.clear(); setUser(null); setView('login') } }} /></AppErrorBoundary>}
     </LicenseGate>
   )
 }
