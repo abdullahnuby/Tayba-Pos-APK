@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { Barcode, CameraOff, Flashlight, Keyboard, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Barcode, CameraOff, CheckCircle2, Flashlight, Focus, Keyboard, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { chooseBackCamera, normalizeBarcodeCode, scanCropRect } from '@/lib/barcode-scan'
 
 type Props = {
   open: boolean
@@ -11,51 +12,131 @@ type Props = {
   onScan: (code: string) => void
 }
 
-type ScannerState = 'starting' | 'scanning' | 'denied' | 'no-camera' | 'insecure' | 'error'
+type ScannerState = 'starting' | 'scanning' | 'success' | 'denied' | 'no-camera' | 'insecure' | 'error'
 
-const STATE_TEXT: Record<Exclude<ScannerState, 'starting' | 'scanning'>, { title: string; steps: string }> = {
+const STATE_TEXT: Record<Exclude<ScannerState, 'starting' | 'scanning' | 'success'>, { title: string; steps: string }> = {
   denied: {
     title: 'الكاميرا مرفوضة',
-    steps: 'اسمح بالكاميرا من إعدادات المتصفح: اضغط أيقونة القفل جنب العنوان ← أذونات الموقع ← الكاميرا ← سماح، وبعدين افتح الماسح تاني. أو اكتب الباركود يدويًا تحت.',
+    steps: 'اسمح بالكاميرا من إعدادات Safari للموقع، وبعدين اضغط إعادة المحاولة. أو اكتب الباركود يدويًا.',
   },
   'no-camera': {
     title: 'مش لاقيين كاميرا',
-    steps: 'الجهاز ده مفيهوش كاميرا متاحة للمتصفح. جرّب من موبايل فيه كاميرا، أو اكتب الباركود يدويًا تحت، أو وصّل قارئ باركود USB.',
+    steps: 'الجهاز ده مفيهوش كاميرا متاحة للمتصفح. جرّب من موبايل فيه كاميرا، أو اكتب الباركود يدويًا.',
   },
   insecure: {
     title: 'الكاميرا محتاجة اتصال آمن',
-    steps: 'المتصفح بيمنع الكاميرا على الروابط غير الآمنة. افتح البرنامج من رابط https (رابط Vercel) أو من نفس الجهاز، وبعدين جرّب تاني. أو اكتب الباركود يدويًا تحت.',
+    steps: 'افتح البرنامج من رابط https، وبعدين جرّب تاني. أو اكتب الباركود يدويًا.',
   },
   error: {
     title: 'الكاميرا ما اشتغلتش',
-    steps: 'اقفل أي تطبيق تاني بيستخدم الكاميرا وجرّب تاني، أو اكتب الباركود يدويًا تحت.',
+    steps: 'اقفل أي تطبيق تاني بيستخدم الكاميرا واضغط إعادة المحاولة، أو اكتب الباركود يدويًا.',
   },
 }
 
+type ExtendedCapabilities = MediaTrackCapabilities & {
+  torch?: boolean
+  zoom?: { min: number; max: number; step?: number }
+  focusMode?: string[]
+  exposureMode?: string[]
+  whiteBalanceMode?: string[]
+}
+
+async function applyAdvanced(track: MediaStreamTrack, constraint: Record<string, unknown>) {
+  try {
+    await track.applyConstraints({ advanced: [constraint as MediaTrackConstraintSet] })
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function openCameraStream(): Promise<MediaStream> {
+  const baseVideo: MediaTrackConstraints = {
+    facingMode: { ideal: 'environment' },
+    width: { ideal: 1920 },
+    height: { ideal: 1080 },
+    frameRate: { ideal: 30, max: 30 },
+  }
+  let stream = await navigator.mediaDevices.getUserMedia({ video: baseVideo, audio: false })
+
+  // Permission unlocks labels on iOS. Switch away from ultra-wide/telephoto
+  // lenses, which are the usual reason close clothing labels stay blurry.
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const preferred = chooseBackCamera(devices)
+    const currentId = stream.getVideoTracks()[0]?.getSettings().deviceId
+    if (preferred?.deviceId && preferred.deviceId !== currentId && /back|rear|environment/i.test(preferred.label)) {
+      const replacement = await navigator.mediaDevices.getUserMedia({
+        video: { ...baseVideo, deviceId: { exact: preferred.deviceId } },
+        audio: false,
+      })
+      stream.getTracks().forEach(track => track.stop())
+      stream = replacement
+    }
+  } catch {
+    // Keep the working stream if device enumeration/switching is unavailable.
+  }
+  return stream
+}
+
 /**
- * Camera barcode scanner for the phone POS.
- * Uses ZXing (works on Android Chrome and iOS Safari, unlike the
- * native BarcodeDetector which iOS lacks). Decodes EAN-13/UPC/
- * Code128/Code39/QR. On a successful read it vibrates, closes,
- * and hands the code to the same scanBarcode() path the USB
- * scanner uses, so the item lands in the invoice immediately.
+ * iOS-safe camera barcode scanner.
+ * Safari has no BarcodeDetector, so ZXing decodes EAN-13/UPC/Code128/Code39.
+ * We decode a magnified center crop (small clothing labels) alternating with
+ * the full frame, keep the keyboard closed until manual entry is requested,
+ * and use continuous focus/zoom/torch only when the device exposes them.
  */
 export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const controlsRef = useRef<{ stop: () => void } | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
   const doneRef = useRef(false)
+  const manualInputRef = useRef<HTMLInputElement>(null)
   const [state, setState] = useState<ScannerState>('starting')
   const [manual, setManual] = useState('')
+  const [manualOpen, setManualOpen] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
   const [hasTorch, setHasTorch] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const [zoomRange, setZoomRange] = useState<{ min: number; max: number } | null>(null)
+  const [slow, setSlow] = useState(false)
+  const [foundCode, setFoundCode] = useState('')
+  const [attempt, setAttempt] = useState(0)
+
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
+  }, [])
+
+  const finish = useCallback((rawCode: string) => {
+    const code = normalizeBarcodeCode(rawCode)
+    if (!code || doneRef.current) return
+    doneRef.current = true
+    setFoundCode(code)
+    setState('success')
+    try { navigator.vibrate?.(80) } catch { /* iOS Safari has no vibrate */ }
+    window.setTimeout(() => {
+      stopCamera()
+      onOpenChange(false)
+      onScan(code)
+    }, 280)
+  }, [onOpenChange, onScan, stopCamera])
 
   useEffect(() => {
     if (!open) return
+    // The seller may open the scanner while POS search is focused. Blur first
+    // so iOS dismisses its keyboard instead of covering the camera.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     doneRef.current = false
     setState('starting')
     setManual('')
+    setManualOpen(false)
     setTorchOn(false)
     setHasTorch(false)
+    setZoom(1)
+    setZoomRange(null)
+    setSlow(false)
+    setFoundCode('')
 
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setState('insecure')
@@ -63,39 +144,79 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
     }
 
     let cancelled = false
+    let timer = 0
+    const slowTimer = window.setTimeout(() => setSlow(true), 6000)
+
     ;(async () => {
       try {
-        const { BrowserMultiFormatReader } = await import('@zxing/browser')
-        if (cancelled || !videoRef.current) return
-        const reader = new BrowserMultiFormatReader()
-        const controls = await reader.decodeFromConstraints(
-          {
-            video: {
-              facingMode: { ideal: 'environment' },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            },
-            audio: false,
-          },
-          videoRef.current,
-          (result) => {
-            if (!result || doneRef.current) return
-            doneRef.current = true
-            const code = result.getText().trim()
-            try { navigator.vibrate?.(80) } catch { /* no-op */ }
-            controlsRef.current?.stop()
-            onOpenChange(false)
-            if (code) onScan(code)
-          },
-        )
-        if (cancelled) { controls.stop(); return }
-        controlsRef.current = controls
+        const [{ BrowserMultiFormatReader, BarcodeFormat }, { DecodeHintType }] = await Promise.all([
+          import('@zxing/browser'),
+          import('@zxing/library'),
+        ])
+        const stream = await openCameraStream()
+        if (cancelled) {
+          stream.getTracks().forEach(track => track.stop())
+          return
+        }
+        streamRef.current = stream
+        const video = videoRef.current
+        if (!video) return
+        video.srcObject = stream
+        video.setAttribute('playsinline', 'true')
+        await video.play()
+
+        const track = stream.getVideoTracks()[0]
+        const caps = (track?.getCapabilities?.() ?? {}) as ExtendedCapabilities
+        setHasTorch(Boolean(caps.torch))
+        if (caps.focusMode?.includes('continuous')) void applyAdvanced(track, { focusMode: 'continuous' })
+        if (caps.exposureMode?.includes('continuous')) void applyAdvanced(track, { exposureMode: 'continuous' })
+        if (caps.whiteBalanceMode?.includes('continuous')) void applyAdvanced(track, { whiteBalanceMode: 'continuous' })
+        if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+          const initial = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1.5))
+          setZoomRange({ min: caps.zoom.min, max: caps.zoom.max })
+          if (await applyAdvanced(track, { zoom: initial })) setZoom(initial)
+        }
+
+        const hints = new Map()
+        hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+          BarcodeFormat.EAN_13,
+          BarcodeFormat.UPC_A,
+          BarcodeFormat.EAN_8,
+          BarcodeFormat.UPC_E,
+          BarcodeFormat.CODE_128,
+          BarcodeFormat.CODE_39,
+          BarcodeFormat.ITF,
+        ])
+        hints.set(DecodeHintType.TRY_HARDER, true)
+        const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 80 })
+        const canvas = document.createElement('canvas')
+        const context = canvas.getContext('2d', { willReadFrequently: true })
+        let frame = 0
+
+        const decodeFrame = () => {
+          if (cancelled || doneRef.current) return
+          try {
+            if (context && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+              const crop = frame % 3 === 2
+                ? { x: 0, y: 0, width: video.videoWidth, height: video.videoHeight }
+                : scanCropRect(video.videoWidth, video.videoHeight)
+              const targetWidth = Math.min(1600, Math.max(960, crop.width))
+              canvas.width = targetWidth
+              canvas.height = Math.max(1, Math.round(targetWidth * crop.height / crop.width))
+              context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
+              const result = reader.decodeFromCanvas(canvas)
+              finish(result.getText())
+              return
+            }
+          } catch {
+            // NotFound/Checksum/Format exceptions are expected between frames.
+          }
+          frame += 1
+          timer = window.setTimeout(decodeFrame, 90)
+        }
+
         setState('scanning')
-        const track = videoRef.current?.srcObject instanceof MediaStream
-          ? videoRef.current.srcObject.getVideoTracks()[0]
-          : undefined
-        const caps = track?.getCapabilities?.() as { torch?: boolean } | undefined
-        setHasTorch(Boolean(caps?.torch))
+        decodeFrame()
       } catch (err) {
         if (cancelled) return
         const name = err instanceof Error ? err.name : ''
@@ -107,53 +228,76 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
 
     return () => {
       cancelled = true
-      controlsRef.current?.stop()
-      controlsRef.current = null
-      const stream = videoRef.current?.srcObject
-      if (stream instanceof MediaStream) stream.getTracks().forEach(t => t.stop())
+      window.clearTimeout(timer)
+      window.clearTimeout(slowTimer)
+      stopCamera()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [attempt, finish, open, stopCamera])
 
   const toggleTorch = async () => {
-    const stream = videoRef.current?.srcObject
-    if (!(stream instanceof MediaStream)) return
-    const track = stream.getVideoTracks()[0]
-    try {
-      await track.applyConstraints({ advanced: [{ torch: !torchOn } as MediaTrackConstraintSet] })
-      setTorchOn(v => !v)
-    } catch { /* torch unsupported on this device */ }
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track) return
+    if (await applyAdvanced(track, { torch: !torchOn })) setTorchOn(value => !value)
+  }
+
+  const changeZoom = async (next: number) => {
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track || !zoomRange) return
+    const clamped = Math.min(zoomRange.max, Math.max(zoomRange.min, next))
+    if (await applyAdvanced(track, { zoom: clamped })) setZoom(clamped)
+  }
+
+  const focusAtTap = async (event: React.PointerEvent<HTMLVideoElement>) => {
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const point = {
+      x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+    }
+    await applyAdvanced(track, { pointsOfInterest: [point], focusMode: 'single-shot' })
+    window.setTimeout(() => void applyAdvanced(track, { focusMode: 'continuous' }), 900)
+  }
+
+  const openManual = () => {
+    setManualOpen(true)
+    window.setTimeout(() => manualInputRef.current?.focus(), 50)
   }
 
   const submitManual = () => {
-    const code = manual.trim()
-    if (!code) return
-    onOpenChange(false)
-    onScan(code)
+    if (manual.trim()) finish(manual)
   }
 
-  const blocked = state !== 'starting' && state !== 'scanning'
+  const blocked = state !== 'starting' && state !== 'scanning' && state !== 'success'
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md overflow-hidden rounded-3xl p-0">
+      <DialogContent
+        showCloseButton={false}
+        onOpenAutoFocus={event => event.preventDefault()}
+        onCloseAutoFocus={event => event.preventDefault()}
+        className="max-h-[calc(100dvh-1rem)] max-w-md overflow-y-auto rounded-3xl p-0"
+      >
         <DialogHeader className="px-4 pt-4">
           <DialogTitle className="flex items-center gap-2 text-base font-black">
             <Barcode className="size-5 text-primary" /> مسح باركود بالكاميرا
           </DialogTitle>
+          <DialogDescription className="text-xs font-bold">
+            قرّب الملصق لحد ما الباركود يملى الإطار، واضغط على الصورة للتركيز.
+          </DialogDescription>
         </DialogHeader>
 
         <div className="relative mx-4 overflow-hidden rounded-2xl bg-black">
           <video
             ref={videoRef}
-            className="aspect-[4/3] w-full object-cover"
+            className="aspect-[4/3] w-full touch-manipulation object-cover"
             playsInline
             muted
             autoPlay
+            onPointerDown={focusAtTap}
           />
-          {/* scan frame */}
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="relative h-[38%] w-[82%] rounded-xl border-2 border-white/90 shadow-[0_0_0_999px_rgba(0,0,0,.45)]">
+            <div className="relative h-[46%] w-[92%] rounded-xl border-2 border-white/95 shadow-[0_0_0_999px_rgba(0,0,0,.42)]">
               <div className="absolute inset-x-3 top-1/2 h-0.5 -translate-y-1/2 bg-[#d92d20]" />
             </div>
           </div>
@@ -162,47 +306,92 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
               بنفتح الكاميرا…
             </div>
           )}
+          {state === 'success' && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/55 text-white">
+              <CheckCircle2 className="size-10 text-emerald-400" />
+              <div className="font-black">اتقرأ الباركود</div>
+              <div dir="ltr" className="font-mono text-sm font-black">{foundCode}</div>
+            </div>
+          )}
           {blocked && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/75 p-4 text-center text-white">
               <CameraOff className="size-8" />
               <div className="font-black">{STATE_TEXT[state].title}</div>
               <p className="text-xs leading-5 text-white/85">{STATE_TEXT[state].steps}</p>
+              <Button type="button" size="sm" className="mt-1 rounded-xl font-black" onClick={() => setAttempt(value => value + 1)}>
+                <RotateCcw className="size-4" /> إعادة المحاولة
+              </Button>
             </div>
           )}
-          {hasTorch && state === 'scanning' && (
-            <button
-              type="button"
-              onClick={toggleTorch}
-              aria-label="تشغيل الكشاف"
-              className={`absolute bottom-3 end-3 flex size-11 items-center justify-center rounded-full ${torchOn ? 'bg-[#f59e0b] text-black' : 'bg-white/20 text-white'}`}
-            >
-              <Flashlight className="size-5" />
-            </button>
+          {state === 'scanning' && (
+            <div className="absolute bottom-3 start-3 flex items-center gap-2">
+              {hasTorch && (
+                <button
+                  type="button"
+                  onClick={toggleTorch}
+                  aria-label="تشغيل الكشاف"
+                  className={`flex size-11 items-center justify-center rounded-full ${torchOn ? 'bg-[#f59e0b] text-black' : 'bg-white/25 text-white backdrop-blur'}`}
+                >
+                  <Flashlight className="size-5" />
+                </button>
+              )}
+              <span className="flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-1.5 text-[11px] font-black text-white backdrop-blur">
+                <Focus className="size-3.5" /> اضغط للتركيز
+              </span>
+            </div>
+          )}
+          {state === 'scanning' && zoomRange && (
+            <div dir="ltr" className="absolute bottom-3 end-3 flex items-center gap-1 rounded-full bg-black/45 p-1 text-white backdrop-blur">
+              <button type="button" aria-label="تصغير" className="flex size-9 items-center justify-center rounded-full bg-white/20" onClick={() => void changeZoom(zoom - 0.5)}>
+                <Minus className="size-4" />
+              </button>
+              <span className="min-w-10 text-center text-xs font-black">{zoom.toFixed(1)}×</span>
+              <button type="button" aria-label="تكبير" className="flex size-9 items-center justify-center rounded-full bg-white/20" onClick={() => void changeZoom(zoom + 0.5)}>
+                <Plus className="size-4" />
+              </button>
+            </div>
           )}
         </div>
 
-        <p className="px-4 text-center text-xs font-bold text-muted-foreground">
-          وجّه الكاميرا على باركود المنتج وهيتضاف للفاتورة على طول
+        <p className="px-4 text-center text-xs font-bold leading-5 text-muted-foreground" aria-live="polite">
+          {state === 'scanning' && slow
+            ? 'لسه ما اتقراش: ابعد سنة لو الصورة مبهتة، ثبّت إيدك، وخلّي النور على الملصق من غير لمعة.'
+            : 'EAN-13 وCode128 شغالين. أول ما يتقرأ هيتضاف للفاتورة على طول.'}
         </p>
 
-        <div className="flex items-center gap-2 px-4 pb-4">
-          <div className="relative min-w-0 flex-1">
-            <Keyboard className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={manual}
-              onChange={e => setManual(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') submitManual() }}
-              inputMode="numeric"
-              placeholder="أو اكتب الباركود يدويًا"
-              className="h-11 w-full rounded-xl border bg-background ps-9 pe-3 text-sm font-bold outline-none focus:ring-2 focus:ring-ring/25"
-            />
-          </div>
-          <Button type="button" className="h-11 rounded-xl font-black" disabled={!manual.trim()} onClick={submitManual}>
-            إضافة
-          </Button>
-          <Button type="button" variant="outline" size="icon" className="size-11 rounded-xl" onClick={() => onOpenChange(false)} aria-label="إغلاق الماسح">
-            <X className="size-4" />
-          </Button>
+        <div className="px-4 pb-4">
+          {manualOpen ? (
+            <div className="flex items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Keyboard className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  ref={manualInputRef}
+                  value={manual}
+                  onChange={event => setManual(event.target.value)}
+                  onKeyDown={event => { if (event.key === 'Enter') submitManual() }}
+                  inputMode="text"
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  dir="ltr"
+                  placeholder="اكتب الباركود أو SKU"
+                  className="h-12 w-full rounded-xl border bg-background ps-9 pe-3 text-left font-mono text-base font-bold outline-none focus:ring-2 focus:ring-ring/25"
+                />
+              </div>
+              <Button type="button" className="h-12 rounded-xl font-black" disabled={!manual.trim()} onClick={submitManual}>
+                إضافة
+              </Button>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" className="h-12 flex-1 rounded-xl font-black" onClick={openManual}>
+                <Keyboard className="size-4" /> إدخال يدوي
+              </Button>
+              <Button type="button" variant="outline" className="h-12 rounded-xl font-black" onClick={() => onOpenChange(false)}>
+                <X className="size-4" /> إغلاق
+              </Button>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

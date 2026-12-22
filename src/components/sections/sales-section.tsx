@@ -59,6 +59,7 @@ import { VoiceSearchDialog } from './sales/VoiceSearchDialog'
 import { CustomerAskedDialog } from './sales/CustomerAskedDialog'
 import type { ApiError, CartItem, Customer, PaymentMethod, Product, Sale, SessionUser, Variant } from './sales/sales-types'
 import { attemptCheckout } from '@/lib/offline/checkout-offline'
+import { barcodeCodesMatch, normalizeBarcodeCode } from '@/lib/barcode-scan'
 import { enqueueOfflineSale } from '@/components/sellable/offline-runtime'
 
 function normalizePaymentMethod(value: string | null | undefined, fallback: PaymentMethod): PaymentMethod {
@@ -560,12 +561,12 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     addVariant(v, name, undefined, qty)
   }
   function scanBarcode(code: string) {
-    const normalized = code.trim()
+    const normalized = normalizeBarcodeCode(code)
     if (!normalized) return
 
     const found = products
       .flatMap(p => p.variants.map(v => ({ v, name: p.name })))
-      .find(x => x.v.barcode === normalized || x.v.sku === normalized)
+      .find(x => barcodeCodesMatch(x.v.barcode, normalized) || barcodeCodesMatch(x.v.sku, normalized))
 
     if (found) handlePickVariant(found.v, found.name)
     else toast.error('الباركود غير موجود')
@@ -847,7 +848,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           {searchOpen ? (
             <div className="kayan-search-shell flex min-w-0 flex-1 items-center gap-1.5 p-1">
               <Search className="ms-2 size-5 shrink-0 text-muted-foreground" />
-              <input ref={searchInputRef} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const code = e.currentTarget.value.trim(); if (!code) return; const found = products.flatMap(p => p.variants.map(v => ({ v, name: p.name }))).find(x => x.v.barcode === code || x.v.sku === code); if (found) { scanBarcode(code); setSearch('') } } }} className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-sm font-bold outline-none placeholder:text-muted-foreground/80 focus:bg-secondary/40" placeholder="ابحث باسم الصنف أو SKU أو الباركود" />
+              <input ref={searchInputRef} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const code = e.currentTarget.value.trim(); if (!code) return; const found = products.flatMap(p => p.variants.map(v => ({ v, name: p.name }))).find(x => barcodeCodesMatch(x.v.barcode, code) || barcodeCodesMatch(x.v.sku, code)); if (found) { scanBarcode(code); setSearch('') } } }} className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-sm font-bold outline-none placeholder:text-muted-foreground/80 focus:bg-secondary/40" placeholder="ابحث باسم الصنف أو SKU أو الباركود" />
               <Button type="button" variant="ghost" size="icon" className="size-10 shrink-0 rounded-xl" onClick={() => { setSearch(''); setSearchOpen(false) }} aria-label="إغلاق البحث"><X className="size-4" /></Button>
             </div>
           ) : (
@@ -856,7 +857,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             </Button>
           )}
           <input ref={barcodeRef} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); scanBarcode((e.target as HTMLInputElement).value); ;(e.target as HTMLInputElement).value = '' } }} inputMode="none" autoComplete="off" className="absolute size-px opacity-0" tabIndex={-1} aria-hidden />
-          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => setScannerOpen(true)} aria-label="مسح باركود بالكاميرا"><Barcode className="size-5" /></Button>
+          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => { searchInputRef.current?.blur(); setSearchOpen(false); setScannerOpen(true) }} aria-label="مسح باركود بالكاميرا"><Barcode className="size-5" /></Button>
           <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => setVoiceOpen(true)} aria-label="بحث بالصوت"><Mic className="size-5" /></Button>
           <Button type="button" variant="outline" className="h-11 shrink-0 rounded-xl px-2 text-[11px] font-black" onClick={() => setAskedOpen(true)}><MessageCircleQuestion className="size-4" /> عميل سأل</Button>
         </div>
