@@ -60,9 +60,10 @@ describe('barcode label quantities', () => {
       // Page is exactly the physical label, with no printer margins added.
       expect(html).toContain(`@page{size:${size.w}mm ${size.h}mm;margin:0}`)
       expect(html).toContain('html,body{margin:0;padding:0}')
-      // Label box is a hair shorter than the page so rounding cannot
-      // overflow onto a blank label between stickers.
-      expect(html).toContain(`width:${size.w}mm;height:calc(${size.h}mm - 0.4mm)`)
+      // Label box is a hair smaller than the page in both directions so
+      // rounding cannot overflow onto a blank label between stickers.
+      expect(html).toContain(`width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm)`)
+      expect(html).not.toContain(`width:${size.w}mm;`)
       expect(html).not.toContain(`height:${size.h}mm;`)
       expect(html).toContain('break-inside:avoid')
       expect(html).toContain('break-after:page')
@@ -70,8 +71,24 @@ describe('barcode label quantities', () => {
       expect(html.match(/class="label"/g)).toHaveLength(3)
       // Content stays inside safe margins instead of touching the edges.
       expect(html).toContain('padding:1mm 2.5mm')
-      expect(labelPrintHint(size.id)).toContain(`${size.w}×${size.h}`)
-      expect(labelPrintHint(size.id)).toContain('100%')
+      // The page box is anchored top-left (LTR) so a driver paper wider
+      // than the label cannot push the label flush to the right edge and
+      // crop it; the Arabic text inside the label stays RTL.
+      expect(html).toContain('<html dir="ltr" lang="ar">')
+      expect(html).toContain('body{font-family:Arial;color:#111;direction:ltr}')
+      expect(html).toContain('.label{direction:rtl;')
+      expect(html).toContain('margin:0 auto 0 0')
+      // The hint must cover drivers that only offer USER/2x4 (XP-233B):
+      // USER has to be defined as the label size in Portrait with gap
+      // media, and a tall portrait preview means stop, do not print.
+      const hint = labelPrintHint(size.id)
+      expect(hint).toContain(`${size.w}×${size.h}`)
+      expect(hint).toContain('100%')
+      expect(hint).toContain('USER')
+      expect(hint).toContain(`العرض ${size.w} مم والارتفاع ${size.h} مم`)
+      expect(hint).toContain('Portrait')
+      expect(hint).toContain('Labels with gaps')
+      expect(hint).toContain('ما تطبعش')
     }
   })
 

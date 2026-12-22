@@ -20,11 +20,22 @@ export const LABEL_SIZES = [
 
 export type LabelSizeId = (typeof LABEL_SIZES)[number]['id']
 
-/** Printer-dialog settings that keep one roll label on one physical label. */
+/**
+ * Printer settings that keep one roll label on one physical label.
+ *
+ * Seen on an Xprinter XP-233B with a 50×30 roll: Chrome only offered the
+ * driver's "USER" and "2x4" papers, and picking USER printed cropped with
+ * blank labels. USER is not a size by itself — it is whatever width/height
+ * and orientation were last saved in the driver, and Chrome lays the label
+ * out on that page, so @page alone cannot rescue a wrong driver paper.
+ * The preview sheet is the tell: it must be wide and short, exactly the
+ * label; a tall portrait sheet means the driver paper/orientation is wrong
+ * and printing will crop and feed blank stickers.
+ */
 export function labelPrintHint(labelSize: LabelSizeId) {
   const size = LABEL_SIZES.find(x => x.id === labelSize)
   if (!size || size.id === 'a4') return 'في نافذة الطابعة اختر A4 والحجم الفعلي 100% وهوامش بلا حدود.'
-  return `في نافذة الطابعة اختر مقاس الورق ${size.w}×${size.h} مم نفسه، والحجم الفعلي 100% (مش ملاءمة للصفحة)، والهوامش «بلا حدود»، واقفل الترويسة والتذييل.`
+  return `لو مقاس ${size.w}×${size.h} مش ظاهر وظهر USER بس: من Printing Preferences للطابعة عرّف USER بالعرض ${size.w} مم والارتفاع ${size.h} مم، والاتجاه Portrait (مش Landscape رغم إن العرض أكبر)، ونوع الوسائط Labels with gaps. وبعدين في كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى عريضة وقصيرة قد الملصق؛ لو الورقة طويلة واقفة ما تطبعش، مقاس أو اتجاه التعريف غلط وهيطلع مقصوص وملصقات فاضية.`
 }
 
 const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011']
@@ -116,12 +127,18 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
     return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:8mm;color:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.label{border:1px solid #ccc;border-radius:2mm;padding:3mm;text-align:center;break-inside:avoid}.name{font-weight:800;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:9px;color:#444}.bars{margin:2mm 4mm}.bars svg{width:100%;height:11mm;display:block;background:#fff}.price{font-weight:800;font-size:13px}@media screen and (max-width:640px){body{padding:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.label{min-width:0;padding:8px 6px}.bars{margin:6px 2px}}@media print{@page{size:A4;margin:5mm}body{padding:0}}</style></head><body>${defs}<div class="grid">${labels}</div></body></html>`
   }
 
-  // One label = one page. The label box is a hair shorter than the page:
-  // at exactly the page height, browser/driver rounding overflows onto a
-  // second page, which on a roll prints a blank label between every two
-  // labels and splits content across stickers. Content is sized with safe
-  // margins inside the smallest label so nothing is clipped at 100% scale.
+  // One label = one page, anchored to the page's top-left corner.
+  // The label box is a hair smaller than the page in both directions: at
+  // exactly the page size, browser/driver rounding overflows onto a second
+  // page, which on a roll prints a blank label between every two labels
+  // and splits content across stickers. The page box itself is LTR even
+  // though the text is Arabic: in an RTL page a fixed-width block is flush
+  // to the right edge, so on any driver paper wider than the label the
+  // content was pushed to the far edge and cropped by the print head
+  // (seen on the XP-233B: label content at the top-right of Chrome's
+  // preview, then cut off at the sticker edge). Arabic lines stay RTL
+  // inside the label via direction:rtl on the label itself.
   const compact = size.h <= 25
   const roomy = size.h >= 40
-  return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111}.label{width:${size.w}mm;height:calc(${size.h}mm - 0.4mm);padding:1mm 2.5mm;box-sizing:border-box;text-align:center;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${compact ? 8.5 : roomy ? 11 : 10}px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${compact ? 7 : 7.5}px;color:#333;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:.4mm 1mm}.bars svg{width:100%;height:${compact ? 7 : roomy ? 12 : 9}mm;display:block;background:#fff}.price{font-weight:800;font-size:${compact ? 9.5 : roomy ? 12 : 11}px;line-height:1.15}</style></head><body>${defs}${labels}</body></html>`
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm);margin:0 auto 0 0;padding:1mm 2.5mm;box-sizing:border-box;text-align:center;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${compact ? 8.5 : roomy ? 11 : 10}px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${compact ? 7 : 7.5}px;color:#333;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:.4mm 1mm}.bars svg{width:100%;height:${compact ? 7 : roomy ? 12 : 9}mm;display:block;background:#fff}.price{font-weight:800;font-size:${compact ? 9.5 : roomy ? 12 : 11}px;line-height:1.15}</style></head><body>${defs}${labels}</body></html>`
 }
