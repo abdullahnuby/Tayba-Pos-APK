@@ -50,6 +50,14 @@
       "destination": "/api/index?__path=$1"
     },
     {
+      "source": "/shop/:slug",
+      "destination": "/api/index?__path=shop-page/:slug"
+    },
+    {
+      "source": "/store/:slug",
+      "destination": "/api/index?__path=shop-page/:slug"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

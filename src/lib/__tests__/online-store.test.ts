@@ -26,6 +26,16 @@ describe('online store settings', () => {
     expect(s.freeDeliveryAbove).toBe(0)
     expect(s.tagline).toBe('ملابس بيتي')
   })
+  it('parses share image and custom domain, normalizing the domain', () => {
+    const s = parseOnlineStoreSettings({
+      onlineStoreImage: 'https://example.com/logo.png',
+      onlineStoreDomain: 'https://Tayba-Store.vercel.app/shop',
+    })
+    expect(s.image).toBe('https://example.com/logo.png')
+    expect(s.domain).toBe('tayba-store.vercel.app')
+    expect(parseOnlineStoreSettings({ image: 'https://x/y.jpg', domain: 'shop.example.com' }).domain)
+      .toBe('shop.example.com')
+  })
 })
 
 describe('cart totals and delivery fee', () => {

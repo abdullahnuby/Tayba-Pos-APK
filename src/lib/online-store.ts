@@ -35,6 +35,8 @@ export interface OnlineStoreSettings {
   deliveryEnabled: boolean
   pickupEnabled: boolean
   whatsapp: string
+  image: string
+  domain: string
 }
 
 export const DEFAULT_ONLINE_STORE_SETTINGS: OnlineStoreSettings = {
@@ -45,6 +47,8 @@ export const DEFAULT_ONLINE_STORE_SETTINGS: OnlineStoreSettings = {
   deliveryEnabled: true,
   pickupEnabled: true,
   whatsapp: '',
+  image: '',
+  domain: '',
 }
 
 const num = (v: unknown) => {
@@ -67,6 +71,8 @@ export function parseOnlineStoreSettings(raw: Record<string, unknown> | null | u
     deliveryEnabled: bool(s.onlineDeliveryEnabled ?? s.deliveryEnabled, true),
     pickupEnabled: bool(s.onlinePickupEnabled ?? s.pickupEnabled, true),
     whatsapp: String(s.onlineWhatsapp ?? s.whatsapp ?? '').trim(),
+    image: String(s.onlineStoreImage ?? s.image ?? '').trim(),
+    domain: String(s.onlineStoreDomain ?? s.domain ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0],
   }
 }
 

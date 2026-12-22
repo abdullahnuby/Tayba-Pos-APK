@@ -25,7 +25,9 @@ type View = 'loading' | 'setup' | 'login' | 'app'
 interface SessionUser extends User { role: 'admin'|'manager'|'cashier' }
 
 export default function App() {
-  const shopSlug = typeof window !== 'undefined' ? shopSlugFromPath(window.location.pathname) : null
+  const shopSlug = typeof window !== 'undefined'
+    ? ((window as any).__KAYAN_SHOP_SLUG__ as string | undefined) || shopSlugFromPath(window.location.pathname)
+    : null
   if (shopSlug) return <OnlineStorefront slug={shopSlug} />
   return <PosApp />
 }

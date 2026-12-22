@@ -81,6 +81,8 @@ export function OnlineStorePanel() {
     onlineDeliveryFee: String(settings.deliveryFee || ''),
     onlineFreeDeliveryAbove: String(settings.freeDeliveryAbove || ''),
     onlineWhatsapp: settings.whatsapp,
+    onlineStoreImage: settings.image,
+    onlineStoreDomain: settings.domain,
   }
   const shopUrl = store.data?.path ? `${window.location.origin}${store.data.path}` : ''
 
@@ -179,6 +181,19 @@ export function OnlineStorePanel() {
             </div>
           </div>
 
+          {settings.domain && (
+            <div className="flex flex-col gap-2 rounded-3xl border border-[#bbe6c9] bg-[#f2fbf5] p-3 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-black text-muted-foreground">دومين متجرك الخاص — يشتغل بعد ربطه بالمشروع على Vercel، وبيفتح المتجر على طول ومعاينته باسم محلك</div>
+                <div dir="ltr" className="truncate text-start text-sm font-black text-[#15803d]">https://{settings.domain}/</div>
+              </div>
+              <Button type="button" variant="outline" className="h-10 rounded-2xl text-xs font-black"
+                onClick={() => navigator.clipboard.writeText(`https://${settings.domain}/`).then(() => toast.success('رابط الدومين اتنسخ')).catch(() => toast.error('انسخ الرابط يدويًا'))}>
+                <Copy className="me-1.5 size-4" /> انسخ رابط الدومين
+              </Button>
+            </div>
+          )}
+
           <div className="grid gap-2 sm:grid-cols-3">
             {([
               ['onlineStoreEnabled', 'المتجر مفتوح للطلبات', settings.enabled],
@@ -210,7 +225,19 @@ export function OnlineStorePanel() {
               <Input value={values.onlineWhatsapp} inputMode="tel" dir="ltr" placeholder="01xxxxxxxxx"
                 onChange={e => setDraft({ ...values, onlineWhatsapp: e.target.value })} className="h-10 rounded-2xl text-end" />
             </label>
+            <label className="grid gap-1 text-[11px] font-black text-muted-foreground">صورة المتجر عند مشاركة الرابط (لوجو/غلاف)
+              <Input value={values.onlineStoreImage} dir="ltr" placeholder="https://… رابط صورة"
+                onChange={e => setDraft({ ...values, onlineStoreImage: e.target.value })} className="h-10 rounded-2xl text-end" />
+            </label>
+            <label className="grid gap-1 text-[11px] font-black text-muted-foreground">دومين خاص بالمتجر (اختياري)
+              <Input value={values.onlineStoreDomain} dir="ltr" placeholder="tayba-store.vercel.app"
+                onChange={e => setDraft({ ...values, onlineStoreDomain: e.target.value })} className="h-10 rounded-2xl text-end" />
+            </label>
           </div>
+          <p className="text-[11px] font-bold leading-4 text-muted-foreground">
+            لما تبعت رابط المتجر واتساب أو فيسبوك هيظهر باسم محلك وصورته مش باسم كيان.
+            الدومين الخاص لازم يتربط بالمشروع على Vercel الأول وبعدين يتكتب هنا، والرابط الحالي يفضل شغال زي ما هو.
+          </p>
           {draft && (
             <Button type="button" className="h-10 rounded-2xl bg-[#7c3aed] text-xs font-black text-white hover:bg-[#6d28d9]"
               disabled={saveSettings.isPending} onClick={() => saveSettings.mutate(values)}>

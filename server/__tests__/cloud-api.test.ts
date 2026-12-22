@@ -48,6 +48,11 @@ async function call(method: string, p: string, body?: any, useCookie = true) {
   return { status: res.status, data: await res.json().catch(() => null) }
 }
 
+async function callRaw(p: string, host = 'kayan-pos.vercel.app') {
+  const res = await handleRequest(db, new Request(`https://${host}${p}`))
+  return { status: res.status, text: await res.text(), headers: res.headers }
+}
+
 beforeAll(async () => {
   const pg = new PGlite()
   for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql']) {
@@ -901,11 +906,45 @@ describe('multi-tenant, branches, offline sync', () => {
     const cleared = await call('PATCH', `/api/products/${productId}/image`, { image: null })
     expect(cleared.data.image).toBeNull()
 
+    // Share preview carries the shop's own name/image, not KAYAN.
+    const badDomain = await call('POST', '/api/store-settings', { settings: { onlineStoreDomain: 'not a domain' } })
+    expect(badDomain.status).toBe(400)
+    const badImage = await call('POST', '/api/store-settings', { settings: { onlineStoreImage: 'javascript:alert(1)' } })
+    expect(badImage.status).toBe(400)
+    const shareSave = await call('POST', '/api/store-settings', { settings: {
+      onlineStoreImage: 'https://example.com/tayba-logo.png',
+      onlineStoreDomain: 'https://tayba-store.vercel.app/',
+    } })
+    expect(shareSave.status).toBe(200)
+    const page = await callRaw(`/api/shop-page/${slug}`)
+    expect(page.status).toBe(200)
+    expect(page.text).toContain('<title>طيبه ستور — متجر إلكتروني</title>')
+    expect(page.text).toContain('property="og:site_name" content="طيبه ستور"')
+    expect(page.text).toContain('property="og:image" content="https://example.com/tayba-logo.png"')
+    expect(page.text).toContain('property="og:url" content="https://tayba-store.vercel.app/"')
+    expect(page.text).toContain(`window.__KAYAN_SHOP_SLUG__="${slug}"`)
+    expect(page.text).not.toContain('KAYAN — كيان | Retail System</title>')
+    // The shop's own domain root serves the storefront preview...
+    const home = await callRaw('/api/shop-home', 'tayba-store.vercel.app')
+    expect(home.status).toBe(200)
+    expect(home.text).toContain('property="og:title" content="طيبه ستور — متجر إلكتروني"')
+    // ...while an unknown/KAYAN host gets the POS shell back.
+    const pos = await callRaw('/api/shop-home', 'unknown.example.invalid')
+    expect(pos.status).toBe(200)
+    expect(pos.text).toContain('KAYAN')
+    expect(pos.text).not.toContain('__KAYAN_SHOP_SLUG__')
+    const missing = await callRaw('/api/shop-page/no-such-shop')
+    expect(missing.status).toBe(404)
+    expect(missing.text).toContain('المتجر غير موجود')
+
     // Another tenant never sees this shop's orders.
     await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: 'tenant-b' }, false)
     const otherOrders = await call('GET', '/api/online-orders')
     expect(otherOrders.data.items.find((x: any) => x.id === order.data.id)).toBeUndefined()
     const otherShop = await call('GET', '/api/shop/tenant-b', undefined, false)
     expect(otherShop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')).toBeUndefined()
+    // A custom domain can belong to one shop only.
+    const dupDomain = await call('POST', '/api/store-settings', { settings: { onlineStoreDomain: 'tayba-store.vercel.app' } })
+    expect(dupDomain.status).toBe(409)
   })
 })

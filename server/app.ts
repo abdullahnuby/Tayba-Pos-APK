@@ -266,6 +266,15 @@ const ONLINE_ORDER_NEXT: Record<string, string[]> = {
   shipped: ['delivered', 'cancelled'],
   delivered: [], cancelled: [],
 }
+export function normalizeShopDomain(raw: unknown): string {
+  let d = String(raw || '').trim().toLowerCase()
+  d = d.replace(/^https?:\/\//, '').split('/')[0].split(':')[0].replace(/\.$/, '')
+  return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d) ? d : ''
+}
+const escapeHtml = (v: unknown) => String(v ?? '')
+  .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+
 async function onlineStoreSettings(db: Db, orgId: string) {
   const rows = await db.query(
     `SELECT key, value FROM settings WHERE organization_id = $1 AND key LIKE 'online%'`, [orgId])
@@ -281,6 +290,8 @@ async function onlineStoreSettings(db: Db, orgId: string) {
     deliveryEnabled: bool(raw.onlineDeliveryEnabled, true),
     pickupEnabled: bool(raw.onlinePickupEnabled, true),
     whatsapp: String(raw.onlineWhatsapp || '').trim(),
+    image: String(raw.onlineStoreImage || '').trim(),
+    domain: normalizeShopDomain(raw.onlineStoreDomain),
   }
 }
 async function publicShop(db: Db, slug: string) {
@@ -310,6 +321,7 @@ async function publicShop(db: Db, slug: string) {
       phone: meta.storePhone || branches[0]?.phone || null,
       address: meta.storeAddress || branches[0]?.address || null,
       currency: meta.currency || 'EGP',
+      image: settings.image || null, domain: settings.domain || null,
     },
   }
 }
@@ -335,6 +347,86 @@ async function onlineOrderWithItems(db: Db, orderId: string) {
   return onlineOrderJson(row, items)
 }
 
+
+// ---- shop share preview + custom domain -----------------------------------
+// WhatsApp/Facebook crawlers read the static HTML only (no JS), so the SPA
+// shell title "KAYAN" is what used to show when a shop link was sent. The
+// /shop/<slug> route (and a shop's own domain root) is therefore served by
+// this function: same app shell, but title/OG tags built from the shop's
+// own name, tagline and image, plus the slug injected for the client.
+async function fetchShell(origin: string): Promise<string | null> {
+  try {
+    const r = await fetch(`${origin}/index.html`, { headers: { accept: 'text/html' }, signal: AbortSignal.timeout(2500) })
+    if (!r.ok) return null
+    const text = await r.text()
+    return text.includes('id="root"') ? text : null
+  } catch { return null }
+}
+const FALLBACK_SHELL = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KAYAN — كيان | Retail System</title></head>
+<body><div id="root"></div></body></html>`
+
+export async function shopShareHtml(db: Db, slug: string, origin: string, canonical: string): Promise<Response> {
+  let shop: Awaited<ReturnType<typeof publicShop>> | null = null
+  try { shop = await publicShop(db, slug) } catch { shop = null }
+  const name = shop?.store.name || 'متجر إلكتروني'
+  const title = shop ? `${name} — متجر إلكتروني` : 'المتجر غير موجود'
+  const description = shop
+    ? (shop.settings.tagline || `اطلب من ${name} أونلاين والدفع عند الاستلام${shop.store.address ? ` · ${shop.store.address}` : ''}`)
+    : 'الرابط ده مش مربوط بمتجر شغال حاليًا.'
+  let image = shop?.settings.image && /^https:\/\//i.test(shop.settings.image) ? shop.settings.image : ''
+  if (!image && shop) {
+    const [row] = await db.query(
+      `SELECT image FROM products WHERE organization_id = $1 AND online_visible
+         AND image LIKE 'https://%' ORDER BY updated_at DESC LIMIT 1`, [shop.org.id])
+    image = row?.image || ''
+  }
+  if (!image) image = `${origin}/icons/icon-512.png`
+  const tags = [
+    `<meta name="description" content="${escapeHtml(description)}" />`,
+    `<link rel="canonical" href="${escapeHtml(canonical)}" />`,
+    `<meta property="og:type" content="website" />`,
+    `<meta property="og:site_name" content="${escapeHtml(name)}" />`,
+    `<meta property="og:title" content="${escapeHtml(title)}" />`,
+    `<meta property="og:description" content="${escapeHtml(description)}" />`,
+    `<meta property="og:url" content="${escapeHtml(canonical)}" />`,
+    `<meta property="og:image" content="${escapeHtml(image)}" />`,
+    `<meta property="og:locale" content="ar_EG" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
+    `<meta name="twitter:image" content="${escapeHtml(image)}" />`,
+    `<meta name="apple-mobile-web-app-title" content="${escapeHtml(name)}" />`,
+    shop ? `<script>window.__KAYAN_SHOP_SLUG__=${JSON.stringify(shop.store.slug)}</script>` : '',
+  ].join('\n    ')
+  let html = (await fetchShell(origin)) || FALLBACK_SHELL
+  html = html
+    .replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(title)}</title>`)
+    .replace(/<meta name="description"[^>]*>/i, '')
+    .replace(/<meta (?:property="og:[^"]*"|name="twitter:[^"]*"|name="apple-mobile-web-app-title")[^>]*>/gi, '')
+    .replace(/<link rel="canonical"[^>]*>/i, '')
+    .replace('</head>', `    ${tags}\n  </head>`)
+  return new Response(html, {
+    status: shop ? 200 : 404,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300',
+    },
+  })
+}
+async function shopSlugForHost(db: Db, host: string): Promise<string | null> {
+  const domain = normalizeShopDomain(host)
+  if (!domain) return null
+  const bare = domain.replace(/^www\./, '')
+  const rows = await db.query(
+    `SELECT o.slug, s.value AS domain FROM settings s
+     JOIN organizations o ON o.id = s.organization_id
+     WHERE s.key = 'onlineStoreDomain' AND s.value <> ''`)
+  const hit = rows.find((r: any) => normalizeShopDomain(r.domain).replace(/^www\./, '') === bare)
+  return hit?.slug || null
+}
+
 export async function handleRequest(db: Db, req: Request): Promise<Response> {
   const u = new URL(req.url)
   const p = u.pathname.replace(/^\/api/, '') || '/'
@@ -350,6 +442,32 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       return json({ ok: true })
     }
 
+
+    // ---- shop page shell with per-shop share preview ----------------------
+    // vercel.json rewrites /shop/<slug> and /store/<slug> here, and the site
+    // root here too so a shop's own domain opens its storefront while the
+    // KAYAN domains keep opening the POS shell unchanged.
+    const shopPageMatch = p.match(/^\/shop-page\/([a-z0-9][a-z0-9-]{1,38}[a-z0-9])$/i)
+    if (shopPageMatch && method === 'GET') {
+      const slug = shopPageMatch[1].toLowerCase()
+      let canonical = `${u.origin}/shop/${slug}`
+      try {
+        const shop = await publicShop(db, slug)
+        if (shop.settings.domain) canonical = `https://${shop.settings.domain}/`
+      } catch { /* 404 preview below */ }
+      return shopShareHtml(db, slug, u.origin, canonical)
+    }
+    if (p === '/shop-home' && method === 'GET') {
+      const slug = await shopSlugForHost(db, u.hostname)
+      if (slug) return shopShareHtml(db, slug, u.origin, `${u.origin}/`)
+      const shell = (await fetchShell(u.origin)) || FALLBACK_SHELL
+      return new Response(shell, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300',
+        },
+      })
+    }
 
     // ---- public online storefront: /api/shop/<slug> ---------------------
     const shopMatch = p.match(/^\/shop\/([a-z0-9][a-z0-9-]{1,38}[a-z0-9])$/i)
@@ -1725,12 +1843,25 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     if (p === '/store-settings' && (method === 'POST' || method === 'PATCH')) {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const input = (body && typeof body.settings === 'object' && body.settings) ? body.settings : (body || {})
-      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize','onlineStoreEnabled','onlineStoreTagline','onlineDeliveryFee','onlineFreeDeliveryAbove','onlineDeliveryEnabled','onlinePickupEnabled','onlineWhatsapp'])
+      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize','onlineStoreEnabled','onlineStoreTagline','onlineDeliveryFee','onlineFreeDeliveryAbove','onlineDeliveryEnabled','onlinePickupEnabled','onlineWhatsapp','onlineStoreImage','onlineStoreDomain'])
       for (const [k, v] of Object.entries(input)) {
         if (!allowed.has(k)) continue
         if (k === 'storeName' && !String(v).trim()) fail('اسم المحل مطلوب')
-        const value = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
-          ? String(v) : JSON.stringify(v)
+        if (k === 'onlineStoreImage' && String(v).trim() && !/^https:\/\/[^\s]+$/i.test(String(v).trim()))
+          fail('صورة المتجر لازم تكون رابط https مباشر')
+        if (k === 'onlineStoreDomain' && String(v).trim()) {
+          const domain = normalizeShopDomain(v)
+          if (!domain) fail('الدومين غير صحيح، اكتبه زي tayba-store.vercel.app من غير https')
+          const taken = await db.query(
+            `SELECT organization_id FROM settings WHERE key = 'onlineStoreDomain'
+               AND lower(value) IN ($1, $2) AND organization_id <> $3`,
+            [domain, domain.replace(/^www\./, ''), orgId])
+          if (taken.length) fail('الدومين ده مربوط بمحل تاني بالفعل', 409)
+          ;(input as any)[k] = domain
+        }
+        const rawValue = k === 'onlineStoreDomain' ? normalizeShopDomain(v) : v
+        const value = typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'boolean'
+          ? String(rawValue) : JSON.stringify(rawValue)
         await db.query(
           `INSERT INTO settings(organization_id, key, value) VALUES ($1,$2,$3)
            ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value`, [orgId, k, value])
