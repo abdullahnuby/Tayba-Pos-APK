@@ -26,7 +26,17 @@ interface AppState {
   setSection: (s: SectionKey) => void
 }
 
+const SHORTCUT_SECTIONS: SectionKey[] = ['dashboard', 'sales', 'products', 'purchases']
+
+function initialSection(): SectionKey {
+  try {
+    const section = new URLSearchParams(window.location.search).get('section') as SectionKey | null
+    if (section && SHORTCUT_SECTIONS.includes(section)) return section
+  } catch { /* non-browser runtime */ }
+  return 'dashboard'
+}
+
 export const useAppStore = create<AppState>((set) => ({
-  activeSection: 'dashboard',
+  activeSection: initialSection(),
   setSection: (s) => set({ activeSection: s }),
 }))

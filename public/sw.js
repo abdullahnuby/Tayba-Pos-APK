@@ -1,0 +1,109 @@
+/* KAYAN PWA service worker.
+ *
+ * Deliberately conservative, because a stale POS shell once kept serving an
+ * old UI after a deploy:
+ * - Navigations are NETWORK-FIRST. The cached shell is only an offline
+ *   fallback, so a new deploy is picked up on the next online load.
+ * - /api/* is never cached and non-GET requests are never touched: money
+ *   data always comes from the server (the app's own offline sale queue
+ *   handles selling through a network cut).
+ * - Hashed build assets (/assets/*) are cache-first; their filenames change
+ *   every build, so they cannot go stale.
+ * - Icons/manifest/splash are stale-while-revalidate.
+ * Bump CACHE_VERSION whenever this file's strategy changes.
+ */
+const CACHE_VERSION = 'kayan-pwa-v1-20261222'
+const SHELL_CACHE = `${CACHE_VERSION}-shell`
+const ASSET_CACHE = `${CACHE_VERSION}-assets`
+const SHELL_URLS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/maskable-512.png',
+  '/icons/apple-touch-icon.png',
+  '/favicon.svg',
+]
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).catch(() => undefined),
+  )
+  // No skipWaiting() here: an update waits until the seller accepts it from
+  // the in-app "تحديث متاح" banner, so a deploy never swaps the UI mid-sale.
+})
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys()
+      await Promise.all(
+        keys.filter((key) => !key.startsWith(CACHE_VERSION)).map((key) => caches.delete(key)),
+      )
+      await self.clients.claim()
+    })(),
+  )
+})
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') void self.skipWaiting()
+})
+
+async function networkFirstNavigation(request) {
+  const cache = await caches.open(SHELL_CACHE)
+  try {
+    const response = await fetch(request)
+    if (response && response.ok) void cache.put('/index.html', response.clone())
+    return response
+  } catch {
+    const cached = (await cache.match('/index.html')) || (await cache.match('/'))
+    if (cached) return cached
+    throw new Error('offline and no cached shell')
+  }
+}
+
+async function cacheFirstAsset(request) {
+  const cache = await caches.open(ASSET_CACHE)
+  const cached = await cache.match(request)
+  if (cached) return cached
+  const response = await fetch(request)
+  if (response && response.ok) void cache.put(request, response.clone())
+  return response
+}
+
+async function staleWhileRevalidate(request) {
+  const cache = await caches.open(SHELL_CACHE)
+  const cached = await cache.match(request)
+  const network = fetch(request)
+    .then((response) => {
+      if (response && response.ok) void cache.put(request, response.clone())
+      return response
+    })
+    .catch(() => cached)
+  return cached || network
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event
+  if (request.method !== 'GET') return
+  const url = new URL(request.url)
+  if (url.origin !== self.location.origin) return
+  if (url.pathname.startsWith('/api/')) return // money data: network only
+  if (request.mode === 'navigate') {
+    event.respondWith(networkFirstNavigation(request))
+    return
+  }
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(cacheFirstAsset(request))
+    return
+  }
+  if (
+    url.pathname.startsWith('/icons/') ||
+    url.pathname.startsWith('/splash/') ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/favicon.svg'
+  ) {
+    event.respondWith(staleWhileRevalidate(request))
+  }
+})

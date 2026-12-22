@@ -3,6 +3,7 @@ import { LoginSection } from './components/login-section'
 import { SetupSection } from './components/setup-section'
 import { AppShell } from './components/app-shell'
 import { LicenseGate } from './components/license-gate'
+import { PwaUpdateBanner } from './components/pwa-install'
 import type { User } from './lib/types'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { runAutomaticDesktopBackup } from './lib/services/desktopBackupService'
@@ -42,6 +43,7 @@ export default function App() {
   }, [checkSession])
   return (
     <LicenseGate>
+      <PwaUpdateBanner />
       {view === 'loading' ? <div className="min-h-screen flex items-center justify-center"><div className="size-8 animate-pulse rounded-full bg-primary/30" /></div>
       : view === 'setup' ? <SetupSection onSetupComplete={checkSession} />
       : (view === 'login' || !user) ? <LoginSection onLogin={checkSession} />

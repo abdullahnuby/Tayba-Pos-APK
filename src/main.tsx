@@ -8,6 +8,7 @@ import './tablet-input-contract.css'
 import { installLocalApi } from './lib/localApi'
 import { ensureDailyLocalArchive } from './lib/services/archiveService'
 import { NumericPadProvider } from './components/numeric-pad'
+import { registerServiceWorker } from './lib/pwa'
 
 // Capacitor is intentionally imported only for native lifecycle compatibility.
 // The POS remains fully functional in the browser/PWA runtime as well.
@@ -20,12 +21,10 @@ const serverMode = import.meta.env.VITE_API_MODE === 'server'
 document.documentElement.classList.remove('dark')
 document.documentElement.classList.add('light')
 try { localStorage.removeItem('tayba-theme') } catch { /* private mode */ }
-if (serverMode && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker.getRegistrations().then(regs => Promise.all(regs.map(r => r.unregister()))).catch(() => undefined)
-}
-if (serverMode && 'caches' in window) {
-  void caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k)))).catch(() => undefined)
-}
+// Installable PWA. sw.js is network-first for the shell and never caches
+// /api/*, so deploys land on the next online load and money data is never
+// served stale; the cached shell is only an offline fallback.
+registerServiceWorker()
 if (!serverMode) {
   installLocalApi()
   void ensureDailyLocalArchive().catch(() => undefined)

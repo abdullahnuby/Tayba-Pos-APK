@@ -6,6 +6,8 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/extract-pwa-assets.mjs",
+    "predev": "node scripts/extract-pwa-assets.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "electron:dev": "vite build && electron .",

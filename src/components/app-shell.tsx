@@ -31,6 +31,7 @@ import { OfflineStatusBadge } from '@/components/sellable/OfflineStatusBadge'
 import { installOfflineRuntime } from '@/components/sellable/offline-runtime'
 import { KayanBrand, KayanMark } from '@/components/kayan-brand'
 import { SectionErrorBoundary } from '@/components/section-error-boundary'
+import { PwaInstallButton } from '@/components/pwa-install'
 
 export interface SessionUser {
   id: string
@@ -171,14 +172,14 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
         <div className="flex h-14 items-center gap-2 px-3 lg:h-16 lg:gap-3 lg:px-6">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild><Button variant="ghost" size="icon" className="lg:hidden" aria-label="فتح القائمة"><Menu className="size-5" /></Button></SheetTrigger>
-            <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
+            <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><div className="px-3 pt-3"><PwaInstallButton compact /></div><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
           </Sheet>
           <div className="flex items-center gap-3"><BrandMark className="size-9 lg:size-10" /><div><h1 className="kayan-wordmark">كيان</h1><p className="hidden text-[11px] font-bold text-muted-foreground sm:block">{currentLabel}</p></div></div>
           <div className="ms-auto flex items-center gap-2"><OfflineStatusBadge role={user.role} />{user.role !== 'cashier' && <BranchSwitcher />}<ReportProblemButton role={user.role} compact /><span className="hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div>{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-9 rounded-xl px-2.5 gap-1 text-xs" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
         </div>
       </header>
       <div className="flex flex-1 min-h-0">
-        <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto"><div className="border-b px-5 py-5"><KayanBrand /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p></div><NavList user={user} /></div></aside>
+        <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto"><div className="border-b px-5 py-5"><KayanBrand /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p><div className="mt-3"><PwaInstallButton compact /></div></div><NavList user={user} /></div></aside>
         <main className="min-w-0 flex-1"><div className={cn('mx-auto w-full max-w-7xl p-3 sm:p-4 lg:p-8', activeSection === 'sales' && 'max-w-none p-0 lg:p-8')}><SectionErrorBoundary key={activeSection} sectionLabel={currentLabel}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></SectionErrorBoundary></div></main>
       </div>
       <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon"><Icon className="size-5" /></span><span>{item.mobileLabel ?? item.label}</span></button> })}</div></nav>

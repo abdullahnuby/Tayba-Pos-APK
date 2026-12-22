@@ -1,1 +1,93 @@
-{"background_color":"#F1EDFD","description":"كيان — نقطة بيع وإدارة متجر من الموبايل","dir":"rtl","display":"standalone","icons":[{"purpose":"any","sizes":"any","src":"/kayan-mark.svg?v=20261222b","type":"image/svg+xml"}],"lang":"ar","name":"KAYAN — كيان","orientation":"portrait","scope":"/","short_name":"كيان POS","start_url":"/","theme_color":"#F1EDFD"}
+{
+  "id": "/",
+  "name": "KAYAN — كيان POS",
+  "short_name": "كيان",
+  "description": "كيان — نقطة بيع وإدارة متجر من الموبايل: بيع سريع، مخزون، عملاء، وتقارير.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "any",
+  "background_color": "#F1EDFD",
+  "theme_color": "#F1EDFD",
+  "categories": [
+    "business",
+    "productivity",
+    "finance"
+  ],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/screenshots/kayan-pos-mobile.png",
+      "sizes": "390x844",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "نقطة بيع كيان على الموبايل"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "نقطة البيع",
+      "short_name": "بيع",
+      "description": "افتح نقطة البيع مباشرة",
+      "url": "/?source=pwa-shortcut&section=sales",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "لوحة التحكم",
+      "short_name": "اللوحة",
+      "description": "افتح لوحة تحكم المحل",
+      "url": "/?source=pwa-shortcut&section=dashboard",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "المنتجات والمخزون",
+      "short_name": "المنتجات",
+      "description": "افتح المنتجات والمخزون",
+      "url": "/?source=pwa-shortcut&section=products",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

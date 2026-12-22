@@ -23,7 +23,7 @@
           "value": "no-cache, must-revalidate"
         }
       ],
-      "source": "/(index.html|manifest.webmanifest)"
+      "source": "/(index.html|manifest.webmanifest|sw.js)"
     },
     {
       "headers": [

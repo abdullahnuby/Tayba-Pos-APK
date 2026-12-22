@@ -10,6 +10,7 @@ import { openNumericPad } from '@/components/numeric-pad'
 import { motion } from 'framer-motion'
 import { toast } from 'sonner'
 import { KayanBrand } from '@/components/kayan-brand'
+import { PwaInstallButton } from '@/components/pwa-install'
 
 interface LoginProps { onLogin: () => void }
 
@@ -157,6 +158,7 @@ export function LoginSection({ onLogin }: LoginProps) {
               <Button type="button" variant="outline" className="w-full h-12 rounded-2xl font-bold" onClick={() => setMode('login')}>عندي حساب — دخول</Button>
             </form>
           )}
+          <div className="mt-5 border-t border-violet-100 pt-4"><PwaInstallButton /></div>
         </CardContent>
       </Card>
     </motion.div>

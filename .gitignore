@@ -7,3 +7,7 @@ dist/
 .env.local
 .env.*.local
 .vercel/
+# PWA PNGs are restored from scripts/pwa-assets.json at build time
+public/icons/*.png
+public/splash/*.png
+public/screenshots/*.png
