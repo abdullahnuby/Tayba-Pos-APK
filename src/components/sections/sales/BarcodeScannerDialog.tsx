@@ -4,7 +4,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Barcode, CameraOff, CheckCircle2, Flashlight, Focus, Keyboard, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { chooseBackCamera, guideCropRect, normalizeBarcodeCode, scanCropRect, whitenSaturatedPixels } from '@/lib/barcode-scan'
+import {
+  chooseBackCamera,
+  FAST_SCAN_WIDTH,
+  guideCropRect,
+  normalizeBarcodeCode,
+  rgbaToLuminances,
+  scanAttemptMode,
+  scanCropRect,
+  supportedNativeFormats,
+  type ScanCrop,
+} from '@/lib/barcode-scan'
 
 type Props = {
   open: boolean
@@ -39,6 +49,15 @@ type ExtendedCapabilities = MediaTrackCapabilities & {
   focusMode?: string[]
   exposureMode?: string[]
   whiteBalanceMode?: string[]
+}
+
+type NativeBarcode = { rawValue?: string }
+type NativeBarcodeDetector = {
+  detect: (source: CanvasImageSource) => Promise<NativeBarcode[]>
+}
+type NativeBarcodeDetectorCtor = {
+  new (options?: { formats?: string[] }): NativeBarcodeDetector
+  getSupportedFormats?: () => Promise<string[]>
 }
 
 async function applyAdvanced(track: MediaStreamTrack, constraint: Record<string, unknown>) {
@@ -81,11 +100,14 @@ async function openCameraStream(): Promise<MediaStream> {
 
 /**
  * iOS-safe camera barcode scanner.
- * Safari has no BarcodeDetector, so ZXing decodes EAN-13/UPC/Code128/Code39.
- * Attempts rotate through: the visible guide crop, the same crop with
- * saturated garment colors whitened (a white label on red fabric otherwise
- * loses its quiet zones to near-black luminance and never decodes), the
- * full frame whitened, and a wide center crop. The keyboard stays closed
+ * Safari has no BarcodeDetector, so ZXing decodes EAN-13/UPC/Code128/Code39;
+ * where the native BarcodeDetector exists (Chrome/Android) it runs in
+ * parallel and usually wins. The ZXing loop spends almost every attempt on
+ * the fast path — the visible guide crop at 960px with saturated garment
+ * colors whitened in the same pass that builds ZXing's luminance array (a
+ * white label on red fabric otherwise loses its quiet zones to near-black
+ * luminance and never decodes) — and interleaves one harder/wider attempt
+ * every ~1.2s for small or off-center labels. The keyboard stays closed
  * until manual entry is requested, and continuous focus/zoom/torch are used
  * only when the device exposes them.
  */
@@ -122,7 +144,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
       stopCamera()
       onOpenChange(false)
       onScan(code)
-    }, 280)
+    }, 140)
   }, [onOpenChange, onScan, stopCamera])
 
   useEffect(() => {
@@ -152,10 +174,14 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
 
     ;(async () => {
       try {
-        const [{ BrowserMultiFormatReader, BarcodeFormat }, { DecodeHintType }] = await Promise.all([
-          import('@zxing/browser'),
-          import('@zxing/library'),
-        ])
+        const {
+          BarcodeFormat,
+          BinaryBitmap,
+          DecodeHintType,
+          HybridBinarizer,
+          MultiFormatReader,
+          RGBLuminanceSource,
+        } = await import('@zxing/library')
         const stream = await openCameraStream()
         if (cancelled) {
           stream.getTracks().forEach(track => track.stop())
@@ -180,8 +206,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
           if (await applyAdvanced(track, { zoom: initial })) setZoom(initial)
         }
 
-        const hints = new Map()
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+        const formats = [
           BarcodeFormat.EAN_13,
           BarcodeFormat.UPC_A,
           BarcodeFormat.EAN_8,
@@ -189,44 +214,105 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
           BarcodeFormat.CODE_128,
           BarcodeFormat.CODE_39,
           BarcodeFormat.ITF,
-        ])
-        hints.set(DecodeHintType.TRY_HARDER, true)
-        const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 80 })
+        ]
+        const makeReader = (tryHarder: boolean) => {
+          const hints = new Map()
+          hints.set(DecodeHintType.POSSIBLE_FORMATS, formats)
+          if (tryHarder) hints.set(DecodeHintType.TRY_HARDER, true)
+          const reader = new MultiFormatReader()
+          reader.setHints(hints)
+          return reader
+        }
+        // TRY_HARDER only on the rare escalation attempts: on the fast path
+        // it just makes every failed attempt slower while the seller aims.
+        const fastReader = makeReader(false)
+        const hardReader = makeReader(true)
         const canvas = document.createElement('canvas')
         const context = canvas.getContext('2d', { willReadFrequently: true })
-        let frame = 0
 
+        const tryDecode = (crop: ScanCrop, maxWidth: number, whiten: boolean, reader: InstanceType<typeof MultiFormatReader>) => {
+          if (!context) return
+          // Never upscale: a small crop decoded at native size is faster and
+          // no less readable than the same pixels stretched to 960px.
+          const targetWidth = Math.min(maxWidth, crop.width)
+          const targetHeight = Math.max(1, Math.round(targetWidth * crop.height / crop.width))
+          if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+            canvas.width = targetWidth
+            canvas.height = targetHeight
+          }
+          context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, targetWidth, targetHeight)
+          const image = context.getImageData(0, 0, targetWidth, targetHeight)
+          const luminances = rgbaToLuminances(image.data, targetWidth, targetHeight, whiten)
+          const bitmap = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(luminances, targetWidth, targetHeight)))
+          finish(reader.decode(bitmap).getText())
+        }
+
+        let attempt = 0
         const decodeFrame = () => {
           if (cancelled || doneRef.current) return
+          const startedAt = performance.now()
           try {
-            if (context && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
-              // Rotate crops/preprocessing: guide crop, guide crop with
-              // saturated colors whitened, full frame whitened, wide crop.
-              // Whitening is what makes labels on red/colored garments read.
-              const mode = frame % 4
-              const crop = mode === 2
-                ? { x: 0, y: 0, width: video.videoWidth, height: video.videoHeight }
-                : mode === 3
-                  ? scanCropRect(video.videoWidth, video.videoHeight)
-                  : guideCropRect(video.videoWidth, video.videoHeight)
-              const targetWidth = Math.min(1400, Math.max(960, crop.width))
-              canvas.width = targetWidth
-              canvas.height = Math.max(1, Math.round(targetWidth * crop.height / crop.width))
-              context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
-              if (mode === 1 || mode === 2) {
-                const image = context.getImageData(0, 0, canvas.width, canvas.height)
-                whitenSaturatedPixels(image.data)
-                context.putImageData(image, 0, 0)
+            if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+              const guide = guideCropRect(video.videoWidth, video.videoHeight)
+              switch (scanAttemptMode(attempt)) {
+                case 'guide-hires':
+                  tryDecode(guide, 1400, true, hardReader)
+                  break
+                case 'full-frame':
+                  tryDecode({ x: 0, y: 0, width: video.videoWidth, height: video.videoHeight }, 1280, true, hardReader)
+                  break
+                case 'wide-crop':
+                  tryDecode(scanCropRect(video.videoWidth, video.videoHeight), 1200, true, hardReader)
+                  break
+                case 'guide-plain':
+                  // In case whitening ever hurts a colored-bar label.
+                  tryDecode(guide, FAST_SCAN_WIDTH, false, hardReader)
+                  break
+                default:
+                  // Fast path, nearly every attempt: whitened guide crop.
+                  // Whitening is what makes labels on red/colored garments
+                  // read, and it is harmless on neutral labels.
+                  tryDecode(guide, FAST_SCAN_WIDTH, true, fastReader)
               }
-              const result = reader.decodeFromCanvas(canvas)
-              finish(result.getText())
-              return
+              if (doneRef.current) return
             }
           } catch {
             // NotFound/Checksum/Format exceptions are expected between frames.
           }
-          frame += 1
-          timer = window.setTimeout(decodeFrame, 90)
+          attempt += 1
+          // Pace to roughly camera frame rate instead of a fixed 90ms pause:
+          // a slow failed attempt is followed almost immediately by the next
+          // frame, a fast one waits for a genuinely new frame.
+          const elapsed = performance.now() - startedAt
+          timer = window.setTimeout(decodeFrame, Math.min(50, Math.max(10, 50 - elapsed)))
+        }
+
+        // Native BarcodeDetector (Chrome/Android/desktop) decodes in
+        // hardware-accelerated code and usually beats ZXing; Safari does not
+        // expose it, so iPhone simply keeps the ZXing loop above.
+        const NativeDetector = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor }).BarcodeDetector
+        if (NativeDetector) {
+          void (async () => {
+            try {
+              const supported = await NativeDetector.getSupportedFormats?.().catch(() => undefined)
+              const formats = supportedNativeFormats(supported)
+              if (!formats.length) return
+              const detector = new NativeDetector({ formats })
+              while (!cancelled && !doneRef.current) {
+                if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
+                  const found = await detector.detect(video).catch(() => [] as NativeBarcode[])
+                  const code = found.find(barcode => barcode.rawValue)?.rawValue
+                  if (code) {
+                    finish(code)
+                    return
+                  }
+                }
+                await new Promise(resolve => window.setTimeout(resolve, 60))
+              }
+            } catch {
+              // Native detection is an accelerator only; ZXing keeps running.
+            }
+          })()
         }
 
         setState('scanning')

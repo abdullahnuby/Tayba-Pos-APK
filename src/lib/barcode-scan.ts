@@ -116,3 +116,68 @@ export function whitenSaturatedPixels(data: Uint8ClampedArray, saturationThresho
     }
   }
 }
+
+/**
+ * Convert an RGBA frame straight to the luminance array ZXing consumes,
+ * optionally whitening saturated garment colors in the same pass.
+ *
+ * The old pipeline whitened in place, put the pixels back on the canvas, and
+ * let decodeFromCanvas read them out again — two extra full-frame copies per
+ * attempt. Fusing whitening + luminance removes both, which matters because
+ * a failed decode attempt is the expensive case while the seller is aiming.
+ */
+export function rgbaToLuminances(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  whitenSaturated = true,
+  saturationThreshold = 45,
+): Uint8ClampedArray {
+  const luminances = new Uint8ClampedArray(width * height)
+  for (let i = 0, j = 0; j < luminances.length; i += 4, j += 1) {
+    const r = data[i]
+    const g = data[i + 1]
+    const b = data[i + 2]
+    if (whitenSaturated) {
+      const max = r > g ? (r > b ? r : b) : (g > b ? g : b)
+      const min = r < g ? (r < b ? r : b) : (g < b ? g : b)
+      if (max - min > saturationThreshold) {
+        luminances[j] = 255
+        continue
+      }
+    }
+    luminances[j] = (306 * r + 601 * g + 117 * b + 0x200) >> 10
+  }
+  return luminances
+}
+
+/** Decode width for the fast path: enough for EAN-13/Code128 filling the guide, ~2x fewer pixels than 1400. */
+export const FAST_SCAN_WIDTH = 960
+
+export type ScanAttemptMode = 'guide-fast' | 'guide-hires' | 'full-frame' | 'wide-crop' | 'guide-plain'
+
+const ESCALATION_MODES: ScanAttemptMode[] = ['guide-hires', 'full-frame', 'wide-crop', 'guide-plain']
+
+/**
+ * Attempt schedule, fastest first. Almost every attempt is the whitened
+ * guide crop, which reads both plain labels and labels on saturated garments
+ * (e.g. Code128 "3003" on red fabric) — the old 4-way rotation wasted half
+ * its attempts on modes that can never read a red garment, plus a fixed
+ * 90ms pause after each. One harder/wider attempt is interleaved every
+ * `escalateEvery` attempts (~1.2s) for small, distant, or off-center labels.
+ */
+export function scanAttemptMode(attempt: number, escalateEvery = 24): ScanAttemptMode {
+  if (attempt > 0 && attempt % escalateEvery === 0) {
+    return ESCALATION_MODES[(attempt / escalateEvery - 1) % ESCALATION_MODES.length]
+  }
+  return 'guide-fast'
+}
+
+/** Formats the shop actually uses, in native BarcodeDetector naming. */
+export const NATIVE_BARCODE_FORMATS = ['ean_13', 'upc_a', 'ean_8', 'upc_e', 'code_128', 'code_39', 'itf'] as const
+
+/** Intersect desired formats with what this device's BarcodeDetector supports. */
+export function supportedNativeFormats(supported: readonly string[] | null | undefined): string[] {
+  if (!supported?.length) return [...NATIVE_BARCODE_FORMATS]
+  return NATIVE_BARCODE_FORMATS.filter(format => supported.includes(format))
+}

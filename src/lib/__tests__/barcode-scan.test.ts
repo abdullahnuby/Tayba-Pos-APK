@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { barcodeCodesMatch, chooseBackCamera, guideCropRect, normalizeBarcodeCode, scanCropRect, whitenSaturatedPixels } from '../barcode-scan'
+import {
+  barcodeCodesMatch,
+  chooseBackCamera,
+  guideCropRect,
+  normalizeBarcodeCode,
+  rgbaToLuminances,
+  scanAttemptMode,
+  scanCropRect,
+  supportedNativeFormats,
+  whitenSaturatedPixels,
+} from '../barcode-scan'
 
 describe('barcode scan helpers', () => {
   it('normalizes Arabic digits and grouped EAN input', () => {
@@ -54,5 +64,34 @@ describe('barcode scan helpers', () => {
       120, 118, 122, 255,
       255, 255, 255, 255,
     ])
+  })
+
+  it('builds luminances with saturated garment colors whitened in one pass', () => {
+    // red fabric, black bar, white label, blue fabric
+    const data = new Uint8ClampedArray([
+      165, 20, 35, 255,
+      25, 25, 28, 255,
+      245, 240, 242, 255,
+      20, 60, 180, 255,
+    ])
+    expect([...rgbaToLuminances(data, 4, 1, true)]).toEqual([255, 25, 242, 255])
+    // Without whitening the red fabric is near-black, which is exactly why
+    // labels on red garments used to never decode.
+    expect(rgbaToLuminances(data, 4, 1, false)[0]).toBeLessThan(80)
+  })
+
+  it('spends nearly every attempt on the fast whitened guide crop', () => {
+    const modes = Array.from({ length: 97 }, (_, attempt) => scanAttemptMode(attempt))
+    expect(modes.filter(mode => mode === 'guide-fast')).toHaveLength(93)
+    expect(modes[24]).toBe('guide-hires')
+    expect(modes[48]).toBe('full-frame')
+    expect(modes[72]).toBe('wide-crop')
+    expect(modes[96]).toBe('guide-plain')
+  })
+
+  it('intersects native BarcodeDetector formats with shop formats', () => {
+    expect(supportedNativeFormats(['ean_13', 'qr_code', 'code_128'])).toEqual(['ean_13', 'code_128'])
+    expect(supportedNativeFormats(undefined)).toContain('code_128')
+    expect(supportedNativeFormats(['qr_code'])).toEqual([])
   })
 })
