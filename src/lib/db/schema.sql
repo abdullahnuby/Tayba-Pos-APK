@@ -81,9 +81,14 @@ CREATE TABLE IF NOT EXISTS customers (
   notes TEXT,
   balance REAL NOT NULL DEFAULT 0,
   loyalty_points INTEGER NOT NULL DEFAULT 0,
+  phone_normalized TEXT,
+  marketing_consent INTEGER NOT NULL DEFAULT 0,
+  consent_at TEXT, consent_source TEXT, source TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_phone_normalized ON customers(phone_normalized) WHERE phone_normalized IS NOT NULL;
+CREATE TABLE IF NOT EXISTS customer_requests (id TEXT PRIMARY KEY,user_id TEXT,customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,query TEXT NOT NULL,size TEXT,color TEXT,bought_alternative INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL DEFAULT (datetime('now')),updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
 CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
 

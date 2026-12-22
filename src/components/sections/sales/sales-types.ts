@@ -5,6 +5,9 @@ export interface SessionUser {
   username: string
   name: string
   role: Role
+  /** Server mode: the branch this user sells in (auth payload). */
+  branch_id?: string | null
+  branchId?: string | null
 }
 
 export interface Variant {
@@ -37,6 +40,12 @@ export interface Customer {
   id: string
   name: string
   phone?: string | null
+  balance?: number
+  totalPurchases?: number
+  lastVisitAt?: string | null
+  marketingConsent?: boolean
+  duplicate?: boolean
+  _count?: { sales: number }
 }
 
 export interface CartItem {

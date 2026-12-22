@@ -1,0 +1,206 @@
+/**
+ * Offline catalog / price cache.
+ *
+ * Stores a snapshot of products + variants (sell price, barcode, last known
+ * stock) so the cashier can keep searching and pricing while offline.
+ * Cost prices are deliberately stripped: the cache lives in localStorage on
+ * the device and margins are not needed to sell.
+ */
+import {
+  defaultStorage,
+  readJson,
+  writeJson,
+  type KeyValueStorage,
+} from './storage'
+
+export const CATALOG_CACHE_KEY = 'kayan-offline-catalog-v1'
+export const DEFAULT_CATALOG_TTL_MS = 24 * 60 * 60 * 1000 // 24h
+
+export interface CachedVariant {
+  id: string
+  sku: string
+  barcode: string | null
+  size: string | null
+  color: string | null
+  /** Sell price snapshot at fetch time (EGP). */
+  sellPrice: number
+  /** Last known stock at fetch time; may be stale while offline. */
+  quantity: number
+}
+
+export interface CachedProduct {
+  id: string
+  name: string
+  categoryId: string | null
+  categoryName: string | null
+  variants: CachedVariant[]
+}
+
+export interface CatalogSnapshot {
+  version: 1
+  fetchedAt: string
+  expiresAt: string
+  productCount: number
+  variantCount: number
+  products: CachedProduct[]
+}
+
+/** Loose input shape: accepts the app's Product/Variant rows as-is. */
+export interface CatalogProductInput {
+  id: string
+  name: string
+  category_id?: string | null
+  categoryId?: string | null
+  category_name?: string | null
+  categoryName?: string | null
+  variants?: Array<{
+    id: string
+    sku?: string | null
+    barcode?: string | null
+    size?: string | null
+    color?: string | null
+    sell_price?: number
+    sellPrice?: number
+    quantity?: number
+    // cost_price may be present on input; it is never copied to the cache.
+    [key: string]: unknown
+  }>
+}
+
+export interface CatalogCacheOptions {
+  storage?: KeyValueStorage
+  now?: () => number
+  ttlMs?: number
+}
+
+export class CatalogCache {
+  private storage: KeyValueStorage
+  private now: () => number
+  private ttlMs: number
+
+  constructor(options: CatalogCacheOptions = {}) {
+    this.storage = options.storage ?? defaultStorage()
+    this.now = options.now ?? (() => Date.now())
+    this.ttlMs = options.ttlMs ?? DEFAULT_CATALOG_TTL_MS
+  }
+
+  /** Normalize + persist a fresh snapshot. Invalid rows are dropped, counted. */
+  save(products: CatalogProductInput[]): { snapshot: CatalogSnapshot; dropped: number } {
+    let dropped = 0
+    const seenVariants = new Set<string>()
+    const normalized: CachedProduct[] = []
+
+    for (const product of products ?? []) {
+      if (!product || !product.id || !product.name) {
+        dropped++
+        continue
+      }
+      const variants: CachedVariant[] = []
+      for (const v of product.variants ?? []) {
+        const sellPrice = Number(v.sellPrice ?? v.sell_price)
+        if (!v.id || !Number.isFinite(sellPrice) || sellPrice < 0 || seenVariants.has(v.id)) {
+          dropped++
+          continue
+        }
+        seenVariants.add(v.id)
+        variants.push({
+          id: String(v.id),
+          sku: String(v.sku ?? ''),
+          barcode: v.barcode ? String(v.barcode) : null,
+          size: v.size ? String(v.size) : null,
+          color: v.color ? String(v.color) : null,
+          sellPrice,
+          quantity: Number.isFinite(Number(v.quantity)) ? Number(v.quantity) : 0,
+        })
+      }
+      normalized.push({
+        id: String(product.id),
+        name: String(product.name),
+        categoryId: product.categoryId ?? product.category_id ?? null,
+        categoryName: product.categoryName ?? product.category_name ?? null,
+        variants,
+      })
+    }
+
+    const fetchedAtMs = this.now()
+    const snapshot: CatalogSnapshot = {
+      version: 1,
+      fetchedAt: new Date(fetchedAtMs).toISOString(),
+      expiresAt: new Date(fetchedAtMs + this.ttlMs).toISOString(),
+      productCount: normalized.length,
+      variantCount: seenVariants.size,
+      products: normalized,
+    }
+    writeJson(this.storage, CATALOG_CACHE_KEY, snapshot)
+    return { snapshot, dropped }
+  }
+
+  /** Snapshot or null. Stale snapshots are returned only with allowStale. */
+  load(options: { allowStale?: boolean } = {}): CatalogSnapshot | null {
+    const snapshot = readJson<CatalogSnapshot>(this.storage, CATALOG_CACHE_KEY)
+    if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.products)) return null
+    if (!options.allowStale && this.isStale(snapshot)) return null
+    return snapshot
+  }
+
+  isStale(snapshot?: CatalogSnapshot | null): boolean {
+    const snap = snapshot ?? readJson<CatalogSnapshot>(this.storage, CATALOG_CACHE_KEY)
+    if (!snap) return true
+    const expires = Date.parse(snap.expiresAt)
+    return !Number.isFinite(expires) || this.now() >= expires
+  }
+
+  ageMs(snapshot?: CatalogSnapshot | null): number | null {
+    const snap = snapshot ?? this.load({ allowStale: true })
+    if (!snap) return null
+    const fetched = Date.parse(snap.fetchedAt)
+    return Number.isFinite(fetched) ? Math.max(0, this.now() - fetched) : null
+  }
+
+  clear(): void {
+    this.storage.removeItem(CATALOG_CACHE_KEY)
+  }
+
+  /** Exact barcode or SKU lookup (barcode scanner path). */
+  findByCode(code: string): { product: CachedProduct; variant: CachedVariant } | null {
+    const needle = String(code ?? '').trim()
+    if (!needle) return null
+    const snapshot = this.load({ allowStale: true })
+    if (!snapshot) return null
+    for (const product of snapshot.products) {
+      for (const variant of product.variants) {
+        if (variant.barcode === needle || variant.sku === needle) return { product, variant }
+      }
+    }
+    return null
+  }
+
+  /** Sell-price snapshot for a variant, or null when not cached. */
+  priceOf(variantId: string): number | null {
+    const snapshot = this.load({ allowStale: true })
+    if (!snapshot) return null
+    for (const product of snapshot.products) {
+      const variant = product.variants.find((v) => v.id === variantId)
+      if (variant) return variant.sellPrice
+    }
+    return null
+  }
+
+  /** Case-insensitive substring search over product name / SKU / barcode. */
+  search(query: string, limit = 50): CachedProduct[] {
+    const q = String(query ?? '').trim().toLowerCase()
+    const snapshot = this.load({ allowStale: true })
+    if (!snapshot) return []
+    if (!q) return snapshot.products.slice(0, limit)
+    const hits: CachedProduct[] = []
+    for (const product of snapshot.products) {
+      const inProduct = product.name.toLowerCase().includes(q)
+      const inVariant = product.variants.some(
+        (v) => v.sku.toLowerCase().includes(q) || (v.barcode ?? '').includes(q),
+      )
+      if (inProduct || inVariant) hits.push(product)
+      if (hits.length >= limit) break
+    }
+    return hits
+  }
+}

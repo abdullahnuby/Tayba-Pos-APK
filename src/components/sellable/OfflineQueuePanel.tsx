@@ -1,0 +1,250 @@
+'use client'
+
+import { useMemo, useState } from 'react'
+import { CloudOff, RefreshCw, ShoppingBasket, Trash2, Wifi } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { offlineView } from '@/lib/sellable'
+import type { ConflictStrategy, QueuedSale } from '@/lib/offline/sale-queue'
+import { HonestNote, PanelCard, StateBadge } from './status-bits'
+import {
+  catalogCache,
+  enqueueOfflineSale,
+  formatAge,
+  newOfflineSaleKey,
+  primeCatalogCache,
+  saleQueue,
+  syncNow,
+  useOfflineStatus,
+} from './offline-runtime'
+
+const STATUS_LABEL: Record<QueuedSale['status'], string> = {
+  pending: 'معلقة مزامنة',
+  syncing: 'جارٍ الإرسال',
+  synced: 'اتزامنت',
+  conflict: 'تعارض — محتاج حل',
+  failed: 'فشلت — هتتعاد',
+  cancelled: 'ملغاة محليًا',
+}
+
+const CONFLICT_ACTIONS: Array<{ strategy: ConflictStrategy; label: string; hint: string }> = [
+  { strategy: 'adjust-to-available', label: 'قلّص للمتاح', hint: 'ينقص الكمية للي موجود فعلًا ويعيد حساب الإجمالي' },
+  { strategy: 'accept-server-price', label: 'اقبل سعر السيرفر', hint: 'يثبت الكمية وياخد السعر الحالي' },
+  { strategy: 'retry-as-is', label: 'أعد كما هي', hint: 'تجاوز صريح: ممكن المخزون يبقى سالب — بصلاحية ومسؤولية' },
+  { strategy: 'cancel', label: 'إلغاء الفاتورة', hint: 'مش هتتبعت تاني أبدًا' },
+]
+
+interface DraftLine { variantId: string; label: string; unitPrice: number; quantity: number; available: number }
+
+export function OfflineQueuePanel() {
+  const serverMode = import.meta.env.VITE_API_MODE === 'server'
+  const status = useOfflineStatus()
+  const view = offlineView({ online: status.online, serverMode })
+  const [busy, setBusy] = useState('')
+  const [queue, setQueue] = useState<QueuedSale[]>(() => saleQueue.list())
+  const [query, setQuery] = useState('')
+  const [lines, setLines] = useState<DraftLine[]>([])
+  const [payment, setPayment] = useState('cash')
+  // One stable idempotency key per physical invoice draft: generated once,
+  // reused if enqueue is retried, rotated only after a successful enqueue.
+  const [draftKey, setDraftKey] = useState(() => newOfflineSaleKey())
+
+  const refresh = () => setQueue(saleQueue.list())
+  const results = useMemo(() => (query.trim().length >= 2 ? catalogCache.search(query, 20) : []), [query, status.catalog?.ageMs])
+  const total = lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0)
+
+  async function prime() {
+    setBusy('prime')
+    const r = await primeCatalogCache(true)
+    setBusy('')
+    if (r.ok) toast.success(`اتعبّى كاش الكتالوج: ${r.productCount} منتج / ${r.variantCount} صنف`)
+    else toast.error(`تعذر تعبئة الكاش: ${r.error}`)
+    refresh()
+  }
+
+  async function sync() {
+    setBusy('sync')
+    const r = await syncNow()
+    setBusy('')
+    refresh()
+    if (r.skippedOffline) toast.error('غير متصل — المزامنة هتشتغل لوحدها لما النت يرجع')
+    else if (r.nothingDue && !r.errorsRemaining) toast.success('مفيش حاجة مستنية مزامنة')
+    else if (r.summary?.error) toast.error(`المزامنة اتأجلت (${r.summary.error}) — الفواتير محفوظة في الطابور وهتتعاد بنفس المفتاح.`)
+    else toast.success(`اتزامن ${r.summary?.applied ?? 0}، مكرر ${r.summary?.duplicates ?? 0}، تعارض ${r.summary?.conflicts ?? 0}`)
+    if (r.errorsRemaining) toast.info(`تقارير أخطاء لسه مستنية إرسال: ${r.errorsRemaining}`)
+  }
+
+  function addLine(productName: string, variant: { id: string; size: string | null; color: string | null; sellPrice: number; quantity: number }) {
+    setLines(prev => {
+      const existing = prev.find(l => l.variantId === variant.id)
+      if (existing) return prev.map(l => (l.variantId === variant.id ? { ...l, quantity: l.quantity + 1 } : l))
+      return [...prev, { variantId: variant.id, label: `${productName}${variant.size ? ` — ${variant.size}` : ''}${variant.color ? ` — ${variant.color}` : ''}`, unitPrice: variant.sellPrice, quantity: 1, available: variant.quantity }]
+    })
+  }
+
+  function enqueue() {
+    if (!lines.length) return
+    try {
+      const { deduped } = enqueueOfflineSale({
+        idempotencyKey: draftKey,
+        paymentMethod: payment,
+        items: lines.map(l => ({ variantId: l.variantId, quantity: l.quantity, unitPrice: l.unitPrice })),
+      })
+      toast.success(deduped ? 'الفاتورة دي موجودة أصلًا في الطابور بنفس المفتاح — ما اتكررتش' : 'اتحفظت الفاتورة في طابور الأوفلاين — معلقة مزامنة، مش نجاح نهائي')
+      setLines([])
+      setQuery('')
+      setDraftKey(newOfflineSaleKey())
+      refresh()
+      if (navigator.onLine) void sync()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر حفظ الفاتورة أوفلاين')
+    }
+  }
+
+  function resolve(sale: QueuedSale, strategy: ConflictStrategy) {
+    if (strategy === 'retry-as-is' && !window.confirm('إعادة كما هي ممكن تخلي المخزون سالب على السيرفر. متأكد؟')) return
+    if (strategy === 'cancel' && !window.confirm('إلغاء الفاتورة محليًا نهائيًا ومش هتتبعت؟')) return
+    try {
+      saleQueue.resolveConflict(sale.idempotencyKey, strategy)
+      toast.success('اتسجل الحل — الفاتورة رجعت لطابور المزامنة بنفس المفتاح')
+      refresh()
+      if (navigator.onLine) void sync()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'تعذر حل التعارض')
+    }
+  }
+
+  const active = queue.filter(s => s.status !== 'synced' && s.status !== 'cancelled')
+  const done = queue.filter(s => s.status === 'synced' || s.status === 'cancelled')
+
+  return (
+    <PanelCard
+      icon={status.online ? <Wifi className="size-4" /> : <CloudOff className="size-4" />}
+      title="الأوفلاين والمزامنة"
+      description="كاش كتالوج على الجهاز، طابور فواتير بمفتاح ثابت، ومزامنة عند رجوع الشبكة. الفاتورة المعلقة مش نجاح نهائي لحد ما السيرفر يأكدها."
+      badge={
+        <StateBadge
+          state={status.stats.conflict ? 'needs-approval' : status.stats.pending || status.stats.failed ? 'unknown' : status.online ? 'ready' : 'needs-server'}
+          label={status.stats.conflict ? `${status.stats.conflict} تعارض` : status.stats.pending + status.stats.failed ? `${status.stats.pending + status.stats.failed} معلقة` : view.label}
+        />
+      }
+    >
+      <div className="grid gap-2 sm:grid-cols-4">
+        <div className="rounded-2xl border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">الاتصال</div>
+          <div className="mt-1 text-sm font-black">{status.online ? 'متصل' : 'غير متصل'}</div>
+        </div>
+        <div className="rounded-2xl border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">كاش الكتالوج</div>
+          <div className="mt-1 text-sm font-black">{status.catalog ? `${status.catalog.productCount} منتج · ${formatAge(status.catalog.ageMs)}${status.catalog.stale ? ' (قديم)' : ''}` : 'فاضي'}</div>
+        </div>
+        <div className="rounded-2xl border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">فواتير معلقة / تعارض</div>
+          <div className="mt-1 text-sm font-black">{status.stats.pending + status.stats.failed} / {status.stats.conflict}</div>
+        </div>
+        <div className="rounded-2xl border bg-card p-3">
+          <div className="text-[11px] text-muted-foreground">تقارير أخطاء محلية</div>
+          <div className="mt-1 text-sm font-black">{status.pendingErrors}</div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" className="h-11 rounded-xl" onClick={() => void prime()} disabled={busy === 'prime' || !status.online}>
+          <RefreshCw className={`size-4 ${busy === 'prime' ? 'animate-spin' : ''}`} /> تعبئة كاش الكتالوج دلوقتي
+        </Button>
+        <Button className="h-11 rounded-xl font-black" onClick={() => void sync()} disabled={busy === 'sync'}>
+          <RefreshCw className={`size-4 ${busy === 'sync' ? 'animate-spin' : ''}`} /> مزامنة دلوقتي
+        </Button>
+        {done.length > 0 && (
+          <Button variant="ghost" className="h-11 rounded-xl text-xs" onClick={() => { saleQueue.prune(0); refresh(); toast.success('اتنضف المتزامن والملغي من الطابور') }}>
+            <Trash2 className="size-4" /> تنضيف المنتهي ({done.length})
+          </Button>
+        )}
+      </div>
+      <HonestNote>
+        {serverMode
+          ? 'المزامنة مربوطة بالسيرفر: الفاتورة المعلقة بتتبعت بمفتاحها الثابت عند رجوع الشبكة، والسيرفر بيعيد حساب الأسعار ويرجع تعارض بدل خصم جزئي. نقطة البيع نفسها لسه ما بتحفظش أوفلاين تلقائيًا (فيه شغل صوت/عملاء جارٍ عليها)؛ البيع الطارئ تحت هو المسار الشغال دلوقتي.'
+          : 'في الوضع المحلي البيانات على الجهاز أصلًا؛ طابور المزامنة يخص وضع السيرفر.'}
+      </HonestNote>
+
+      <div className="rounded-2xl border bg-muted/30 p-3">
+        <div className="flex items-center gap-2 text-sm font-black"><ShoppingBasket className="size-4 text-[#0b2a5b]" /> بيع أوفلاين طارئ من الكاش</div>
+        <p className="mt-1 text-[11px] leading-4 text-muted-foreground">الأسعار والمخزون من آخر كاش{status.catalog ? ` (${formatAge(status.catalog.ageMs)})` : ''} — التعارض الحقيقي بيتحسم عند المزامنة. مفتاح الفاتورة ثابت: <span dir="ltr" className="font-mono">{draftKey.slice(0, 18)}…</span></p>
+        <Input value={query} onChange={e => setQuery(e.target.value)} placeholder={status.catalog ? 'ابحث في الكاش بالاسم أو SKU أو الباركود' : 'الكاش فاضي — عبّيه وانت متصل الأول'} disabled={!status.catalog} className="mt-2 h-11 rounded-xl bg-card" />
+        {results.length > 0 && (
+          <div className="mt-2 max-h-52 space-y-1 overflow-auto rounded-2xl border bg-card p-1.5">
+            {results.flatMap(p => p.variants.map(v => (
+              <button key={v.id} type="button" className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-xs font-bold hover:bg-muted/60" onClick={() => addLine(p.name, v)}>
+                <span className="truncate">{p.name}{v.size ? ` — ${v.size}` : ''}{v.color ? ` — ${v.color}` : ''}</span>
+                <span className="shrink-0 text-muted-foreground">{v.sellPrice} ج · آخر مخزون {v.quantity}</span>
+              </button>
+            )))}
+          </div>
+        )}
+        {lines.length > 0 && (
+          <div className="mt-2 space-y-1.5">
+            {lines.map(l => (
+              <div key={l.variantId} className="flex items-center gap-2 rounded-2xl border bg-card p-2.5 text-xs">
+                <span className="min-w-0 flex-1 truncate font-black">{l.label}</span>
+                <span className="text-muted-foreground">{l.unitPrice} ج</span>
+                <input aria-label="الكمية" type="number" min={1} value={l.quantity} onChange={e => setLines(prev => prev.map(x => x.variantId === l.variantId ? { ...x, quantity: Math.max(1, Number(e.target.value) || 1) } : x))} className="h-9 w-16 rounded-lg border text-center font-black" dir="ltr" />
+                <Button variant="ghost" size="icon" aria-label="حذف السطر" onClick={() => setLines(prev => prev.filter(x => x.variantId !== l.variantId))}><Trash2 className="size-4" /></Button>
+              </div>
+            ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <Label className="text-xs">الدفع</Label>
+              <select className="h-11 rounded-xl border bg-card px-3 text-sm font-bold" value={payment} onChange={e => setPayment(e.target.value)}>
+                <option value="cash">كاش</option>
+                <option value="card">فيزا</option>
+                <option value="transfer">تحويل / إنستا باي / محفظة</option>
+              </select>
+              <span className="text-sm font-black">الإجمالي {total.toLocaleString('ar-EG')} ج</span>
+              <Button className="ms-auto h-11 rounded-xl font-black" onClick={enqueue}>حفظ في طابور الأوفلاين</Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {active.length > 0 && (
+        <div className="space-y-2">
+          <div className="text-sm font-black">طابور الفواتير ({active.length})</div>
+          {active.map(sale => (
+            <div key={sale.idempotencyKey} className={`rounded-2xl border p-3 text-xs ${sale.status === 'conflict' ? 'border-[#ffd9a0] bg-[#fff1d6]/60' : 'bg-card'}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-black">{sale.payload.total.toLocaleString('ar-EG')} ج</span>
+                <span className="rounded-full bg-[#eef3fb] px-2 py-0.5 font-black text-[#0b2a5b]">{STATUS_LABEL[sale.status]}</span>
+                <span className="text-muted-foreground">{new Date(sale.payload.createdAt).toLocaleString('ar-EG')} · محاولات {sale.attempts}</span>
+                <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">{sale.idempotencyKey.slice(0, 20)}…</span>
+                {sale.status === 'failed' && (
+                  <Button variant="outline" size="sm" className="ms-auto h-9 rounded-lg text-[11px]" onClick={() => { saleQueue.requeue(sale.idempotencyKey); refresh(); if (navigator.onLine) void sync() }}>
+                    إعادة للطابور
+                  </Button>
+                )}
+              </div>
+              <p className="mt-1 text-muted-foreground">{sale.payload.items.length} سطر · دفع {sale.payload.paymentMethod}{sale.lastError ? ` · آخر خطأ: ${sale.lastError}` : ''}</p>
+              {sale.status === 'conflict' && (
+                <div className="mt-2 space-y-2">
+                  {sale.conflicts.map((c, i) => (
+                    <p key={i} className="font-bold text-[#92400e]">
+                      {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
+                    </p>
+                  ))}
+                  <div className="flex flex-wrap gap-1.5">
+                    {CONFLICT_ACTIONS.map(a => (
+                      <Button key={a.strategy} variant="outline" size="sm" className="h-10 rounded-xl text-[11px]" title={a.hint} onClick={() => resolve(sale, a.strategy)}>
+                        {a.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {sale.resolutions.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">حلول مسجلة: {sale.resolutions.map(r => r.strategy).join('، ')}</p>}
+            </div>
+          ))}
+        </div>
+      )}
+    </PanelCard>
+  )
+}

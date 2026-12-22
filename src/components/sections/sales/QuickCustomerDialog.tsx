@@ -6,8 +6,8 @@ import { Label } from '@/components/ui/label'
 type Props = {
   customerDialog: boolean
   setCustomerDialog: (v: boolean) => void
-  customerForm: { name: string; phone: string }
-  setCustomerForm: (v: { name: string; phone: string }) => void
+  customerForm: { name: string; phone: string; marketingConsent: boolean }
+  setCustomerForm: (v: { name: string; phone: string; marketingConsent: boolean }) => void
   saveCustomerPending: boolean
   onSave: () => void
 }
@@ -30,13 +30,15 @@ export function QuickCustomerDialog({ customerDialog, setCustomerDialog, custome
             </div>
 
             <div>
-              <Label>الهاتف</Label>
+              <Label>رقم التليفون</Label>
               <Input
                 value={customerForm.phone}
                 onChange={e => setCustomerForm({ ...customerForm, phone: e.target.value })}
-                dir="ltr"
+                dir="ltr" inputMode="tel" placeholder="01xxxxxxxxx"
               />
+              <p className="mt-1 text-[11px] text-muted-foreground">اختياري، ولو الرقم مسجل هنختار العميل الموجود من غير تكرار.</p>
             </div>
+            <label className="flex items-start gap-2 rounded-xl border p-3 text-sm font-bold"><input type="checkbox" className="mt-1" checked={Boolean(customerForm.marketingConsent)} onChange={e=>setCustomerForm({...customerForm,marketingConsent:e.target.checked})}/><span>العميل موافق نتواصل معاه بالعروض<small className="block font-normal text-muted-foreground">من غير الموافقة دي الرقم للفاتورة والمتابعة بس، مش للعروض.</small></span></label>
           </div>
 
           <DialogFooter>

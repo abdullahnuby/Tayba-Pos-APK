@@ -18,6 +18,7 @@ import { motion } from 'framer-motion'
 import { useAppStore } from '@/lib/store'
 import { EmptyState } from '@/components/empty-state'
 import { KayanPageHeader } from '@/components/kayan-brand'
+import { IntelligencePanel } from '@/components/intelligence-panel'
 
 interface DashboardStats {
   todaySales: number
@@ -172,6 +173,7 @@ export function DashboardSection() {
         <Badge variant="outline" className="col-span-2 hidden h-8 justify-center rounded-lg px-2 text-[10px] sm:col-auto sm:inline-flex">الفترة: <span dir="ltr">{data?.from||from} → {data?.to||to}</span></Badge>
       </CardContent></Card>
 
+      <IntelligencePanel />
       {/* Primary KPIs — 4 big cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-4">
         {isLoading ? (

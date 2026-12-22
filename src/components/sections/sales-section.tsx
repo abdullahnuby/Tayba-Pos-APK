@@ -33,6 +33,8 @@ import {
   Search,
   Trash2,
   UserPlus,
+  Mic,
+  MessageCircleQuestion,
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -53,7 +55,11 @@ import { ManagerApprovalDialog } from './sales/ManagerApprovalDialog'
 import { ProductsPane } from './sales/ProductsPane'
 import { CartPanel } from './sales/CartPanel'
 import { BarcodeScannerDialog } from './sales/BarcodeScannerDialog'
+import { VoiceSearchDialog } from './sales/VoiceSearchDialog'
+import { CustomerAskedDialog } from './sales/CustomerAskedDialog'
 import type { ApiError, CartItem, Customer, PaymentMethod, Product, Sale, SessionUser, Variant } from './sales/sales-types'
+import { attemptCheckout } from '@/lib/offline/checkout-offline'
+import { enqueueOfflineSale } from '@/components/sellable/offline-runtime'
 
 function normalizePaymentMethod(value: string | null | undefined, fallback: PaymentMethod): PaymentMethod {
   return value === 'cash' || value === 'card' || value === 'transfer' || value === 'credit' ? value : fallback
@@ -72,6 +78,8 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [scannerOpen, setScannerOpen] = useState(false)
+  const [voiceOpen, setVoiceOpen] = useState(false)
+  const [askedOpen, setAskedOpen] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -89,7 +97,7 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false)
   const [customerSearch, setCustomerSearch] = useState('')
   const [customerDialog, setCustomerDialog] = useState(false)
-  const [customerForm, setCustomerForm] = useState({ name: '', phone: '' })
+  const [customerForm, setCustomerForm] = useState({ name: '', phone: '', marketingConsent: false })
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash')
   const [paid, setPaid] = useState(0)
@@ -277,7 +285,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
    * Manager approval must NEVER be triggered here.
    * Manager approval belongs to sales only.
    */
-  const saveCustomer = useMutation<Customer, Error, { name: string; phone: string }>({
+  const saveCustomer = useMutation<Customer, Error, { name: string; phone: string; marketingConsent?: boolean }>({
     mutationFn: async data => {
       const r = await fetch('/api/customers', {
         method: 'POST',
@@ -292,8 +300,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       qc.invalidateQueries({ queryKey: ['customers'] })
       setCustomerId(c.id)
       setCustomerDialog(false)
-      setCustomerForm({ name: '', phone: '' })
-      toast.success('تمت إضافة العميل')
+      setCustomerForm({ name: '', phone: '', marketingConsent: false })
+      toast.success(c.duplicate ? 'الرقم مسجل قبل كده — اخترنا العميل الموجود' : 'تمت إضافة العميل')
     },
     onError: e => {
       toast.error(e.message)
@@ -304,22 +312,33 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
    * Sale mutation.
    * This is where manager approval is handled.
    */
-  const saveSale = useMutation<Sale, ApiError, Record<string, unknown>>({
+  type SaveSaleResult = { kind: 'online'; sale: Sale } | { kind: 'queued'; deduped: boolean }
+  const saveSale = useMutation<SaveSaleResult, ApiError, Record<string, unknown>>({
     mutationFn: async payload => {
-      const r = await fetch('/api/sales', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-      const j = await r.json()
-      if (!r.ok) {
-        const error = new Error(j.error || 'تعذر حفظ الفاتورة') as ApiError
-        error.needsManagerApproval = Boolean(j.needsManagerApproval)
+      // Completed checkout falls back to the offline queue (same
+      // idempotency key) ONLY on network/5xx failure in server mode.
+      // Definitive server answers (validation, manager approval, stock,
+      // auth, subscription) surface here exactly as before, and drafts /
+      // local mode never queue. See lib/offline/checkout-offline.ts.
+      const outcome = await attemptCheckout<Sale>(
+        payload,
+        {
+          serverMode: import.meta.env.VITE_API_MODE === 'server',
+          role: user.role,
+          online: typeof navigator !== 'undefined' ? navigator.onLine : undefined,
+        },
+        { enqueue: enqueueOfflineSale },
+      )
+      if (outcome.kind === 'error') {
+        const error = new Error(outcome.message) as ApiError
+        error.needsManagerApproval = Boolean(outcome.needsManagerApproval)
         throw error
       }
-      return j as Sale
+      return outcome.kind === 'queued'
+        ? { kind: 'queued', deduped: outcome.deduped }
+        : { kind: 'online', sale: outcome.sale }
     },
-    onSuccess: sale => {
+    onSuccess: result => {
       qc.invalidateQueries({ queryKey: ['sales'] })
       qc.invalidateQueries({ queryKey: ['pos-products'] })
       qc.invalidateQueries({ queryKey: ['register-sessions'] })
@@ -327,6 +346,22 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       setCheckout(false)
       setPendingSalePayload(null)
 
+      if (result.kind === 'queued') {
+        // Explicit offline confirmation: saved on this device, will sync
+        // by itself, must not be rung up again. No invoice number or
+        // printout yet — the server has not confirmed this sale.
+        void openConfiguredCashDrawer(paymentMethod)
+        resetSale()
+        toast.warning(
+          result.deduped
+            ? 'الفاتورة دي محفوظة أصلًا في طابور الأوفلاين بنفس المفتاح — ما اتكررتش، وهتتزامن أول ما النت يرجع'
+            : 'النت قطع — اتحفظت الفاتورة أوفلاين على الجهاز وهتتزامن تلقائيًا أول ما الاتصال يرجع. ما تعيدش بيعها تاني',
+          { duration: 10000 },
+        )
+        return
+      }
+
+      const sale = result.sale
       if (sale.status === 'draft') {
         resetSale()
         toast.success(`تم تعليق الفاتورة ${sale.invoiceNo}`)
@@ -514,6 +549,16 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     setCart(c => c.filter(x => lineKey(x) !== key))
   }
 
+  function pickVoice(v: Variant, name: string, qty: number, unit: string) {
+    if (unit !== 'piece') {
+      const pack = unit === 'dozen' ? {factor:12,price:v.dozenPrice||v.sellPrice*12,unit:'dozen',label:'دستة'}
+        : unit === 'half' ? {factor:6,price:v.halfDozenPrice||v.sellPrice*6,unit:'half_dozen',label:'نصف دستة'}
+        : {factor:3,price:v.quarterDozenPrice||v.sellPrice*3,unit:'quarter_dozen',label:'ربع دستة'}
+      addVariant(v, name, pack, qty); return
+    }
+    if (hasPackPricing(v) && qty === 1) { setUnitPickerFor({v,productName:name}); return }
+    addVariant(v, name, undefined, qty)
+  }
   function scanBarcode(code: string) {
     const normalized = code.trim()
     if (!normalized) return
@@ -537,8 +582,10 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   function buildSalePayload(status: 'completed' | 'draft'): Record<string, unknown> {
     const safePaid = status === 'draft' || paymentMethod === 'credit' ? 0 : roundMoney(paid)
 
+    const branchId = user.branchId || user.branch_id || undefined
     return {
       registerSessionId: openShift?.id || undefined,
+      branchId: branchId && /^[0-9a-f-]{36}$/i.test(branchId) ? branchId : undefined,
       customerId: customerId || undefined,
       date: status === 'completed' && historical && user.role !== 'cashier' ? saleDate : undefined,
       discount: roundMoney(discount),
@@ -779,11 +826,11 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           </div>
 
           <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="sm" className="h-10 rounded-xl px-3 font-black" onClick={onLogout} aria-label="تبديل المستخدم أو تسجيل الخروج"><LogOut className="size-4" /> <span>تبديل المستخدم</span></Button>
+            <Button type="button" variant="outline" size="sm" className="h-10 rounded-xl px-3 font-black" onClick={onLogout} aria-label="تبديل المستخدم أو تسجيل الخروج"><LogOut className="size-4" /> <span className="hidden sm:inline">تبديل المستخدم</span></Button>
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" onClick={() => setHistoryOpen(true)} aria-label="سجل الفواتير"><History className="size-4" /></Button>
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" disabled={!cart.length || saveSale.isPending} onClick={holdSale} aria-label="تعليق الفاتورة"><Pause className="size-4" /></Button>
             {user.role !== 'cashier' && <Button type="button" variant="outline" size="sm" className="hidden h-10 rounded-xl font-bold md:inline-flex" onClick={() => setHistorical(v => !v)}>{historical ? 'بيع عادي' : 'مبيعات سابقة'}</Button>}
-            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }}><Square className="size-3.5" /> إغلاق الوردية</Button>
+            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }}><Square className="size-3.5" /> <span className="sm:hidden">إغلاق</span><span className="hidden sm:inline">إغلاق الوردية</span></Button>
           </div>
         </div>
 
@@ -810,6 +857,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           )}
           <input ref={barcodeRef} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); scanBarcode((e.target as HTMLInputElement).value); ;(e.target as HTMLInputElement).value = '' } }} inputMode="none" autoComplete="off" className="absolute size-px opacity-0" tabIndex={-1} aria-hidden />
           <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => setScannerOpen(true)} aria-label="مسح باركود بالكاميرا"><Barcode className="size-5" /></Button>
+          <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => setVoiceOpen(true)} aria-label="بحث بالصوت"><Mic className="size-5" /></Button>
+          <Button type="button" variant="outline" className="h-11 shrink-0 rounded-xl px-2 text-[11px] font-black" onClick={() => setAskedOpen(true)}><MessageCircleQuestion className="size-4" /> عميل سأل</Button>
         </div>
         <div className="pos-categories mt-2 flex gap-2 overflow-x-auto pb-0.5">
           {categories.map(c => (
@@ -831,6 +880,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         <CartPanel cart={cart} setCart={setCart} selectedCustomer={selectedCustomer} customerPickerOpen={customerPickerOpen} setCustomerPickerOpen={setCustomerPickerOpen} setCustomerDialog={setCustomerDialog} customerSearch={customerSearch} setCustomerSearch={setCustomerSearch} customerId={customerId} setCustomerId={setCustomerId} visibleCustomers={visibleCustomers} lineKey={lineKey} removeItem={removeItem} changeQty={changeQty} money={money} discount={discount} setDiscount={setDiscount} subtotal={subtotal} total={total} user={user} saveSalePending={saveSale.isPending} setPaid={setPaid} setCheckout={setCheckout} />
       </div>
 
+      <VoiceSearchDialog open={voiceOpen} onOpenChange={setVoiceOpen} products={products} total={total} onPick={pickVoice} />
+      <CustomerAskedDialog open={askedOpen} onOpenChange={setAskedOpen} customerId={customerId} />
       <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} />
       <VariantPickerDialog selectedProduct={selectedProduct} money={money} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
       <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} onAddUnit={(v, name, pack) => addVariant(v, name, pack, 1)} money={money} />

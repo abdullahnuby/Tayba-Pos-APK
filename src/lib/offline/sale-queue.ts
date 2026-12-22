@@ -1,0 +1,463 @@
+/**
+ * Idempotent offline sale queue.
+ *
+ * A sale rung up while offline is stored here with a client-generated
+ * idempotency key. The same key is sent on every retry, so the server can
+ * dedupe (`duplicate` = already applied = success) and a sale is never
+ * applied twice even if the response was lost.
+ *
+ * Stock/price conflicts reported by the server park the sale in `conflict`
+ * state — never auto-retried, never silently dropped. A human (or an
+ * explicit policy) resolves it with one of the strategies in
+ * resolveConflict(); every resolution is recorded in `resolutions`.
+ */
+import {
+  defaultStorage,
+  newId,
+  payloadFingerprint,
+  readJson,
+  roundMoney,
+  writeJson,
+  type KeyValueStorage,
+} from './storage'
+
+export const SALE_QUEUE_KEY = 'kayan-offline-sale-queue-v1'
+
+export type QueuedSaleStatus =
+  | 'pending' // waiting to be sent (or waiting for its retry time)
+  | 'syncing' // a sync attempt is in flight
+  | 'synced' // server applied it (or reported duplicate)
+  | 'conflict' // server refused: stock/price conflict, needs resolution
+  | 'failed' // terminal or retryable failure; see nextRetryAt
+  | 'cancelled' // resolved by cancelling; never sent again
+
+export interface OfflineSaleItem {
+  variantId: string
+  /** Pieces. For pack lines this is packs * factor (same as checkout). */
+  quantity: number
+  /** Price per piece (pack price / factor for pack lines). */
+  unitPrice: number
+  /**
+   * Pack factor (3/6/12) or sale-unit factor when > 1. The sync endpoint
+   * prices pack lines from the pack price exactly like online checkout;
+   * without it a dozen line would look like a price change. Omitted = 1.
+   */
+  factor?: number
+}
+
+export interface OfflineSalePayload {
+  /** Client clock time the sale was rung up (ISO). Server keeps its own time too. */
+  createdAt: string
+  customerId: string | null
+  shiftId: string | null
+  /** Branch the sale was rung up in; omitted = syncing user's branch. */
+  branchId?: string
+  paymentMethod: string
+  items: OfflineSaleItem[]
+  discount: number
+  /** items total - discount, recomputed locally; server must recompute too. */
+  total: number
+  note: string | null
+  /** Set only by the 'retry-as-is' conflict resolution. */
+  allowNegativeStock?: boolean
+}
+
+export interface OfflineSaleInput {
+  /** Caller-supplied idempotency key; generated when omitted. Reuse the
+   *  same key when re-enqueueing the same physical sale. */
+  idempotencyKey?: string
+  createdAt?: string
+  customerId?: string | null
+  shiftId?: string | null
+  branchId?: string | null
+  paymentMethod?: string
+  items: OfflineSaleItem[]
+  discount?: number
+  note?: string | null
+}
+
+export interface SaleConflict {
+  variantId: string
+  reason: 'insufficient_stock' | 'price_changed' | 'unknown_variant' | string
+  requested: number
+  available: number | null
+  clientPrice: number | null
+  serverPrice: number | null
+}
+
+export interface ConflictResolution {
+  strategy: ConflictStrategy
+  at: string
+  detail: string
+}
+
+export type ConflictStrategy =
+  | 'adjust-to-available' // shrink quantities to available stock (drop empty lines)
+  | 'accept-server-price' // take server prices, keep quantities
+  | 'retry-as-is' // force: server may drive stock negative (explicit override)
+  | 'cancel' // abandon the sale locally; server never sees it again
+
+export interface QueuedSale {
+  idempotencyKey: string
+  payload: OfflineSalePayload
+  payloadHash: string
+  status: QueuedSaleStatus
+  attempts: number
+  nextRetryAt: string | null
+  lastError: string | null
+  serverSaleId: string | null
+  conflicts: SaleConflict[]
+  resolutions: ConflictResolution[]
+  createdAt: string
+  updatedAt: string
+}
+
+export class IdempotencyConflictError extends Error {
+  constructor(key: string) {
+    super(
+      `Idempotency key "${key}" already exists with a different payload; refusing to overwrite the queued sale`,
+    )
+    this.name = 'IdempotencyConflictError'
+  }
+}
+
+export interface SaleQueueOptions {
+  storage?: KeyValueStorage
+  now?: () => number
+  /** Base for exponential backoff; attempt n waits base * 2^(n-1), capped. */
+  baseRetryMs?: number
+  maxRetryMs?: number
+  /** A sale stuck in `syncing` longer than this is recovered to `pending`. */
+  staleSyncingMs?: number
+  random?: () => number
+}
+
+const DEFAULT_BASE_RETRY_MS = 5_000
+const DEFAULT_MAX_RETRY_MS = 5 * 60_000
+const DEFAULT_STALE_SYNCING_MS = 2 * 60_000
+
+export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): OfflineSalePayload {
+  const items = (input.items ?? []).map((item) => {
+    const quantity = Number(item.quantity)
+    const unitPrice = Number(item.unitPrice)
+    if (!item.variantId) throw new Error('Offline sale item is missing variantId')
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      throw new Error(`Offline sale item ${item.variantId} has invalid quantity ${item.quantity}`)
+    }
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      throw new Error(`Offline sale item ${item.variantId} has invalid unitPrice ${item.unitPrice}`)
+    }
+    const factor = item.factor == null ? 1 : Math.trunc(Number(item.factor))
+    if (!Number.isFinite(factor) || factor < 1) {
+      throw new Error(`Offline sale item ${item.variantId} has invalid factor ${item.factor}`)
+    }
+    // Omit factor=1 / no branchId so payloads queued before these fields
+    // existed keep the exact same fingerprint (no false idempotency
+    // conflict when the same sale is re-enqueued after an app update).
+    return {
+      variantId: String(item.variantId),
+      quantity,
+      unitPrice: roundMoney(unitPrice),
+      ...(factor > 1 ? { factor } : {}),
+    }
+  })
+  if (items.length === 0) throw new Error('Offline sale has no items')
+  const discount = roundMoney(Math.max(0, Number(input.discount ?? 0) || 0))
+  const subtotal = roundMoney(items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0))
+  return {
+    createdAt: input.createdAt ?? new Date(nowMs).toISOString(),
+    customerId: input.customerId ?? null,
+    shiftId: input.shiftId ?? null,
+    ...(input.branchId ? { branchId: input.branchId } : {}),
+    paymentMethod: input.paymentMethod ?? 'cash',
+    items,
+    discount,
+    total: roundMoney(Math.max(0, subtotal - discount)),
+    note: input.note ?? null,
+  }
+}
+
+export class SaleQueue {
+  private storage: KeyValueStorage
+  private now: () => number
+  private baseRetryMs: number
+  private maxRetryMs: number
+  private staleSyncingMs: number
+  private random: () => number
+
+  constructor(options: SaleQueueOptions = {}) {
+    this.storage = options.storage ?? defaultStorage()
+    this.now = options.now ?? (() => Date.now())
+    this.baseRetryMs = options.baseRetryMs ?? DEFAULT_BASE_RETRY_MS
+    this.maxRetryMs = options.maxRetryMs ?? DEFAULT_MAX_RETRY_MS
+    this.staleSyncingMs = options.staleSyncingMs ?? DEFAULT_STALE_SYNCING_MS
+    this.random = options.random ?? Math.random
+  }
+
+  private loadAll(): QueuedSale[] {
+    const raw = readJson<QueuedSale[]>(this.storage, SALE_QUEUE_KEY)
+    const sales = Array.isArray(raw) ? raw : []
+    // Crash recovery: a sale left in `syncing` by a closed app goes back to
+    // pending. Safe because the idempotency key is unchanged — if the
+    // server did apply it, the retry comes back `duplicate`.
+    let changed = false
+    for (const sale of sales) {
+      if (
+        sale.status === 'syncing' &&
+        this.now() - Date.parse(sale.updatedAt) > this.staleSyncingMs
+      ) {
+        sale.status = 'pending'
+        sale.nextRetryAt = null
+        changed = true
+      }
+    }
+    if (changed) this.saveAll(sales)
+    return sales
+  }
+
+  private saveAll(sales: QueuedSale[]): void {
+    writeJson(this.storage, SALE_QUEUE_KEY, sales)
+  }
+
+  private touch(sale: QueuedSale): void {
+    sale.updatedAt = new Date(this.now()).toISOString()
+  }
+
+  /**
+   * Add a sale. Re-enqueueing the same key + same payload returns the
+   * existing entry (deduped). `createdAt` is excluded from that
+   * comparison: it is regenerated on every enqueue attempt, so the same
+   * physical sale retried a second later is still the same sale (the
+   * first createdAt is kept). Same key + genuinely different payload
+   * throws — that is a caller bug and must never silently replace a
+   * rung-up sale.
+   */
+  enqueue(input: OfflineSaleInput): { sale: QueuedSale; deduped: boolean } {
+    const payload = normalizeSalePayload(input, this.now())
+    const key = input.idempotencyKey?.trim() || newId('sale')
+    const hash = payloadFingerprint(payload)
+    const sales = this.loadAll()
+    const existing = sales.find((s) => s.idempotencyKey === key)
+    if (existing) {
+      const { createdAt: _existingAt, ...existingRest } = existing.payload
+      const { createdAt: _newAt, ...newRest } = payload
+      if (payloadFingerprint(existingRest) !== payloadFingerprint(newRest)) {
+        throw new IdempotencyConflictError(key)
+      }
+      return { sale: existing, deduped: true }
+    }
+    const nowIso = new Date(this.now()).toISOString()
+    const sale: QueuedSale = {
+      idempotencyKey: key,
+      payload,
+      payloadHash: hash,
+      status: 'pending',
+      attempts: 0,
+      nextRetryAt: null,
+      lastError: null,
+      serverSaleId: null,
+      conflicts: [],
+      resolutions: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
+    sales.push(sale)
+    this.saveAll(sales)
+    return { sale, deduped: false }
+  }
+
+  list(status?: QueuedSaleStatus): QueuedSale[] {
+    const sales = this.loadAll()
+    return status ? sales.filter((s) => s.status === status) : sales
+  }
+
+  get(idempotencyKey: string): QueuedSale | null {
+    return this.loadAll().find((s) => s.idempotencyKey === idempotencyKey) ?? null
+  }
+
+  stats(): Record<QueuedSaleStatus, number> & { total: number } {
+    const counts: Record<QueuedSaleStatus, number> = {
+      pending: 0,
+      syncing: 0,
+      synced: 0,
+      conflict: 0,
+      failed: 0,
+      cancelled: 0,
+    }
+    for (const sale of this.loadAll()) counts[sale.status]++
+    return { ...counts, total: Object.values(counts).reduce((a, b) => a + b, 0) }
+  }
+
+  /** Sales ready to send now: pending, or failed whose retry time arrived. */
+  dueForSync(limit = 50): QueuedSale[] {
+    const nowMs = this.now()
+    return this.loadAll()
+      .filter(
+        (s) =>
+          s.status === 'pending' ||
+          (s.status === 'failed' && s.nextRetryAt !== null && Date.parse(s.nextRetryAt) <= nowMs),
+      )
+      .slice(0, Math.max(0, limit))
+  }
+
+  markSyncing(keys: string[]): void {
+    const sales = this.loadAll()
+    for (const sale of sales) {
+      if (keys.includes(sale.idempotencyKey) && sale.status !== 'synced') {
+        sale.status = 'syncing'
+        sale.attempts++
+        this.touch(sale)
+      }
+    }
+    this.saveAll(sales)
+  }
+
+  markSynced(key: string, serverSaleId: string | null): void {
+    this.update(key, (sale) => {
+      sale.status = 'synced'
+      sale.serverSaleId = serverSaleId
+      sale.conflicts = []
+      sale.lastError = null
+      sale.nextRetryAt = null
+    })
+  }
+
+  markConflict(key: string, conflicts: SaleConflict[]): void {
+    this.update(key, (sale) => {
+      sale.status = 'conflict'
+      sale.conflicts = conflicts
+      sale.nextRetryAt = null // conflicts never auto-retry
+      sale.lastError = conflicts
+        .map((c) => `${c.variantId}: ${c.reason} (requested ${c.requested}, available ${c.available ?? '?'})`)
+        .join('; ')
+    })
+  }
+
+  /**
+   * Record a failed attempt. Retryable failures get exponential backoff
+   * with jitter; terminal failures (retryable=false) park in `failed`
+   * with no retry time until a human requeues them.
+   */
+  markFailed(key: string, error: string, options: { retryable?: boolean } = {}): void {
+    const retryable = options.retryable ?? true
+    this.update(key, (sale) => {
+      sale.status = 'failed'
+      sale.lastError = String(error).slice(0, 500)
+      if (retryable) {
+        const backoff = Math.min(
+          this.maxRetryMs,
+          this.baseRetryMs * 2 ** Math.max(0, sale.attempts - 1),
+        )
+        const jitter = Math.floor(this.random() * Math.min(1000, backoff * 0.2))
+        sale.nextRetryAt = new Date(this.now() + backoff + jitter).toISOString()
+      } else {
+        sale.nextRetryAt = null
+      }
+    })
+  }
+
+  /** Human action: put a terminally failed sale back in line. */
+  requeue(key: string): QueuedSale {
+    return this.update(key, (sale) => {
+      if (sale.status === 'synced' || sale.status === 'cancelled') {
+        throw new Error(`Cannot requeue a ${sale.status} sale`)
+      }
+      sale.status = 'pending'
+      sale.nextRetryAt = null
+      sale.lastError = null
+    })
+  }
+
+  /**
+   * Resolve a stock/price conflict explicitly. The idempotency key stays
+   * the same: the server must only dedupe *applied* sales, so resubmitting
+   * an adjusted payload under the same key is safe (documented contract).
+   */
+  resolveConflict(key: string, strategy: ConflictStrategy): QueuedSale {
+    return this.update(key, (sale) => {
+      if (sale.status !== 'conflict') {
+        throw new Error(`Sale ${key} is ${sale.status}, not conflict`)
+      }
+      const at = new Date(this.now()).toISOString()
+      let detail = ''
+
+      if (strategy === 'cancel') {
+        sale.status = 'cancelled'
+        detail = 'Cancelled locally; will not be sent again'
+      } else if (strategy === 'retry-as-is') {
+        sale.payload = { ...sale.payload, allowNegativeStock: true }
+        sale.status = 'pending'
+        detail = 'Forced retry; server may drive stock negative'
+      } else if (strategy === 'adjust-to-available') {
+        const byVariant = new Map(sale.conflicts.map((c) => [c.variantId, c]))
+        const items: OfflineSaleItem[] = []
+        for (const item of sale.payload.items) {
+          const conflict = byVariant.get(item.variantId)
+          if (!conflict || conflict.reason !== 'insufficient_stock') {
+            items.push(item)
+            continue
+          }
+          const available = Math.max(0, conflict.available ?? 0)
+          if (available > 0) items.push({ ...item, quantity: Math.min(item.quantity, available) })
+          detail += `${item.variantId}: ${item.quantity} -> ${Math.min(item.quantity, available)}; `
+        }
+        if (items.length === 0) {
+          sale.status = 'cancelled'
+          detail += 'nothing left in stock, sale cancelled'
+        } else {
+          sale.payload = normalizeSalePayload(
+            { ...sale.payload, items, discount: sale.payload.discount },
+            this.now(),
+          )
+          sale.status = 'pending'
+        }
+      } else if (strategy === 'accept-server-price') {
+        const byVariant = new Map(sale.conflicts.map((c) => [c.variantId, c]))
+        const items = sale.payload.items.map((item) => {
+          const conflict = byVariant.get(item.variantId)
+          if (conflict?.serverPrice != null) {
+            detail += `${item.variantId}: price ${item.unitPrice} -> ${conflict.serverPrice}; `
+            return { ...item, unitPrice: conflict.serverPrice }
+          }
+          return item
+        })
+        sale.payload = normalizeSalePayload(
+          { ...sale.payload, items, discount: sale.payload.discount },
+          this.now(),
+        )
+        sale.status = 'pending'
+      }
+
+      sale.payloadHash = payloadFingerprint(sale.payload)
+      sale.conflicts = []
+      sale.nextRetryAt = null
+      sale.lastError = null
+      sale.resolutions.push({ strategy, at, detail: detail.trim() || strategy })
+    })
+  }
+
+  /** Drop synced/cancelled entries older than maxAgeMs. Returns removed count. */
+  prune(maxAgeMs = 7 * 24 * 60 * 60 * 1000): number {
+    const cutoff = this.now() - maxAgeMs
+    const sales = this.loadAll()
+    const kept = sales.filter(
+      (s) =>
+        !(
+          (s.status === 'synced' || s.status === 'cancelled') &&
+          Date.parse(s.updatedAt) < cutoff
+        ),
+    )
+    if (kept.length !== sales.length) this.saveAll(kept)
+    return sales.length - kept.length
+  }
+
+  private update(key: string, mutate: (sale: QueuedSale) => void): QueuedSale {
+    const sales = this.loadAll()
+    const sale = sales.find((s) => s.idempotencyKey === key)
+    if (!sale) throw new Error(`Queued sale not found: ${key}`)
+    mutate(sale)
+    this.touch(sale)
+    this.saveAll(sales)
+    return sale
+  }
+}

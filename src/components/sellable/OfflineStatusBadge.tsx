@@ -1,0 +1,38 @@
+'use client'
+
+import { CloudOff, Wifi } from 'lucide-react'
+import { useAppStore } from '@/lib/store'
+import { useOfflineStatus } from './offline-runtime'
+
+/** Header sync badge for every role. Managers/admins tap through to the
+ *  launch hub queue; cashiers just see the state (POS wiring is pending). */
+export function OfflineStatusBadge({ role }: { role: string }) {
+  const status = useOfflineStatus()
+  const setSection = useAppStore(s => s.setSection)
+  const pending = status.stats.pending + status.stats.failed + status.stats.syncing
+  const conflict = status.stats.conflict
+  const label = conflict
+    ? `${conflict} تعارض مزامنة`
+    : pending
+      ? `${pending} فاتورة معلقة`
+      : status.online
+        ? 'متصل'
+        : 'غير متصل'
+  const tone = conflict
+    ? 'border-[#ffd9a0] bg-[#fff1d6] text-[#d97706]'
+    : pending || !status.online
+      ? 'border-[#ffd9a0] bg-[#fff1d6] text-[#d97706]'
+      : 'border-[#bbe6c9] bg-[#e8f7ee] text-[#15803d]'
+  return (
+    <button
+      type="button"
+      onClick={() => { if (role !== 'cashier') setSection('launch') }}
+      className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black sm:flex ${tone}`}
+      title={status.catalog ? `كاش الكتالوج: ${status.catalog.productCount} منتج` : 'كاش الكتالوج فاضي'}
+      aria-label={`حالة المزامنة: ${label}`}
+    >
+      {status.online ? <Wifi className="size-3.5" /> : <CloudOff className="size-3.5" />}
+      {label}
+    </button>
+  )
+}

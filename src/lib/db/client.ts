@@ -6,7 +6,7 @@ import schemaSql from './schema.sql?raw'
 
 export const IDB_KEY = 'tayba-sqlite-db-v3'
 const DB_ENCRYPTION_KEY_IDB = `${IDB_KEY}:aes-key`
-const SCHEMA_VERSION = 9
+const SCHEMA_VERSION = 10
 
 let dbInstance: SqlDatabase | null = null
 
@@ -219,6 +219,14 @@ export async function getDb(): Promise<SqlDatabase> {
     `)
   }
 
+  if (version < 10) {
+    addColumn('customers','phone_normalized','TEXT'); addColumn('customers','marketing_consent','INTEGER NOT NULL DEFAULT 0')
+    addColumn('customers','consent_at','TEXT'); addColumn('customers','consent_source','TEXT'); addColumn('customers','source','TEXT')
+    dbInstance.run(`CREATE TABLE IF NOT EXISTS customer_requests (id TEXT PRIMARY KEY,user_id TEXT,customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,query TEXT NOT NULL,size TEXT,color TEXT,bought_alternative INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL DEFAULT (datetime('now')),updated_at TEXT NOT NULL DEFAULT (datetime('now')));`)
+    for(const r of query<any>(dbInstance,'SELECT id,phone FROM customers WHERE phone IS NOT NULL')){let d=String(r.phone).replace(/\D/g,'');if(d.startsWith('0020'))d='0'+d.slice(4);else if(d.startsWith('20')&&d.length===12)d='0'+d.slice(2);try{dbInstance.run('UPDATE customers SET phone_normalized=? WHERE id=?',[d||null,r.id])}catch{}}
+    try{dbInstance.run('CREATE UNIQUE INDEX IF NOT EXISTS uq_customers_phone_normalized ON customers(phone_normalized) WHERE phone_normalized IS NOT NULL')}catch{}
+    dbInstance.run("INSERT OR REPLACE INTO schema_meta(key,value) VALUES ('schema_version','10')")
+  }
   // Canonical repair pass for databases created by older builds. Some legacy
   // databases have the table but are missing columns introduced later.
   // In particular, shift closing reads customer_payments.register_session_id
@@ -245,7 +253,7 @@ export async function getDb(): Promise<SqlDatabase> {
     CREATE INDEX IF NOT EXISTS idx_product_variants_sku ON product_variants(sku);
     CREATE INDEX IF NOT EXISTS idx_sales_register_status_date ON sales(register_session_id, status, date);
     CREATE INDEX IF NOT EXISTS idx_sync_queue_status_retry ON sync_queue(status, next_attempt_at);
-    INSERT OR REPLACE INTO schema_meta(key,value) VALUES ('schema_version','9');
+    INSERT OR REPLACE INTO schema_meta(key,value) VALUES ('schema_version','10');
   `)
 
   await persist()

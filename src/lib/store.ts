@@ -19,6 +19,7 @@ export type SectionKey =
   | 'settings'
   | 'print-center'
   | 'devices'
+  | 'launch'
 
 interface AppState {
   activeSection: SectionKey

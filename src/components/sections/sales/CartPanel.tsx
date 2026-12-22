@@ -74,14 +74,14 @@ export function CartPanel(props: Props) {
 
           {customerPickerOpen && (
             <div className="pos-customer-picker absolute end-0 top-[44px] z-40 flex w-[min(360px,calc(100vw-1.5rem))] max-h-80 flex-col gap-2 overflow-hidden rounded-2xl border bg-popover p-2.5 shadow-2xl">
-              <input value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} placeholder="ابحث عن العميل..." className="h-10 w-full rounded-xl border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring/25" />
+              <input value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} placeholder="ابحث بالاسم أو رقم التليفون..." className="h-10 w-full rounded-xl border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring/25" />
               <div className="flex flex-wrap gap-2 overflow-y-auto">
                 <button type="button" onClick={() => { setCustomerId(''); setCustomerSearch(''); setCustomerPickerOpen(false) }} className={`min-w-max rounded-xl border px-3 py-2 text-xs font-bold ${!customerId ? 'border-primary bg-primary/10 text-primary' : 'bg-background'}`}>
                   عميل نقدي
                 </button>
                 {visibleCustomers.map(c => (
                   <button key={c.id} type="button" onClick={() => { setCustomerId(c.id); setCustomerSearch(''); setCustomerPickerOpen(false) }} className={`min-w-max rounded-xl border px-3 py-2 text-xs font-bold ${customerId === c.id ? 'border-primary bg-primary/10 text-primary' : 'bg-background'}`}>
-                    {c.name}
+                    {c.name}{c.phone ? ` · ${c.phone}` : ''}{c._count?.sales ? ` · ${c._count.sales} فاتورة` : ''}
                   </button>
                 ))}
                 {!visibleCustomers.length && <span className="w-full py-3 text-center text-xs text-muted-foreground">لا يوجد عميل مطابق</span>}

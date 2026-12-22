@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb, Store } from 'lucide-react'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb, Store, Rocket } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -24,6 +24,11 @@ import { UsersSection } from '@/components/sections/users-section'
 import { StockAdjustmentsSection } from '@/components/sections/stock-adjustments-section'
 import { PrintCenterSection } from '@/components/sections/print-center-section'
 import { DeviceSettingsSection } from '@/components/sections/device-settings-section'
+import { SellableHubSection } from '@/components/sellable/SellableHubSection'
+import { BranchSwitcher } from '@/components/sellable/BranchSwitcher'
+import { ReportProblemButton } from '@/components/sellable/ReportProblem'
+import { OfflineStatusBadge } from '@/components/sellable/OfflineStatusBadge'
+import { installOfflineRuntime } from '@/components/sellable/offline-runtime'
 import { KayanBrand, KayanMark } from '@/components/kayan-brand'
 import { SectionErrorBoundary } from '@/components/section-error-boundary'
 
@@ -69,6 +74,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'users', label: 'المستخدمون', icon: Users, roles: ['admin'], group: 'management' },
   { key: 'settings', label: 'الإعدادات', icon: Settings, roles: ['admin'], group: 'management' },
   { key: 'devices', label: 'الأجهزة والاتصال', icon: Usb, roles: ['admin', 'manager'], group: 'management' },
+  { key: 'launch', label: 'جاهزية البيع والإعداد', mobileLabel: 'الإعداد', icon: Rocket, roles: ['admin', 'manager'], group: 'management' },
 ]
 
 // Mobile bottom bar: نقطة البيع sits in the exact center, raised and
@@ -137,6 +143,7 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
     case 'settings': return <StoreSettingsSection />
     case 'print-center': return <PrintCenterSection />
     case 'devices': return <DeviceSettingsSection />
+    case 'launch': return <SellableHubSection user={user} />
     default: return <DashboardSection />
   }
 }
@@ -146,8 +153,9 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
   const setSection = useAppStore(s => s.setSection)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [today, setToday] = useState('')
-  const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true)
-  useEffect(() => { const on=()=>setOnline(true), off=()=>setOnline(false); window.addEventListener('online',on); window.addEventListener('offline',off); return () => { window.removeEventListener('online',on); window.removeEventListener('offline',off) } }, [])
+  // Offline runtime: catalog cache priming, sale-queue sync on reconnect,
+  // sanitized error capture. POS checkout itself is untouched (WIP there).
+  useEffect(() => installOfflineRuntime(), [])
   useEffect(() => { setToday(new Date().toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })) }, [])
 
   // A cashier can never enter administration from a stale persisted section.
@@ -166,7 +174,7 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
             <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b p-5"><KayanBrand /><p className="mt-3 text-xs leading-5 text-muted-foreground">نظام تشغيل المتجر — البيع والمخزون والحسابات في مكان واحد.</p></div><div className="h-[calc(100dvh-7.5rem)] overflow-y-auto"><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
           </Sheet>
           <div className="flex items-center gap-3"><BrandMark className="size-9 lg:size-10" /><div><h1 className="kayan-wordmark">كيان</h1><p className="hidden text-[11px] font-bold text-muted-foreground sm:block">{currentLabel}</p></div></div>
-          <div className="ms-auto flex items-center gap-2"><div className={cn('hidden rounded-full border px-2.5 py-1 text-[11px] sm:flex sm:items-center sm:gap-1.5', online ? 'border-[#bbe6c9] bg-[#e8f7ee] text-[#15803d]' : 'border-[#ffd9a0] bg-[#fff1d6] text-[#d97706]')}><span className={cn('size-1.5 rounded-full', online ? 'bg-[#15803d]' : 'bg-[#f59e0b]')} />{online ? 'متصل' : (import.meta.env.VITE_API_MODE === 'server' ? 'غير متصل — البيع يحتاج اتصالًا' : 'غير متصل — البيع مستمر')}</div><span className="hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div>{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-9 rounded-xl px-2.5 gap-1 text-xs" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
+          <div className="ms-auto flex items-center gap-2"><OfflineStatusBadge role={user.role} />{user.role !== 'cashier' && <BranchSwitcher />}<ReportProblemButton role={user.role} compact /><span className="hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div>{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-9 rounded-xl px-2.5 gap-1 text-xs" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
         </div>
       </header>
       <div className="flex flex-1 min-h-0">

@@ -1,0 +1,228 @@
+'use client'
+
+/**
+ * Safe UI wiring for src/lib/offline (see docs/offline-sync-backup-status.md).
+ *
+ * What is wired for real:
+ *  - Catalog cache priming from GET /api/products (background, when stale).
+ *  - Offline sale enqueue with a stable idempotency key (emergency sale UI
+ *    in the launch hub + `enqueueOfflineSale` helper for the POS checkout).
+ *  - Sync attempts on `online`, on app open and periodically — only when
+ *    sales are actually due, respecting queue backoff.
+ *  - Global error capture into the sanitized local queue + flush attempts.
+ *
+ * Server contracts POST /api/sync/sales-batch and POST /api/client-errors
+ * exist in server mode; in local mode sync/flush defer with backoff and
+ * the UI says so. Queued sales stay visible as pending/conflict until the
+ * server confirms them, never as final success. POS checkout is wired
+ * through src/lib/offline/checkout-offline.ts: a completed sale whose
+ * network/server path fails without a definitive answer is enqueued here
+ * with the checkout payload's exact idempotency key.
+ */
+import { useEffect, useState } from 'react'
+import { CatalogCache } from '../../lib/offline/catalog-cache'
+import { SaleQueue, type OfflineSaleInput } from '../../lib/offline/sale-queue'
+import { SaleSyncClient, type SyncSummary } from '../../lib/offline/sync-client'
+import { ErrorReporter, installGlobalErrorHandlers } from '../../lib/offline/error-reporter'
+import { newId } from '../../lib/offline/storage'
+
+export const OFFLINE_CHANGED_EVENT = 'kayan-offline-changed'
+const DEVICE_ID_KEY = 'kayan-device-id-v1'
+const PRIME_STALE_MS = 60 * 60 * 1000
+
+export const catalogCache = new CatalogCache()
+export const saleQueue = new SaleQueue()
+export const errorReporter = new ErrorReporter({ appVersion: 'kayan-pos-web' })
+
+export function deviceId(): string {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_KEY)
+    if (!id) {
+      id = newId('device')
+      localStorage.setItem(DEVICE_ID_KEY, id)
+    }
+    return id
+  } catch {
+    return 'device-ephemeral'
+  }
+}
+
+const syncClient = new SaleSyncClient({ queue: saleQueue, deviceId: deviceId() })
+
+function notify() {
+  try {
+    window.dispatchEvent(new CustomEvent(OFFLINE_CHANGED_EVENT))
+  } catch {
+    /* non-DOM */
+  }
+}
+
+/** Stable key for one physical invoice: generate once, reuse on every retry. */
+export function newOfflineSaleKey(): string {
+  return newId('sale')
+}
+
+export function enqueueOfflineSale(input: OfflineSaleInput & { idempotencyKey: string }) {
+  // The queue hashes the normalized payload including createdAt, which is
+  // regenerated on every call — so a straight re-enqueue of the same
+  // physical sale would look like a different payload and throw. Dedupe
+  // here on the meaningful fields (items/payment/discount) instead; a
+  // genuinely different sale under the same key still throws in enqueue.
+  const existing = saleQueue.get(input.idempotencyKey)
+  if (existing) {
+    const sameItems =
+      existing.payload.items.length === input.items.length &&
+      existing.payload.items.every((item, i) => {
+        const next = input.items[i]
+        return (
+          item.variantId === next.variantId &&
+          item.quantity === next.quantity &&
+          item.unitPrice === next.unitPrice &&
+          (item.factor ?? 1) === (next.factor ?? 1)
+        )
+      })
+    const sameMeta =
+      existing.payload.paymentMethod === (input.paymentMethod ?? 'cash') &&
+      existing.payload.discount === (input.discount ?? 0) &&
+      existing.payload.customerId === (input.customerId ?? null) &&
+      existing.payload.shiftId === (input.shiftId ?? null) &&
+      (existing.payload.branchId ?? null) === (input.branchId ?? null)
+    if (sameItems && sameMeta) return { sale: existing, deduped: true }
+  }
+  const result = saleQueue.enqueue(input)
+  notify()
+  return result
+}
+
+export async function primeCatalogCache(force = false): Promise<{ ok: boolean; productCount?: number; variantCount?: number; error?: string }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return { ok: false, error: 'غير متصل' }
+  const age = catalogCache.ageMs()
+  if (!force && age != null && age < PRIME_STALE_MS) {
+    const snap = catalogCache.load({ allowStale: true })
+    return { ok: true, productCount: snap?.productCount, variantCount: snap?.variantCount }
+  }
+  try {
+    let branchParam = ''
+    try {
+      const selectedBranch = localStorage.getItem('kayan-selected-branch-v1') || ''
+      if (/^[0-9a-f-]{36}$/i.test(selectedBranch)) branchParam = `&branchId=${selectedBranch}`
+    } catch { /* ignore */ }
+    const r = await fetch(`/api/products?pageSize=1000${branchParam}`)
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const data = await r.json()
+    const items = Array.isArray(data) ? data : data.items || []
+    const { snapshot } = catalogCache.save(items)
+    notify()
+    return { ok: true, productCount: snapshot.productCount, variantCount: snapshot.variantCount }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    errorReporter.capture(e, { area: 'catalog-prime' })
+    return { ok: false, error: message }
+  }
+}
+
+export interface SyncAttempt {
+  skippedOffline: boolean
+  nothingDue: boolean
+  summary: SyncSummary | null
+  errorsSent: number
+  errorsRemaining: number
+  errorsError: string | null
+}
+
+export async function syncNow(): Promise<SyncAttempt> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { skippedOffline: true, nothingDue: false, summary: null, errorsSent: 0, errorsRemaining: errorReporter.pending().length, errorsError: null }
+  }
+  const due = saleQueue.dueForSync(1).length
+  const summary = due ? await syncClient.syncOnce() : null
+  const flush = errorReporter.pending().length ? await errorReporter.flush() : { sent: 0, remaining: 0, error: null }
+  notify()
+  return {
+    skippedOffline: false,
+    nothingDue: due === 0,
+    summary,
+    errorsSent: flush.sent,
+    errorsRemaining: flush.remaining,
+    errorsError: flush.error,
+  }
+}
+
+let installed = false
+
+/** Install once from the app shell. Returns an uninstall function. */
+export function installOfflineRuntime(): () => void {
+  if (installed || typeof window === 'undefined') return () => {}
+  installed = true
+  const uninstallErrors = installGlobalErrorHandlers(errorReporter)
+  const onOnline = () => {
+    void primeCatalogCache()
+    void syncNow()
+  }
+  window.addEventListener('online', onOnline)
+  // Background: prime when stale + attempt sync of anything due.
+  const kick = window.setTimeout(() => {
+    void primeCatalogCache()
+    void syncNow()
+  }, 1500)
+  const interval = window.setInterval(() => {
+    if (navigator.onLine && saleQueue.dueForSync(1).length) void syncNow()
+  }, 60_000)
+  return () => {
+    installed = false
+    uninstallErrors()
+    window.removeEventListener('online', onOnline)
+    window.clearTimeout(kick)
+    window.clearInterval(interval)
+  }
+}
+
+export interface OfflineStatus {
+  online: boolean
+  stats: ReturnType<SaleQueue['stats']>
+  catalog: { productCount: number; variantCount: number; ageMs: number | null; stale: boolean } | null
+  pendingErrors: number
+}
+
+export function readOfflineStatus(): OfflineStatus {
+  const snap = catalogCache.load({ allowStale: true })
+  return {
+    online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    stats: saleQueue.stats(),
+    catalog: snap
+      ? { productCount: snap.productCount, variantCount: snap.variantCount, ageMs: catalogCache.ageMs(snap), stale: catalogCache.isStale(snap) }
+      : null,
+    pendingErrors: errorReporter.pending().length,
+  }
+}
+
+export function useOfflineStatus(): OfflineStatus {
+  const [status, setStatus] = useState<OfflineStatus>(() => readOfflineStatus())
+  useEffect(() => {
+    const refresh = () => setStatus(readOfflineStatus())
+    window.addEventListener(OFFLINE_CHANGED_EVENT, refresh)
+    window.addEventListener('online', refresh)
+    window.addEventListener('offline', refresh)
+    window.addEventListener('storage', refresh)
+    const interval = window.setInterval(refresh, 10_000)
+    refresh()
+    return () => {
+      window.removeEventListener(OFFLINE_CHANGED_EVENT, refresh)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('offline', refresh)
+      window.removeEventListener('storage', refresh)
+      window.clearInterval(interval)
+    }
+  }, [])
+  return status
+}
+
+export function formatAge(ageMs: number | null): string {
+  if (ageMs == null) return 'غير معروف'
+  const minutes = Math.floor(ageMs / 60_000)
+  if (minutes < 1) return 'منذ أقل من دقيقة'
+  if (minutes < 60) return `منذ ${minutes} دقيقة`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `منذ ${hours} ساعة`
+  return `منذ ${Math.floor(hours / 24)} يوم`
+}

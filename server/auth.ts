@@ -25,6 +25,7 @@ export function verifyPin(pin: string, stored: string): boolean {
 export interface SessionUser {
   id: string; username: string; name: string
   role: 'admin' | 'manager' | 'cashier'; branch_id: string | null
+  platform_admin?: boolean
 }
 
 export async function createSession(db: Db, userId: string): Promise<string> {
@@ -53,7 +54,7 @@ export async function userFromRequest(db: Db, req: Request): Promise<SessionUser
   if (!match) return null
   const tokenHash = createHash('sha256').update(match[1]).digest('hex')
   const rows = await db.query<SessionUser>(
-    `SELECT u.id, u.username, u.name, u.role, u.branch_id
+    `SELECT u.id, u.username, u.name, u.role, u.branch_id, u.platform_admin
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
     [tokenHash],
