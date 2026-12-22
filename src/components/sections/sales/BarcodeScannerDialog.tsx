@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Barcode, CameraOff, CheckCircle2, Flashlight, Focus, Keyboard, Minus, Plus, RotateCcw, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { chooseBackCamera, normalizeBarcodeCode, scanCropRect } from '@/lib/barcode-scan'
+import { chooseBackCamera, guideCropRect, normalizeBarcodeCode, scanCropRect, whitenSaturatedPixels } from '@/lib/barcode-scan'
 
 type Props = {
   open: boolean
@@ -82,9 +82,12 @@ async function openCameraStream(): Promise<MediaStream> {
 /**
  * iOS-safe camera barcode scanner.
  * Safari has no BarcodeDetector, so ZXing decodes EAN-13/UPC/Code128/Code39.
- * We decode a magnified center crop (small clothing labels) alternating with
- * the full frame, keep the keyboard closed until manual entry is requested,
- * and use continuous focus/zoom/torch only when the device exposes them.
+ * Attempts rotate through: the visible guide crop, the same crop with
+ * saturated garment colors whitened (a white label on red fabric otherwise
+ * loses its quiet zones to near-black luminance and never decodes), the
+ * full frame whitened, and a wide center crop. The keyboard stays closed
+ * until manual entry is requested, and continuous focus/zoom/torch are used
+ * only when the device exposes them.
  */
 export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -197,13 +200,24 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
           if (cancelled || doneRef.current) return
           try {
             if (context && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
-              const crop = frame % 3 === 2
+              // Rotate crops/preprocessing: guide crop, guide crop with
+              // saturated colors whitened, full frame whitened, wide crop.
+              // Whitening is what makes labels on red/colored garments read.
+              const mode = frame % 4
+              const crop = mode === 2
                 ? { x: 0, y: 0, width: video.videoWidth, height: video.videoHeight }
-                : scanCropRect(video.videoWidth, video.videoHeight)
-              const targetWidth = Math.min(1600, Math.max(960, crop.width))
+                : mode === 3
+                  ? scanCropRect(video.videoWidth, video.videoHeight)
+                  : guideCropRect(video.videoWidth, video.videoHeight)
+              const targetWidth = Math.min(1400, Math.max(960, crop.width))
               canvas.width = targetWidth
               canvas.height = Math.max(1, Math.round(targetWidth * crop.height / crop.width))
               context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
+              if (mode === 1 || mode === 2) {
+                const image = context.getImageData(0, 0, canvas.width, canvas.height)
+                whitenSaturatedPixels(image.data)
+                context.putImageData(image, 0, 0)
+              }
               const result = reader.decodeFromCanvas(canvas)
               finish(result.getText())
               return

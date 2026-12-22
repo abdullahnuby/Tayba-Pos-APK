@@ -65,3 +65,54 @@ export function scanCropRect(videoWidth: number, videoHeight: number): ScanCrop 
     height,
   }
 }
+
+/**
+ * Crop that matches what the seller actually sees inside the guide frame.
+ * The preview is a 4:3 box with object-cover, so a 16:9 camera frame is
+ * cropped on the sides in the preview; decoding the full frame width would
+ * include garment/background the seller cannot see (and that can destroy the
+ * barcode quiet zones). Guide is 92% x 46% of the preview; we add a small
+ * margin so quiet zones just outside the guide are still included.
+ */
+export function guideCropRect(videoWidth: number, videoHeight: number, previewAspect = 4 / 3): ScanCrop {
+  const videoAspect = videoWidth / Math.max(1, videoHeight)
+  let visibleWidth = videoWidth
+  let visibleHeight = videoHeight
+  if (videoAspect > previewAspect) visibleWidth = Math.round(videoHeight * previewAspect)
+  else visibleHeight = Math.round(videoWidth / previewAspect)
+  const width = Math.max(1, Math.min(videoWidth, Math.round(visibleWidth * 0.98)))
+  const height = Math.max(1, Math.min(videoHeight, Math.round(visibleHeight * 0.58)))
+  return {
+    x: Math.max(0, Math.round((videoWidth - width) / 2)),
+    y: Math.max(0, Math.round((videoHeight - height) / 2)),
+    width,
+    height,
+  }
+}
+
+/**
+ * Whiten strongly saturated pixels in-place (RGBA buffer).
+ *
+ * Clothing labels often sit on saturated garments (e.g. a white label on red
+ * fabric). Standard luminance makes saturated red/blue/green look almost
+ * black, so the garment merges with the bars and eats the quiet zones and
+ * ZXing never finds the code — even when the label looks huge and clear.
+ * Barcode bars/labels are near-neutral (low saturation), so whitening only
+ * saturated pixels restores the quiet zones without touching the bars.
+ * Verified on Abdullah's iPhone screenshot: Code128 "3003" on red fabric
+ * fails every ZXing mode before, and decodes immediately after.
+ */
+export function whitenSaturatedPixels(data: Uint8ClampedArray, saturationThreshold = 45): void {
+  for (let i = 0; i + 2 < data.length; i += 4) {
+    const r = data[i]
+    const g = data[i + 1]
+    const b = data[i + 2]
+    const max = r > g ? (r > b ? r : b) : (g > b ? g : b)
+    const min = r < g ? (r < b ? r : b) : (g < b ? g : b)
+    if (max - min > saturationThreshold) {
+      data[i] = 255
+      data[i + 1] = 255
+      data[i + 2] = 255
+    }
+  }
+}

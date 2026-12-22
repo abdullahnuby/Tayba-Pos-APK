@@ -569,7 +569,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       .find(x => barcodeCodesMatch(x.v.barcode, normalized) || barcodeCodesMatch(x.v.sku, normalized))
 
     if (found) handlePickVariant(found.v, found.name)
-    else toast.error('الباركود غير موجود')
+    else toast.error(`اتقرأ الباركود ${normalized} بس مش موجود في المنتجات`)
   }
 
   function roundMoney(value: number) {
