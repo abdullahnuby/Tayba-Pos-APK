@@ -94,7 +94,7 @@ export function SalesInvoicesSection() {
     enabled: !!openId,
   })
 
-  const items = listQuery.data?.items ?? []
+  const items = Array.isArray(listQuery.data?.items) ? listQuery.data.items : []
   const totals = useMemo(() => {
     const totalSales = items.reduce((s, r) => s + Number(r.total || 0), 0)
     const totalDiscount = items.reduce((s, r) => s + Number(r.discount || 0), 0)
@@ -108,7 +108,7 @@ export function SalesInvoicesSection() {
   function startEdit(d: InvoiceDetail) {
     setEditDate(d.date?.slice(0, 10) || todayISO())
     setEditDiscount(Number(d.discount || 0))
-    setEditItems(d.items.map(i => ({ variantId: i.variantId, quantity: Number(i.quantity), price: Number(i.unitPrice), name: i.product_name || '', sku: i.sku || '' })))
+    setEditItems((Array.isArray(d.items)?d.items:[]).map(i => ({ variantId: i.variantId, quantity: Number(i.quantity), price: Number(i.unitPrice), name: i.product_name || '', sku: i.sku || '' })))
     setEditMode(true)
   }
 
@@ -166,7 +166,7 @@ export function SalesInvoicesSection() {
   function printInvoice(d: InvoiceDetail) {
     const win = window.open('', '_blank', 'width=900,height=900')
     if (!win) return toast.error('اسمح بفتح نافذة الطباعة')
-    const itemsHtml = d.items.map(it => `<tr><td>${escapeHtml(it.product_name || 'صنف')}<div class="muted">${escapeHtml(it.sku || '')}${it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}${it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''}</div></td><td>${it.quantity}</td><td>${formatEGP(it.unitPrice)} ج.م</td><td>${formatEGP(it.total)} ج.م</td></tr>`).join('')
+    const itemsHtml = (Array.isArray(d.items)?d.items:[]).map(it => `<tr><td>${escapeHtml(it.product_name || 'صنف')}<div class="muted">${escapeHtml(it.sku || '')}${it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}${it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''}</div></td><td>${it.quantity}</td><td>${formatEGP(it.unitPrice)} ج.م</td><td>${formatEGP(it.total)} ج.م</td></tr>`).join('')
     win.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>فاتورة ${escapeHtml(d.invoiceNo)}</title><style>body{font-family:Arial,sans-serif;margin:0;padding:24px;color:#111}.sheet{max-width:780px;margin:auto}.head{text-align:center;border-bottom:1px dashed #999;padding-bottom:14px}.title{font-size:26px;font-weight:800}.meta{font-size:12px;color:#555;margin-top:6px}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:9px 6px;border-bottom:1px solid #eee;text-align:right;font-size:13px}th{background:#f5f5f5}.muted{font-size:10px;color:#777;margin-top:3px}.totals{margin-top:18px;margin-right:auto;width:300px}.row{display:flex;justify-content:space-between;padding:6px 0}.grand{font-size:18px;font-weight:800;border-top:1px solid #222;margin-top:6px;padding-top:10px}@media print{@page{margin:8mm}body{padding:0}.sheet{max-width:none}}</style></head><body><div class="sheet"><div class="head"><div class="title">${escapeHtml(storeName)}</div><div>فاتورة مبيعات</div><div class="meta">رقم الفاتورة: ${escapeHtml(d.invoiceNo)} · ${escapeHtml(formatDateTime(d.date))} · ${escapeHtml(d.user?.name || '')}</div><div class="meta">العميل: ${escapeHtml(d.customer?.name || 'عميل نقدي')} · الدفع: ${escapeHtml(paymentMethodLabel(d.paymentMethod))}</div></div><table><thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th></tr></thead><tbody>${itemsHtml}</tbody></table><div class="totals"><div class="row"><span>الخصم</span><b>${formatEGP(d.discount)} ج.م</b></div><div class="row grand"><span>الإجمالي</span><b>${formatEGP(d.total)} ج.م</b></div><div class="row"><span>المدفوع</span><b>${formatEGP(d.paid)} ج.م</b></div><div class="row"><span>الباقي</span><b>${formatEGP(Math.max(0,d.total-d.paid))} ج.م</b></div></div><p style="text-align:center;margin-top:28px;font-size:11px;color:#666">شكرًا لتعاملكم مع ${escapeHtml(storeName)}</p></div><script>window.onload=()=>{window.print();setTimeout(()=>window.close(),500)}</script></body></html>`)
     win.document.close()
   }
@@ -188,24 +188,24 @@ export function SalesInvoicesSection() {
             ))}
           </div>
           {period === 'custom' && <>
-            <div><label className="text-xs">من</label><Input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)} className="mt-1 h-11" /></div>
-            <div><label className="text-xs">إلى</label><Input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)} className="mt-1 h-11" /></div>
+            <div><label className="text-xs">من</label><Input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)} className="mt-1 h-10" /></div>
+            <div><label className="text-xs">إلى</label><Input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)} className="mt-1 h-10" /></div>
           </>}
           <div className="relative min-w-[180px] flex-1">
             <Search className="absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input placeholder="بحث برقم الفاتورة أو اسم العميل" value={search} onChange={e => setSearch(e.target.value)} className="h-11 pr-9" />
+            <Input placeholder="بحث برقم الفاتورة أو اسم العميل" value={search} onChange={e => setSearch(e.target.value)} className="h-10 pr-9" />
           </div>
-          <Button variant="outline" className="h-11" onClick={() => listQuery.refetch()} disabled={listQuery.isFetching}>
+          <Button variant="outline" className="h-10" onClick={() => listQuery.refetch()} disabled={listQuery.isFetching}>
             <RefreshCw className={listQuery.isFetching ? 'animate-spin' : ''} /> تحديث
           </Button>
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card><CardContent className="p-4"><small>عدد الفواتير</small><div className="mt-1 text-xl font-black">{totals.count}</div></CardContent></Card>
-        <Card><CardContent className="p-4"><small>إجمالي المبيعات</small><div className="mt-1 text-xl font-black">{money(totals.totalSales)}</div></CardContent></Card>
-        <Card><CardContent className="p-4"><small>إجمالي الخصومات</small><div className="mt-1 text-xl font-black">{money(totals.totalDiscount)}</div></CardContent></Card>
-        <Card><CardContent className="p-4"><small>متوسط الفاتورة</small><div className="mt-1 text-xl font-black">{money(totals.avg)}</div></CardContent></Card>
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3">
+        <Card><CardContent className="p-3 lg:p-4"><small className="text-[11px] font-bold text-muted-foreground">عدد الفواتير</small><div className="mt-0.5 text-base font-black leading-tight lg:text-xl">{totals.count}</div></CardContent></Card>
+        <Card><CardContent className="p-3 lg:p-4"><small className="text-[11px] font-bold text-muted-foreground">إجمالي المبيعات</small><div className="mt-0.5 text-base font-black leading-tight lg:text-xl">{money(totals.totalSales)}</div></CardContent></Card>
+        <Card><CardContent className="p-3 lg:p-4"><small className="text-[11px] font-bold text-muted-foreground">إجمالي الخصومات</small><div className="mt-0.5 text-base font-black leading-tight lg:text-xl">{money(totals.totalDiscount)}</div></CardContent></Card>
+        <Card><CardContent className="p-3 lg:p-4"><small className="text-[11px] font-bold text-muted-foreground">متوسط الفاتورة</small><div className="mt-0.5 text-base font-black leading-tight lg:text-xl">{money(totals.avg)}</div></CardContent></Card>
       </div>
 
       <Card>
@@ -262,7 +262,7 @@ export function SalesInvoicesSection() {
                 <span>العميل</span><b>{d.customer?.name || 'عميل نقدي'}</b>
               </div>
               <div className="space-y-1.5">
-                {d.items.map(it => (
+                {(Array.isArray(d.items)?d.items:[]).map(it => (
                   <div key={it.id} className="flex items-center justify-between rounded-xl border p-2.5 text-sm">
                     <div><b>{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
                     <b>{money(it.total)}</b>
@@ -302,7 +302,7 @@ export function SalesInvoicesSection() {
             <div className="space-y-3">
               <div>
                 <Label className="text-xs">تاريخ الفاتورة</Label>
-                <Input type="date" value={editDate} onChange={e => setEditDate(e.target.value)} className="mt-1 h-11" />
+                <Input type="date" value={editDate} onChange={e => setEditDate(e.target.value)} className="mt-1 h-10" />
               </div>
               <div className="space-y-1.5">
                 {editItems.map((it, idx) => (
@@ -320,7 +320,7 @@ export function SalesInvoicesSection() {
               </div>
               <div>
                 <Label className="text-xs">الخصم</Label>
-                <Input type="number" value={editDiscount} onChange={e => setEditDiscount(Number(e.target.value) || 0)} className="mt-1 h-11" />
+                <Input type="number" value={editDiscount} onChange={e => setEditDiscount(Number(e.target.value) || 0)} className="mt-1 h-10" />
               </div>
               <div className="flex justify-between rounded-xl bg-muted p-3 font-bold"><span>الإجمالي بعد التعديل</span><span>{money(Math.max(0, editTotal))}</span></div>
               <DialogFooter className="gap-2 sm:justify-start">

@@ -19,6 +19,15 @@
     {
       "headers": [
         {
+          "key": "Cache-Control",
+          "value": "no-cache, must-revalidate"
+        }
+      ],
+      "source": "/(index.html|manifest.webmanifest)"
+    },
+    {
+      "headers": [
+        {
           "key": "X-Content-Type-Options",
           "value": "nosniff"
         },

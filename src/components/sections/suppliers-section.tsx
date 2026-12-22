@@ -128,7 +128,7 @@ export function SuppliersSection() {
   const totalOwed = suppliers.reduce((s, x) => s + Math.max(0, x.balance || 0), 0)
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold tracking-tight">الموردين</h2>
@@ -142,7 +142,7 @@ export function SuppliersSection() {
       {/* Summary card */}
       {totalOwed > 0 && (
         <Card className="border-[#ffd9a0] bg-[#fff1d6]">
-          <CardContent className="flex items-center justify-between p-5">
+          <CardContent className="flex items-center justify-between p-3">
             <div>
               <p className="text-xs text-[#d97706]">إجمالي المستحق للموردين</p>
               <p className="text-2xl font-bold text-[#d97706]">{formatEGP(totalOwed)} ج.م</p>
@@ -175,7 +175,7 @@ export function SuppliersSection() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((s) => (
             <Card key={s.id} className="card-hover">
-              <CardContent className="p-5">
+              <CardContent className="p-3">
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2 mb-3">
                   <div className="min-w-0 flex-1">
@@ -202,7 +202,7 @@ export function SuppliersSection() {
                 )}
 
                 {/* Stats */}
-                <div className="grid grid-cols-2 gap-2 my-3 py-2 border-y">
+                <div className="grid grid-cols-2 gap-2 my-2 py-1.5 border-y">
                   <div className="text-center">
                     <p className="text-[10px] text-muted-foreground">فواتير</p>
                     <p className="text-base font-bold">{s._count?.purchases || 0}</p>
@@ -214,7 +214,7 @@ export function SuppliersSection() {
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-2 mt-3">
+                <div className="flex items-center gap-2 mt-2">
                   {s.balance > 0 && (
                     <Button size="sm" variant="default" className="flex-1 h-11" onClick={() => { setPayDialog(s); setPayAmount(s.balance); setPayIdemKey(crypto.randomUUID()) }}>
                       <Wallet className="size-4" /> سداد {formatEGP(s.balance)}

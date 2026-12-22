@@ -382,7 +382,7 @@ export function UsersSection() {
               <TableHeader>
                 <TableRow>
                   <TableHead>الاسم</TableHead>
-                  <TableHead>اسم المستخدم</TableHead>
+                  <TableHead className="hidden sm:table-cell">اسم المستخدم</TableHead>
                   <TableHead>الصلاحية</TableHead>
                   <TableHead>الحالة</TableHead>
                   <TableHead className="text-left">
@@ -403,7 +403,7 @@ export function UsersSection() {
                     {/* username */}
                     <TableCell
                       dir="ltr"
-                      className="text-muted-foreground"
+                      className="hidden text-muted-foreground sm:table-cell"
                     >
                       {u.username}
                     </TableCell>
@@ -421,7 +421,7 @@ export function UsersSection() {
                           })
                         }
                       >
-                        <SelectTrigger className="w-32 h-8">
+                        <SelectTrigger className="h-9 w-24 sm:w-32">
                           <SelectValue>
                             {ROLE_LABEL[u.role]}
                           </SelectValue>
@@ -460,6 +460,7 @@ export function UsersSection() {
                         />
 
                         <Badge
+                          className="hidden sm:inline-flex"
                           variant={
                             u.active
                               ? 'default'

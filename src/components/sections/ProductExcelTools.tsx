@@ -88,11 +88,11 @@ export function ProductExcelTools() {
   }
 
   return <>
-    <div className="flex flex-wrap gap-2">
-      <Button variant="outline" className="h-14 rounded-2xl" onClick={()=>inputRef.current?.click()} disabled={busy}><Upload className="me-2 size-4"/> استيراد Excel</Button>
+    <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:gap-2">
+      <Button variant="outline" className="h-10 min-w-0 rounded-xl px-2 text-[11px] sm:h-11 sm:px-3 sm:text-sm" onClick={()=>inputRef.current?.click()} disabled={busy}><Upload className="me-1 size-4 shrink-0"/> استيراد Excel</Button>
       <input ref={inputRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={e=>{const f=e.target.files?.[0]; if(f) void parseFile(f)}} />
-      <Button variant="outline" className="h-14 rounded-2xl" onClick={downloadTemplate}><FileSpreadsheet className="me-2 size-4"/> قالب Excel</Button>
-      <Button variant="outline" className="h-14 rounded-2xl" onClick={()=>void exportProducts()}><Download className="me-2 size-4"/> تصدير المنتجات</Button>
+      <Button variant="outline" className="h-10 min-w-0 rounded-xl px-2 text-[11px] sm:h-11 sm:px-3 sm:text-sm" onClick={downloadTemplate}><FileSpreadsheet className="me-1 size-4 shrink-0"/> قالب Excel</Button>
+      <Button variant="outline" className="h-10 min-w-0 rounded-xl px-2 text-[11px] sm:h-11 sm:px-3 sm:text-sm" onClick={()=>void exportProducts()}><Download className="me-1 size-4 shrink-0"/> تصدير المنتجات</Button>
     </div>
 
     <Dialog open={open} onOpenChange={setOpen}>

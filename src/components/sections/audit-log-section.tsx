@@ -42,7 +42,7 @@ export function AuditLogSection() {
     queryKey: ['audit-logs'],
     queryFn: async () => (await fetch('/api/audit-logs?limit=200')).json(),
   })
-  const logs = data?.items || []
+  const logs = Array.isArray(data?.items) ? data.items : []
 
   return (
     <div className="space-y-6">

@@ -327,7 +327,7 @@ button:focus-visible, [role="button"]:focus-visible, input:focus-visible, select
 }
 
 @media (pointer: coarse) {
-  button, [role="button"] { min-height: 48px; }
+  button:not([data-slot="switch"]), [role="button"] { min-height: 48px; }
   input, select, textarea { min-height: 48px; }
   button.size-8, [role="button"].size-8 { min-height: 48px; min-width: 48px; width: 48px; height: 48px; }
   button.size-9, [role="button"].size-9 { min-height: 48px; min-width: 48px; width: 48px; height: 48px; }
@@ -1455,3 +1455,66 @@ button, [role="button"] {
   .kayan-stat__value { font-size: 1.3rem; }
   .kayan-stat__icon { width: 2.1rem; height: 2.1rem; border-radius: .75rem; }
 }
+
+/* 2026-12-22 phone review: compact operator density on every page.
+   Locked identity only: blue-gray ground, white cards, navy text,
+   orange action, green open shift. No beige, no dark logo disc. */
+html, body { background: #edf1f7 !important; color: #16283f; }
+.kayan-mark {
+  background: #fff7e8 !important;
+  border: 1px solid #ffd9a0;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+.kayan-mark__image { width: 82%; height: 82%; }
+input::placeholder, textarea::placeholder { color: #7c8aa0 !important; opacity: 1 !important; }
+@media (max-width: 767px) {
+  .kayan-page-header { gap: .55rem !important; padding: 0 .1rem .45rem !important; }
+  .kayan-eyebrow { margin-bottom: .15rem; font-size: 9px; }
+  .kayan-page-title { font-size: 1.35rem !important; line-height: 1.15; }
+  .kayan-page-description { margin-top: .2rem; font-size: .72rem; line-height: 1.45; }
+  .kayan-page-header > div:last-child { display: flex; flex-wrap: wrap; gap: .4rem; }
+  .kayan-stat { min-height: 88px !important; padding: .7rem .75rem !important; border-radius: 1rem !important; box-shadow: 0 6px 16px rgba(11,42,91,.05) !important; }
+  .kayan-stat::after { width: 76px; height: 76px; inset-inline-end: -28px; inset-block-end: -34px; }
+  .kayan-stat__label { font-size: .64rem; }
+  .kayan-stat__value { margin-top: .15rem; font-size: 1.25rem !important; }
+  .kayan-stat__hint { font-size: .6rem; }
+  .kayan-stat__icon { width: 1.9rem !important; height: 1.9rem !important; border-radius: .65rem !important; }
+  .kayan-stat__icon svg { width: 16px; height: 16px; }
+  .kayan-surface, .kayan-search-shell { border-radius: 1rem !important; box-shadow: 0 6px 16px rgba(11,42,91,.05) !important; }
+  .kayan-empty { min-height: 150px; padding: 1.2rem .8rem; }
+  .kayan-product-row { padding: 10px 12px !important; }
+}
+@media (max-width: 767px) {
+  main h2 { font-size: 1.35rem !important; line-height: 1.2 !important; }
+  main [class~="space-y-5"] > * + * { margin-top: .75rem !important; }
+  main [data-slot="card-content"] { padding: .85rem !important; }
+  main [data-slot="card-header"] { padding: .85rem .85rem 0 !important; }
+  main button { touch-action: manipulation; }
+}
+
+/* Phone-review round: compact stat/filter cards on every page (mobile only). */
+@media (max-width: 767px) {
+  main [data-slot="card"] { border-radius: 14px !important; padding-block: .35rem !important; gap: .5rem !important; }
+  main [data-slot="card-content"]:not(.p-0) { padding: .5rem .65rem !important; }
+  main [data-slot="card-header"] { padding: .7rem .75rem 0 !important; gap: .35rem !important; }
+  main [data-slot="card-title"] { font-size: .95rem !important; line-height: 1.25 !important; }
+  main [data-slot="card-description"] { font-size: .7rem !important; line-height: 1.45 !important; }
+  main .grid { gap: .5rem !important; }
+  main [class~="space-y-6"] > * + *, main [class~="space-y-5"] > * + *, main [class~="space-y-4"] > * + * { margin-top: .65rem !important; }
+  main [data-slot="card-content"] .text-xl, main [data-slot="card-content"] .text-2xl { font-size: 1.05rem !important; line-height: 1.25 !important; }
+  main [data-slot="card-content"] .text-lg { font-size: .98rem !important; line-height: 1.3 !important; }
+  main [data-slot="card-content"] small { font-size: .68rem; line-height: 1.35; }
+  main button:not([data-slot="switch"]), main input, main select, main textarea, header button { min-height: 40px !important; }
+  main button.size-8, main button.size-9, main button.size-10 { min-height: 40px !important; min-width: 40px !important; width: 40px !important; height: 40px !important; }
+  main .h-11 { height: 2.5rem !important; }
+  main .h-12 { height: 2.6rem !important; }
+  main .h-14 { height: 2.9rem !important; }
+  main input, main select, main [data-slot="select-trigger"] { font-size: .82rem !important; }
+  main table th, main table td { padding: .45rem .5rem !important; font-size: .78rem !important; }
+  main .p-8, main .p-10 { padding: 1.1rem .8rem !important; }
+  .kayan-stat { min-height: 76px !important; padding: .6rem .7rem !important; }
+  .kayan-stat__value { font-size: 1.12rem !important; }
+}
+
+@media (min-width:768px){ main [data-slot="card"]{padding-block:.6rem;gap:.75rem} }

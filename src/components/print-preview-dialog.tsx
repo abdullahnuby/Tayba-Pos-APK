@@ -38,20 +38,20 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint }:
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[95vh] max-w-5xl overflow-hidden rounded-3xl">
+      <DialogContent className="flex max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-5xl flex-col gap-2 overflow-hidden rounded-2xl bg-white p-3 sm:rounded-3xl sm:p-5">
         <DialogHeader>
-          <DialogTitle>{title} — معاينة قبل الطباعة</DialogTitle>
+          <DialogTitle className="truncate text-base">{title} — معاينة قبل الطباعة</DialogTitle>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-hidden rounded-2xl border bg-muted/30">
           <iframe
             ref={iframeRef}
             title={title}
             srcDoc={html}
-            className="h-[68vh] w-full bg-white"
-            sandbox="allow-modals"
+            className="h-[58dvh] w-full bg-white sm:h-[68vh]"
+            sandbox="allow-modals allow-same-origin"
           />
         </div>
-        <DialogFooter className="gap-2 sm:justify-between">
+        <DialogFooter className="shrink-0 flex-row gap-2 [&>button]:h-11 [&>button]:flex-1 sm:justify-between sm:[&>button]:flex-none">
           <Button variant="outline" onClick={() => onOpenChange(false)}>إغلاق</Button>
           <Button onClick={print} className="gap-2">
             <Printer className="size-4" /> طباعة الآن

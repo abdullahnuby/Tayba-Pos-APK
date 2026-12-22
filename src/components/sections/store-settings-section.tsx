@@ -82,7 +82,7 @@ export function StoreSettingsSection() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div>
         <h2 className="text-2xl font-bold tracking-tight">إعدادات المحل</h2>
         <p className="text-sm text-muted-foreground">معلومات المحل، الضريبة، الفواتير، نقاط الولاء</p>
@@ -95,16 +95,16 @@ export function StoreSettingsSection() {
           </CardTitle>
           <CardDescription>تظهر في رأس الفاتورة والإيصالات</CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
+        <CardContent className="grid grid-cols-2 gap-3 px-4 sm:px-6">
+          <div className="col-span-2 space-y-1.5 sm:col-span-1">
             <Label htmlFor="sn">اسم المحل</Label>
             <Input id="sn" value={form.storeName || ''} onChange={(e) => update('storeName', e.target.value)} />
           </div>
-          <div className="space-y-1.5">
+          <div className="col-span-2 space-y-1.5 sm:col-span-1">
             <Label htmlFor="sp">الهاتف</Label>
             <Input id="sp" value={form.storePhone || ''} onChange={(e) => update('storePhone', e.target.value)} dir="ltr" />
           </div>
-          <div className="space-y-1.5 sm:col-span-2">
+          <div className="col-span-2 space-y-1.5">
             <Label htmlFor="sa">العنوان</Label>
             <Input id="sa" value={form.storeAddress || ''} onChange={(e) => update('storeAddress', e.target.value)} />
           </div>
@@ -124,7 +124,7 @@ export function StoreSettingsSection() {
           <CardTitle className="text-base">إعدادات الضريبة (VAT)</CardTitle>
           <CardDescription>ضريبة القيمة المضافة — تركية 14% في مصر</CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <CardContent className="grid grid-cols-1 gap-3 px-4 sm:grid-cols-3 sm:px-6">
           <div className="flex items-center justify-between rounded-md border p-3">
             <div>
               <Label>تفعيل الضريبة</Label>
@@ -151,7 +151,7 @@ export function StoreSettingsSection() {
           <CardTitle className="text-base">إعدادات الفواتير</CardTitle>
           <CardDescription>بادئات أرقام الفواتير</CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <CardContent className="grid grid-cols-1 gap-3 px-4 sm:grid-cols-3 sm:px-6">
           <div className="space-y-1.5">
             <Label htmlFor="sip">بادئة بيع</Label>
             <Input id="sip" value={form.saleInvoicePrefix || 'INV'} onChange={(e) => update('saleInvoicePrefix', e.target.value)} dir="ltr" />
@@ -179,7 +179,7 @@ export function StoreSettingsSection() {
           <CardTitle className="text-base">نقاط الولاء</CardTitle>
           <CardDescription>برنامج نقاط للعملاء الدائمين</CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <CardContent className="grid grid-cols-1 gap-3 px-4 sm:grid-cols-2 sm:px-6">
           <div className="flex items-center justify-between rounded-md border p-3">
             <div>
               <Label>تفعيل النقاط</Label>
@@ -228,8 +228,8 @@ export function StoreSettingsSection() {
         </CardContent>
       </Card>)}
 
-      <div className="flex justify-end">
-        <Button onClick={save} disabled={saveMutation.isPending} size="lg">
+      <div className="sticky bottom-[76px] z-30 flex lg:bottom-4 lg:justify-end">
+        <Button onClick={save} disabled={saveMutation.isPending} size="lg" className="w-full shadow-lg lg:w-auto">
           <Save className="size-4" /> {saveMutation.isPending ? 'جارٍ الحفظ...' : 'حفظ الإعدادات'}
         </Button>
       </div>

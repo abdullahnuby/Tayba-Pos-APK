@@ -25,7 +25,7 @@ function Input({ className, type, inputMode, onChange, onClick, value, defaultVa
         aria-label={props['aria-label'] ?? title}
         aria-invalid={props['aria-invalid']}
         className={cn(
-          "flex h-14 w-full min-w-0 items-center justify-center rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow,transform] outline-none md:text-sm",
+          "flex h-11 w-full min-w-0 items-center justify-center rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow,transform] outline-none md:text-sm",
           "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] active:scale-[.995]",
           "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
           isPin && "tracking-[0.45em]",
@@ -63,6 +63,7 @@ function Input({ className, type, inputMode, onChange, onClick, value, defaultVa
       type={type}
       inputMode={inputMode}
       style={{ touchAction: 'auto', WebkitUserSelect: 'text', WebkitTapHighlightColor: 'transparent', ...(props.style || {}) }}
+      placeholder={placeholder}
       value={value as React.InputHTMLAttributes<HTMLInputElement>["value"]}
       defaultValue={defaultValue}
       data-slot="input"
@@ -70,7 +71,7 @@ function Input({ className, type, inputMode, onChange, onClick, value, defaultVa
         "file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input flex h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium md:text-sm",
         "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]",
         "aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
-        "touch-text-input min-h-12 text-[16px] md:text-base",
+        "touch-text-input min-h-11 text-[16px] md:text-base",
         className
       )}
       onChange={onChange}
