@@ -139,3 +139,35 @@ export function whatsappLink(raw: string, text?: string): string | null {
   if (d.length < 10 || d.length > 15) return null
   return `https://wa.me/${d}${text ? `?text=${encodeURIComponent(text)}` : ''}`
 }
+
+export interface OrderWhatsappLine { name: string; variant?: string; quantity: number; unitPrice: number }
+export interface OrderWhatsappInput {
+  orderNo: string
+  total: number
+  customerName: string
+  customerPhone: string
+  fulfillment: 'delivery' | 'pickup'
+  city?: string
+  address?: string
+  notes?: string
+  lines: OrderWhatsappLine[]
+}
+
+/** Full order details for the shop's WhatsApp, so the order is readable
+ *  there without opening the dashboard first. */
+export function orderWhatsappText(input: OrderWhatsappInput): string {
+  const money = (n: number) => `${Math.round(n * 100) / 100} ج.م`
+  const parts = [
+    `طلب جديد من المتجر الإلكتروني رقم ${input.orderNo}`,
+    ...input.lines.map(l =>
+      `- ${l.name}${l.variant ? ` (${l.variant})` : ''} × ${l.quantity} = ${money(l.unitPrice * l.quantity)}`),
+    `الإجمالي: ${money(input.total)} عند الاستلام`,
+    `الاسم: ${input.customerName}`,
+    `التليفون: ${input.customerPhone}`,
+    input.fulfillment === 'delivery'
+      ? `توصيل: ${[input.city, input.address].filter(Boolean).join(' — ')}`
+      : 'استلام من المحل',
+  ]
+  if (input.notes?.trim()) parts.push(`ملاحظات: ${input.notes.trim()}`)
+  return parts.join('\n')
+}

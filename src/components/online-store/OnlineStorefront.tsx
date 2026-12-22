@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { formatMoney } from '@/lib/format'
 import {
-  cartTotals, parseOnlineStoreSettings, validateCheckout, whatsappLink,
+  cartTotals, orderWhatsappText, parseOnlineStoreSettings, validateCheckout, whatsappLink,
   type OnlineStoreSettings,
 } from '@/lib/online-store'
 import { cn } from '@/lib/utils'
@@ -40,7 +40,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   const [fulfillment, setFulfillment] = useState<'delivery' | 'pickup'>('delivery')
   const [form, setForm] = useState({ name: '', phone: '', city: '', address: '', notes: '' })
   const [placing, setPlacing] = useState(false)
-  const [placed, setPlaced] = useState<{ orderNo: string; total: number } | null>(null)
+  const [placed, setPlaced] = useState<{ orderNo: string; total: number; whatsappText: string } | null>(null)
   const idempotencyKey = useRef(crypto.randomUUID())
 
   useEffect(() => {
@@ -113,7 +113,18 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       })
       const j = await r.json().catch(() => null)
       if (!r.ok) throw new Error(j?.error || 'تعذر إرسال الطلب، حاول تاني')
-      setPlaced({ orderNo: j.orderNo, total: Number(j.total) })
+      setPlaced({
+        orderNo: j.orderNo, total: Number(j.total),
+        whatsappText: orderWhatsappText({
+          orderNo: j.orderNo, total: Number(j.total),
+          customerName: form.name, customerPhone: form.phone, fulfillment,
+          city: form.city, address: form.address, notes: form.notes,
+          lines: cartLines.map(l => ({
+            name: l.product.name, variant: variantLabel(l.variant),
+            quantity: l.quantity, unitPrice: l.variant.price,
+          })),
+        }),
+      })
       setCart({}); setCartOpen(false)
       idempotencyKey.current = crypto.randomUUID()
     } catch (e) {
@@ -137,7 +148,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   }
 
   const wa = whatsappLink(data.settings.whatsapp || data.store.phone || '',
-    placed ? `طلب جديد من المتجر الإلكتروني رقم ${placed.orderNo}` : `أهلًا ${data.store.name}، عندي استفسار عن منتج في المتجر`)
+    placed ? placed.whatsappText : `أهلًا ${data.store.name}، عندي استفسار عن منتج في المتجر`)
 
   return (
     <div dir="rtl" className="min-h-screen bg-[#f5f3ff] pb-28 text-[#2e1065]">
@@ -191,7 +202,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
               رقم الطلب <b dir="ltr">{placed.orderNo}</b> · الإجمالي {formatMoney(placed.total)} عند الاستلام.
               المحل هيتواصل معاك للتأكيد.
             </p>
-            {wa && <a href={wa} target="_blank" rel="noreferrer" className="mt-3 inline-flex h-10 items-center gap-2 rounded-full bg-[#15803d] px-4 text-xs font-black text-white"><MessageCircle className="size-4" /> ابعت رقم الطلب واتساب</a>}
+            {wa && <a href={wa} target="_blank" rel="noreferrer" className="mt-3 inline-flex h-10 items-center gap-2 rounded-full bg-[#15803d] px-4 text-xs font-black text-white"><MessageCircle className="size-4" /> ابعت تفاصيل الطلب واتساب للمحل</a>}
           </section>
         )}
 

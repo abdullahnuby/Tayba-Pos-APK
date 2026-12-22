@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   cartTotals, deliveryFeeFor, parseOnlineStoreSettings, shopSlugFromPath,
-  validateCheckout, whatsappLink, ONLINE_ORDER_NEXT,
+  validateCheckout, whatsappLink, orderWhatsappText, ONLINE_ORDER_NEXT,
 } from '../online-store'
 
 describe('online store settings', () => {
@@ -88,6 +88,22 @@ describe('order flow + whatsapp', () => {
     expect(ONLINE_ORDER_NEXT.cancelled).toEqual([])
     expect(ONLINE_ORDER_NEXT.new).toContain('cancelled')
     expect(ONLINE_ORDER_NEXT.ready).toContain('shipped')
+  })
+  it('writes the full order into the WhatsApp message', () => {
+    const text = orderWhatsappText({
+      orderNo: 'ON-7', total: 410, customerName: 'سارة', customerPhone: '01001234567',
+      fulfillment: 'delivery', city: 'الأقصر', address: 'شارع التلفزيون',
+      lines: [{ name: 'بيجامة', variant: 'L · وردي', quantity: 2, unitPrice: 180 }],
+    })
+    expect(text).toContain('رقم ON-7')
+    expect(text).toContain('بيجامة (L · وردي) × 2 = 360 ج.م')
+    expect(text).toContain('الإجمالي: 410 ج.م')
+    expect(text).toContain('توصيل: الأقصر — شارع التلفزيون')
+    const pickup = orderWhatsappText({
+      orderNo: 'ON-8', total: 100, customerName: 'منى', customerPhone: '0100',
+      fulfillment: 'pickup', lines: [],
+    })
+    expect(pickup).toContain('استلام من المحل')
   })
   it('builds wa.me links for Egyptian numbers', () => {
     expect(whatsappLink('01149584443')).toBe('https://wa.me/201149584443')
