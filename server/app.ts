@@ -1001,14 +1001,14 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       const out = []
       for (const r of rows) {
         const its = await db.query(
-          `SELECT pi.*, v.sku, v.size, v.color, pr.name AS product_name
+          `SELECT pi.*, v.sku, v.barcode, v.size, v.color, v.sell_price, pr.name AS product_name
            FROM purchase_items pi JOIN product_variants v ON v.id = pi.variant_id
            JOIN products pr ON pr.id = v.product_id WHERE pi.purchase_id = $1`, [r.id])
         out.push({ ...aliasRow(r), taxAmount: 0, supplier: { name: r.supplier_name || '' },
           paymentMethod: r.payment_method || 'cash', items: its.map((i: any) => ({ id: i.id, variantId: i.variant_id, quantity: Number(i.quantity),
             enteredQuantity: i.entered_quantity == null ? Number(i.quantity) : Number(i.entered_quantity), unit: i.unit || 'piece', unitFactor: Number(i.unit_factor || 1),
             unitCost: Number(i.unit_cost), total: Number(i.total),
-            variant: { sku: i.sku, size: i.size, color: i.color, product: { name: i.product_name } } })) })
+            variant: { sku: i.sku, barcode: i.barcode, size: i.size, color: i.color, sellPrice: Number(i.sell_price || 0), product: { name: i.product_name } } })) })
       }
       return json({ items: out, total: out.length })
     }

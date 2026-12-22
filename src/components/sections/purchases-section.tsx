@@ -2,24 +2,27 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { escapeHtml } from '@/lib/utils'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Plus, ShoppingCart, Eye, Trash2, Minus, X, Check, Printer, Search as SearchIcon } from 'lucide-react'
+import { Plus, ShoppingCart, Eye, Trash2, Minus, X, Check, Printer, Barcode, Search as SearchIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatEGP, formatDateTime } from '@/lib/format'
 import { EmptyState } from '@/components/empty-state'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
 import { unitLabel } from '@/lib/units'
+import { buildBarcodeLabelsHtml, countBarcodeLabels, LABEL_SIZES, validEAN13, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
 
-interface Variant { id: string; sku: string; size: string | null; color: string | null; costPrice: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
+interface Variant { id: string; sku: string; barcode?: string | null; size: string | null; color: string | null; costPrice: number; sellPrice?: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
 interface Supplier { id: string; name: string; balance: number }
-interface Purchase { id: string; invoiceNo: string; date: string; subtotal: number; discount: number; taxAmount: number; total: number; paid: number; status: string; notes?: string | null; supplier?: { name: string }; items?: { id: string; variantId: string; quantity: number; unitCost: number; total: number; enteredQuantity?: number | null; unit?: string | null; unitFactor?: number | null; variant: { sku: string; size: string | null; color: string | null; product: { name: string } } }[] | null }
-interface LineItem { variantId: string; quantity: number; unitCost: number; enteredQuantity: number; unit: string; unitFactor: number }
+interface Category { id: string; name: string }
+interface PurchaseProduct { id: string; name: string; categoryId?: string; category_id?: string; category?: Category | null; variants: Variant[] }
+interface Purchase { id: string; invoiceNo: string; date: string; subtotal: number; discount: number; taxAmount: number; total: number; paid: number; status: string; notes?: string | null; supplier?: { name: string }; items?: { id: string; variantId: string; quantity: number; unitCost: number; total: number; enteredQuantity?: number | null; unit?: string | null; unitFactor?: number | null; variant: { sku: string; barcode?: string | null; size: string | null; color: string | null; sellPrice?: number; product: { name: string } } }[] | null }
+interface LineItem { variantId: string; quantity: number; unitCost: number; enteredQuantity: number; unit: string; unitFactor: number; productName?: string; sku?: string; barcode?: string | null; size?: string | null; color?: string | null; sellPrice?: number }
 
 const QUICK_AMOUNTS = [0, 100, 200, 500, 1000, 2000]
 function money(n: number) { return `${formatEGP(n)} ج.م` }
@@ -61,33 +64,128 @@ export function PurchasesSection() {
   const [notes, setNotes] = useState('')
   const [items, setItems] = useState<LineItem[]>([])
   const [productFilter, setProductFilter] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState('all')
+  const [quickOpen, setQuickOpen] = useState(false)
+  const [quick, setQuick] = useState({ name: '', categoryId: '', newCategory: '', size: '', color: '', costPrice: '', sellPrice: '' })
   const [moneyEditor, setMoneyEditor] = useState<'discount'|'paid'|'price'|'qty'|null>(null)
   const [editingLine, setEditingLine] = useState<number | null>(null)
   const [printPreview, setPrintPreview] = useState<{title:string;html:string}|null>(null)
+  const [labelSize, setLabelSize] = useState<LabelSizeId>('50x30')
+  const [savedPurchaseLabels, setSavedPurchaseLabels] = useState<{ invoiceNo: string; items: BarcodeLabelItem[] } | null>(null)
+  const pendingPurchaseLabelsRef = useRef<BarcodeLabelItem[]>([])
 
   const storeSettings = useQuery<any>({ queryKey: ['store-settings'], queryFn: async () => { const r = await fetch('/api/store-settings'); return r.ok ? r.json() : {} } })
   const storeName = String(storeSettings.data?.storeName || 'طيبه ستور')
   const { data: purchasesData, isLoading } = useQuery<{ items: Purchase[] }>({ queryKey: ['purchases'], queryFn: async () => (await fetch('/api/purchases?pageSize=100')).json() })
   const purchases = Array.isArray(purchasesData?.items) ? purchasesData.items : []
-  const { data: productsData } = useQuery<{ items: { id: string; name: string; variants: Variant[] }[] }>({ queryKey: ['products-for-purchases'], queryFn: async () => (await fetch('/api/products?pageSize=500')).json() })
+  const { data: productsData } = useQuery<{ items: PurchaseProduct[] }>({ queryKey: ['products-for-purchases'], queryFn: async () => (await fetch('/api/products?pageSize=500')).json() })
+  const { data: categories = [] } = useQuery<Category[]>({ queryKey: ['categories'], queryFn: async () => { const j = await (await fetch('/api/categories')).json().catch(() => []); return Array.isArray(j) ? j : (Array.isArray(j?.items) ? j.items : []) } })
   const { data: suppliers = [] } = useQuery<Supplier[]>({ queryKey: ['suppliers'], queryFn: async () => (await fetch('/api/suppliers')).json() })
-  const allVariants = useMemo(() => (Array.isArray(productsData?.items) ? productsData.items : []).flatMap(p => (Array.isArray(p.variants) ? p.variants : []).map(v => ({ ...v, productName: p.name }))), [productsData])
+  const allVariants = useMemo(() => (Array.isArray(productsData?.items) ? productsData.items : []).flatMap(p => (Array.isArray(p.variants) ? p.variants : []).map(v => ({ ...v, productName: p.name, categoryId: p.categoryId || p.category_id || p.category?.id || '', categoryName: p.category?.name || 'بدون تصنيف' }))), [productsData])
   const products = useMemo(() => {
     const q = productFilter.trim().toLowerCase()
-    return allVariants.filter(v => !q || v.productName.toLowerCase().includes(q) || v.sku.toLowerCase().includes(q) || String((v as any).barcode || '').includes(q) || String(v.size || '').toLowerCase().includes(q) || String(v.color || '').toLowerCase().includes(q)).slice(0, 120)
-  }, [allVariants, productFilter])
+    return allVariants.filter(v => (categoryFilter === 'all' || v.categoryId === categoryFilter) && (!q || v.productName.toLowerCase().includes(q) || v.categoryName.toLowerCase().includes(q) || v.sku.toLowerCase().includes(q) || String((v as any).barcode || '').includes(q) || String(v.size || '').toLowerCase().includes(q) || String(v.color || '').toLowerCase().includes(q))).slice(0, 120)
+  }, [allVariants, productFilter, categoryFilter])
   const filteredPurchases = purchases.filter(p => { const q=search.trim().toLowerCase(); const okSearch=!q||p.invoiceNo.toLowerCase().includes(q)||String(p.supplier?.name||'').toLowerCase().includes(q); const okSupplier=supplierFilter==='all'||p.supplier?.name===supplierFilter; const okStatus=statusFilter==='all'||p.status===statusFilter; const d=String(p.date||'').slice(0,10); const okFrom=!fromDate||d>=fromDate; const okTo=!toDate||d<=toDate; return okSearch&&okSupplier&&okStatus&&okFrom&&okTo })
   const subtotal = items.reduce((s, i) => s + i.enteredQuantity * i.unitCost, 0)
   const total = Math.max(0, subtotal - discount)
   const remaining = Math.max(0, total - paid)
 
-  const createMutation = useMutation({ mutationFn: async (data: any) => { const r = await fetch('/api/purchases', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); if (!r.ok) throw new Error((await r.json()).error || 'فشل حفظ الفاتورة'); return r.json() }, onSuccess: () => { qc.invalidateQueries({ queryKey: ['purchases'] }); qc.invalidateQueries({ queryKey: ['products'] }); qc.invalidateQueries({ queryKey: ['suppliers'] }); qc.invalidateQueries({ queryKey: ['dashboard-stats'] }); toast.success('تم تسجيل فاتورة الشراء وتحديث المخزون'); setOpen(false); reset() }, onError: (e: Error) => toast.error(e.message) })
+  const createMutation = useMutation({ mutationFn: async (data: any) => { const r = await fetch('/api/purchases', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); if (!r.ok) throw new Error((await r.json()).error || 'فشل حفظ الفاتورة'); return r.json() }, onSuccess: (result: any) => { qc.invalidateQueries({ queryKey: ['purchases'] }); qc.invalidateQueries({ queryKey: ['products'] }); qc.invalidateQueries({ queryKey: ['products-for-purchases'] }); qc.invalidateQueries({ queryKey: ['print-products'] }); qc.invalidateQueries({ queryKey: ['suppliers'] }); qc.invalidateQueries({ queryKey: ['dashboard-stats'] }); toast.success('تم تسجيل فاتورة الشراء وتحديث المخزون'); setOpen(false); reset(); if (pendingPurchaseLabelsRef.current.length) setSavedPurchaseLabels({ invoiceNo: String(result?.invoiceNo || result?.invoice_no || 'الجديدة'), items: pendingPurchaseLabelsRef.current }); pendingPurchaseLabelsRef.current = [] }, onError: (e: Error) => { pendingPurchaseLabelsRef.current = []; toast.error(e.message) } })
   const voidMutation = useMutation({ mutationFn: async (purchaseId: string) => { const r = await fetch(`/api/purchases/${purchaseId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'void', voidReason: 'إلغاء من شاشة المشتريات' }) }); if (!r.ok) throw new Error((await r.json()).error || 'فشل إلغاء الفاتورة'); return r.json() }, onSuccess: () => { qc.invalidateQueries({ queryKey: ['purchases'] }); qc.invalidateQueries({ queryKey: ['products'] }); qc.invalidateQueries({ queryKey: ['suppliers'] }); toast.success('تم إلغاء فاتورة الشراء وإرجاع المخزون'); setViewing(null) }, onError: (e: Error) => toast.error(e.message) })
-  function reset() { setSupplierId(''); setDiscount(0); setPaid(0); setPaymentMethod('cash'); setNotes(''); setItems([]); setProductFilter(''); setMoneyEditor(null); setEditingLine(null) }
-  function add(v: any) { const ex = items.findIndex(i => i.variantId === v.id); if (ex >= 0) { const q = items[ex].enteredQuantity + 1; update(ex, { enteredQuantity: q, quantity: q * items[ex].unitFactor }); return } const unit = v.purchaseUnit || 'piece'; const factor = Number(v.purchaseUnitFactor) || 1; setItems([...items, { variantId: v.id, quantity: factor, enteredQuantity: 1, unitCost: (v.costPrice || 0) * factor, unit, unitFactor: factor }]); }
-  function update(i: number, patch: Partial<LineItem>) { setItems(items.map((x, idx) => idx === i ? { ...x, ...patch } : x)) }
-  function remove(i: number) { setItems(items.filter((_, idx) => idx !== i)) }
-  function submit() { if (!supplierId) return toast.error('اختر المورد'); if (!items.length) return toast.error('أضف صنفًا واحدًا على الأقل'); if (items.some(i => i.enteredQuantity <= 0 || i.unitCost <= 0)) return toast.error('راجع الكميات والأسعار'); if (discount > subtotal) return toast.error('الخصم أكبر من إجمالي الفاتورة'); if (paid > total) return toast.error('المدفوع أكبر من الإجمالي'); createMutation.mutate({ idempotencyKey: crypto.randomUUID(), supplierId, discount: Number(discount) || 0, paid: Number(paid) || 0, paymentMethod, notes, status: 'completed', items: items.map(i => ({ variantId: i.variantId, quantity: i.quantity, unitCost: i.unitCost, enteredQuantity: i.enteredQuantity, unit: i.unit, unitFactor: i.unitFactor })) }) }
+  const quickCreateMutation = useMutation({
+    mutationFn: async () => {
+      const name = quick.name.trim()
+      const costPrice = Number(quick.costPrice)
+      const sellPrice = Number(quick.sellPrice || 0)
+      let categoryId = quick.categoryId
+      let categoryName = categories.find(c => c.id === categoryId)?.name || ''
+      if (categoryId === '__new__') {
+        categoryName = quick.newCategory.trim()
+        const cr = await fetch('/api/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: categoryName }) })
+        const createdCategory = await cr.json().catch(() => ({}))
+        if (!cr.ok || !createdCategory.id) throw new Error(createdCategory.error || 'فشل إنشاء التصنيف')
+        categoryId = createdCategory.id
+        categoryName = createdCategory.name || categoryName
+      }
+      const pr = await fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, categoryId, variants: [{ size: quick.size.trim() || null, color: quick.color.trim() || null, costPrice, sellPrice, quantity: 0, minQuantity: 5, reorderQty: 10, baseUnit: 'piece', purchaseUnit: 'piece', purchaseUnitFactor: 1, saleUnit: 'piece', saleUnitFactor: 1 }] }) })
+      const created = await pr.json().catch(() => ({}))
+      if (!pr.ok) throw new Error(created.error || 'فشل إنشاء الصنف')
+      let variant = Array.isArray(created.variants) ? created.variants[0] : null
+      if (!variant?.id && created.id) {
+        const list = await (await fetch('/api/products?pageSize=500')).json().catch(() => null)
+        variant = (Array.isArray(list?.items) ? list.items : []).find((x: any) => x.id === created.id)?.variants?.[0]
+      }
+      if (!variant?.id) throw new Error('اتعمل الصنف، لكن تعذّرت إضافته تلقائيًا للفاتورة. ابحث عنه واضغطه')
+      return { ...variant, productName: name, categoryId, categoryName, barcode: variant.barcode || null, sellPrice: Number(variant.sellPrice ?? variant.sell_price ?? sellPrice), costPrice: Number(variant.costPrice ?? variant.cost_price ?? costPrice), purchaseUnit: variant.purchaseUnit || variant.purchase_unit || 'piece', purchaseUnitFactor: Number(variant.purchaseUnitFactor || variant.purchase_unit_factor || 1) }
+    },
+    onSuccess: (variant) => {
+      qc.invalidateQueries({ queryKey: ['categories'] })
+      qc.invalidateQueries({ queryKey: ['products'] })
+      qc.invalidateQueries({ queryKey: ['products-for-purchases'] })
+      setCategoryFilter(variant.categoryId)
+      setProductFilter('')
+      add(variant)
+      setQuick({ name: '', categoryId: variant.categoryId, newCategory: '', size: '', color: '', costPrice: '', sellPrice: '' })
+      setQuickOpen(false)
+      toast.success('تم إنشاء الصنف وإضافته لفاتورة الشراء')
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+  function reset() { setSupplierId(''); setDiscount(0); setPaid(0); setPaymentMethod('cash'); setNotes(''); setItems([]); setProductFilter(''); setCategoryFilter('all'); setQuickOpen(false); setMoneyEditor(null); setEditingLine(null) }
+  function add(v: any) { setItems(prev => { const ex = prev.findIndex(i => i.variantId === v.id); if (ex >= 0) { const q = prev[ex].enteredQuantity + 1; return prev.map((x, idx) => idx === ex ? { ...x, enteredQuantity: q, quantity: q * x.unitFactor } : x) } const unit = v.purchaseUnit || 'piece'; const factor = Number(v.purchaseUnitFactor) || 1; return [...prev, { variantId: v.id, quantity: factor, enteredQuantity: 1, unitCost: (v.costPrice || 0) * factor, unit, unitFactor: factor, productName: v.productName || v.product?.name || 'منتج', sku: v.sku || '', barcode: v.barcode || null, size: v.size || null, color: v.color || null, sellPrice: Number(v.sellPrice ?? v.sell_price ?? 0) }] }) }
+  function update(i: number, patch: Partial<LineItem>) { setItems(prev => prev.map((x, idx) => idx === i ? { ...x, ...patch } : x)) }
+  function remove(i: number) { setItems(prev => prev.filter((_, idx) => idx !== i)) }
+  function draftPurchaseLabelItems(): BarcodeLabelItem[] {
+    return items.map(i => {
+      const v = allVariants.find(x => x.id === i.variantId)
+      return {
+        productName: i.productName || v?.productName || 'منتج',
+        sku: i.sku || v?.sku || '',
+        barcode: i.barcode ?? v?.barcode ?? null,
+        size: i.size ?? v?.size ?? null,
+        color: i.color ?? v?.color ?? null,
+        sellPrice: Number(i.sellPrice ?? v?.sellPrice ?? (v as any)?.sell_price ?? 0),
+        // quantity is already base pieces: 2 dozen = 24 labels, not 2.
+        copies: wholeLabelCopies(i.quantity),
+      }
+    }).filter(item => item.copies > 0)
+  }
+  function savedPurchaseLabelItems(purchase: Purchase): BarcodeLabelItem[] {
+    return (purchase.items || []).map(it => {
+      const v = allVariants.find(x => x.id === it.variantId)
+      return {
+        productName: it.variant.product.name || v?.productName || 'منتج',
+        sku: it.variant.sku || v?.sku || '',
+        barcode: it.variant.barcode ?? v?.barcode ?? null,
+        size: it.variant.size ?? v?.size ?? null,
+        color: it.variant.color ?? v?.color ?? null,
+        sellPrice: Number(it.variant.sellPrice ?? v?.sellPrice ?? (v as any)?.sell_price ?? 0),
+        copies: wholeLabelCopies(it.quantity),
+      }
+    }).filter(item => item.copies > 0)
+  }
+  function openPurchaseLabels(invoiceNo: string, labelItems: BarcodeLabelItem[]) {
+    const totalLabels = countBarcodeLabels(labelItems)
+    if (!totalLabels) return toast.error('لا توجد كمية في فاتورة الشراء لطباعة باركودها')
+    setPrintPreview({ title: `باركود كمية فاتورة الشراء ${invoiceNo} (${totalLabels} ملصق)`, html: buildBarcodeLabelsHtml(labelItems, labelSize) })
+  }
+  function submit() { if (!supplierId) return toast.error('اختر المورد'); if (!items.length) return toast.error('أضف صنفًا واحدًا على الأقل'); if (items.some(i => i.enteredQuantity <= 0 || i.unitCost <= 0)) return toast.error('راجع الكميات والأسعار'); if (discount > subtotal) return toast.error('الخصم أكبر من إجمالي الفاتورة'); if (paid > total) return toast.error('المدفوع أكبر من الإجمالي'); pendingPurchaseLabelsRef.current = draftPurchaseLabelItems(); createMutation.mutate({ idempotencyKey: crypto.randomUUID(), supplierId, discount: Number(discount) || 0, paid: Number(paid) || 0, paymentMethod, notes, status: 'completed', items: items.map(i => ({ variantId: i.variantId, quantity: i.quantity, unitCost: i.unitCost, enteredQuantity: i.enteredQuantity, unit: i.unit, unitFactor: i.unitFactor })) }) }
+
+  function openQuick() {
+    setQuick(q => ({ ...q, categoryId: q.categoryId || (categoryFilter !== 'all' ? categoryFilter : (categories[0]?.id || '__new__')) }))
+    setQuickOpen(true)
+  }
+  function submitQuick() {
+    const costPrice = Number(quick.costPrice)
+    const sellPrice = Number(quick.sellPrice || 0)
+    if (!quick.name.trim()) return toast.error('اكتب اسم الصنف')
+    if (!quick.categoryId || (quick.categoryId === '__new__' && !quick.newCategory.trim())) return toast.error('اختر التصنيف أو اكتب تصنيفًا جديدًا')
+    if (!Number.isFinite(costPrice) || costPrice <= 0) return toast.error('اكتب سعر تكلفة أكبر من صفر')
+    if (!Number.isFinite(sellPrice) || sellPrice < 0) return toast.error('سعر البيع غير صالح')
+    if (sellPrice > 0 && sellPrice < costPrice && !confirm('سعر البيع أقل من التكلفة. أكمل إنشاء الصنف؟')) return
+    quickCreateMutation.mutate()
+  }
 
   function printPurchase(p: Purchase) {
     const win=window.open('','_blank','width=900,height=900'); if(!win)return toast.error('اسمح بفتح نافذة الطباعة')
@@ -98,7 +196,7 @@ export function PurchasesSection() {
   return <div className="space-y-4 pb-28">
     <div className="flex items-center justify-between gap-2"><h2 className="text-lg font-black">فواتير الشراء</h2><Button className="h-10 rounded-xl px-4 text-sm font-black" onClick={() => { reset(); setOpen(true) }}><Plus className="me-1 size-4"/> فاتورة شراء</Button></div>
     <div className="flex flex-wrap items-center gap-1.5"><div className="relative min-w-40 flex-1"><SearchIcon className="absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="رقم الفاتورة / المورد" className="h-9 w-full rounded-lg border bg-card px-8 text-right text-sm"/></div><select aria-label="المورد" value={supplierFilter} onChange={e=>setSupplierFilter(e.target.value)} className="h-9 rounded-lg border bg-card px-2 text-sm"><option value="all">كل الموردين</option>{(Array.isArray(suppliers)?suppliers:[]).map(s=><option key={s.id} value={s.name}>{s.name}</option>)}</select><select aria-label="الحالة" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)} className="h-9 rounded-lg border bg-card px-2 text-sm"><option value="all">كل الحالات</option><option value="completed">مكتملة</option><option value="voided">ملغاة</option></select><Input aria-label="من تاريخ" type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)} className="h-9 min-w-0 flex-1 text-xs sm:flex-none sm:w-[8.5rem]"/><Input aria-label="إلى تاريخ" type="date" value={toDate} onChange={e=>setToDate(e.target.value)} className="h-9 min-w-0 flex-1 text-xs sm:flex-none sm:w-[8.5rem]"/></div>
-    {isLoading ? <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-16 rounded-2xl"/>)}</div> : filteredPurchases.length === 0 ? <EmptyState title="لا توجد فواتير شراء" description="غيّر البحث أو الفلاتر أو أنشئ فاتورة جديدة" icon={ShoppingCart}/> : <><div className="space-y-1.5 md:hidden">{filteredPurchases.map(p=>{const rem=Math.max(0,p.total-p.paid);return <div key={p.id} className="rounded-xl border bg-card px-3 py-2"><div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="truncate text-sm font-black">{p.supplier?.name||'بدون مورد'}</div><div className="text-[11px] text-muted-foreground"><span dir="ltr">{p.invoiceNo}</span> · {formatDateTime(p.date)} · {p.items?.length||0} صنف</div></div><div className="shrink-0 text-left"><div className="text-sm font-black text-[#d97706]">{money(p.total)}</div><div className="text-[11px] text-muted-foreground">{p.status==='voided'?'ملغاة':rem>0?`متبقي ${money(rem)}`:'مدفوعة'}</div></div></div><div className="mt-1.5 flex gap-1.5"><Button variant="outline" size="sm" className="h-8 flex-1" onClick={()=>setViewing(p)}><Eye className="me-1 size-3.5"/>عرض</Button><Button variant="outline" size="sm" className="h-8 flex-1" onClick={()=>printPurchase(p)}><Printer className="me-1 size-3.5"/>طباعة</Button></div></div>})}</div><Card className="hidden md:block"><CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm"><thead><tr className="border-b bg-muted/40"><th className="p-3 text-right">الفاتورة</th><th className="p-3 text-right">التاريخ</th><th className="p-3 text-right">المورد</th><th className="p-3 text-right">الأصناف</th><th className="p-3 text-right">الإجمالي</th><th className="p-3 text-right">المدفوع</th><th className="p-3 text-right">المتبقي</th><th className="p-3 text-right">الحالة</th><th className="p-3 text-right">إجراء</th></tr></thead><tbody>{filteredPurchases.map(p=>{const rem=Math.max(0,p.total-p.paid);return <tr key={p.id} className="border-b hover:bg-muted/20"><td className="p-3 font-mono text-xs font-bold whitespace-nowrap" dir="ltr">{p.invoiceNo}</td><td className="p-3 whitespace-nowrap">{formatDateTime(p.date)}</td><td className="p-3">{p.supplier?.name||'بدون مورد'}</td><td className="p-3">{p.items?.length||0}</td><td className="p-3 font-bold">{money(p.total)}</td><td className="p-3">{money(p.paid)}</td><td className="p-3">{money(rem)}</td><td className="p-3"><Badge variant={p.status==='voided'?'destructive':rem>0?'outline':'default'}>{p.status==='voided'?'ملغاة':rem>0?'متبقي':'مدفوعة'}</Badge></td><td className="p-3"><div className="flex gap-2"><Button variant="outline" size="sm" onClick={()=>setViewing(p)}><Eye className="me-1 size-4"/>عرض</Button><Button variant="outline" size="sm" onClick={()=>printPurchase(p)}><Printer className="me-1 size-4"/>طباعة</Button></div></td></tr>})}</tbody></table></div></CardContent></Card></>}
+    {isLoading ? <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-16 rounded-2xl"/>)}</div> : filteredPurchases.length === 0 ? <EmptyState title="لا توجد فواتير شراء" description="غيّر البحث أو الفلاتر أو أنشئ فاتورة جديدة" icon={ShoppingCart}/> : <><div className="space-y-1.5 md:hidden">{filteredPurchases.map(p=>{const rem=Math.max(0,p.total-p.paid);return <div key={p.id} className="rounded-xl border bg-card px-3 py-2"><div className="flex items-center justify-between gap-2"><div className="min-w-0"><div className="truncate text-sm font-black">{p.supplier?.name||'بدون مورد'}</div><div className="text-[11px] text-muted-foreground"><span dir="ltr">{p.invoiceNo}</span> · {formatDateTime(p.date)} · {p.items?.length||0} صنف</div></div><div className="shrink-0 text-left"><div className="text-sm font-black text-[#d97706]">{money(p.total)}</div><div className="text-[11px] text-muted-foreground">{p.status==='voided'?'ملغاة':rem>0?`متبقي ${money(rem)}`:'مدفوعة'}</div></div></div><div className="mt-1.5 flex gap-1.5"><Button variant="outline" size="sm" className="h-8 flex-1" onClick={()=>setViewing(p)}><Eye className="me-1 size-3.5"/>عرض</Button><Button variant="outline" size="sm" className="h-8 flex-1" onClick={()=>printPurchase(p)}><Printer className="me-1 size-3.5"/>طباعة</Button><Button variant="outline" size="sm" className="h-8 flex-1" disabled={p.status==='voided'} onClick={()=>openPurchaseLabels(p.invoiceNo, savedPurchaseLabelItems(p))}><Barcode className="me-1 size-3.5"/>باركود الكمية</Button></div></div>})}</div><Card className="hidden md:block"><CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm"><thead><tr className="border-b bg-muted/40"><th className="p-3 text-right">الفاتورة</th><th className="p-3 text-right">التاريخ</th><th className="p-3 text-right">المورد</th><th className="p-3 text-right">الأصناف</th><th className="p-3 text-right">الإجمالي</th><th className="p-3 text-right">المدفوع</th><th className="p-3 text-right">المتبقي</th><th className="p-3 text-right">الحالة</th><th className="p-3 text-right">إجراء</th></tr></thead><tbody>{filteredPurchases.map(p=>{const rem=Math.max(0,p.total-p.paid);return <tr key={p.id} className="border-b hover:bg-muted/20"><td className="p-3 font-mono text-xs font-bold whitespace-nowrap" dir="ltr">{p.invoiceNo}</td><td className="p-3 whitespace-nowrap">{formatDateTime(p.date)}</td><td className="p-3">{p.supplier?.name||'بدون مورد'}</td><td className="p-3">{p.items?.length||0}</td><td className="p-3 font-bold">{money(p.total)}</td><td className="p-3">{money(p.paid)}</td><td className="p-3">{money(rem)}</td><td className="p-3"><Badge variant={p.status==='voided'?'destructive':rem>0?'outline':'default'}>{p.status==='voided'?'ملغاة':rem>0?'متبقي':'مدفوعة'}</Badge></td><td className="p-3"><div className="flex gap-2"><Button variant="outline" size="sm" onClick={()=>setViewing(p)}><Eye className="me-1 size-4"/>عرض</Button><Button variant="outline" size="sm" onClick={()=>printPurchase(p)}><Printer className="me-1 size-4"/>طباعة</Button><Button variant="outline" size="sm" disabled={p.status==='voided'} onClick={()=>openPurchaseLabels(p.invoiceNo, savedPurchaseLabelItems(p))}><Barcode className="me-1 size-4"/>باركود الكمية</Button></div></td></tr>})}</tbody></table></div></CardContent></Card></>}
 
     <Dialog open={open} onOpenChange={setOpen}><DialogContent showCloseButton={false} className="h-[100dvh] w-screen max-w-none rounded-none p-0 overflow-hidden sm:h-[96dvh] sm:w-[calc(100vw-2rem)] sm:max-w-6xl sm:rounded-2xl"><div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background">
       <div className="flex shrink-0 items-center gap-2 border-b bg-card px-3 py-2">
@@ -106,14 +204,18 @@ export function PurchasesSection() {
         <select aria-label="المورد" value={supplierId} onChange={e=>setSupplierId(e.target.value)} className={`h-9 w-0 min-w-0 flex-1 rounded-lg border px-2 text-sm font-bold ${supplierId?'bg-card':'border-[#f59e0b] bg-[#fff7e8]'}`}><option value="">اختر المورد…</option>{(Array.isArray(suppliers)?suppliers:[]).map(s=><option key={s.id} value={s.id}>{s.name}{s.balance>0?` · له ${money(s.balance)}`:''}</option>)}</select>
         <Button variant="ghost" size="icon" aria-label="إغلاق" className="size-9 shrink-0 rounded-lg" onClick={() => setOpen(false)}><X className="size-5"/></Button>
       </div>
-      <div className="relative shrink-0 border-b bg-card px-3 py-2"><SearchIcon className="absolute right-5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><input value={productFilter} onChange={e=>setProductFilter(e.target.value)} placeholder="ابحث واضغط الصنف لإضافته…" className="h-9 w-full rounded-lg border bg-background px-8 text-right text-sm font-bold"/></div>
+      <div className="flex shrink-0 items-center gap-1.5 border-b bg-card px-3 py-2">
+        <div className="relative min-w-0 flex-1"><SearchIcon className="absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><input value={productFilter} onChange={e=>setProductFilter(e.target.value)} placeholder="ابحث واضغط الصنف…" className="h-9 w-full rounded-lg border bg-background px-8 text-right text-sm font-bold"/></div>
+        <select aria-label="تصنيف الأصناف" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)} className="h-9 w-32 shrink-0 rounded-lg border bg-background px-2 text-sm font-bold sm:w-40"><option value="all">كل التصنيفات</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
+        <Button type="button" variant="outline" className="h-9 shrink-0 rounded-lg px-2.5 text-xs font-black" onClick={openQuick}><Plus className="size-4"/><span className="hidden sm:inline">صنف جديد</span><span className="sm:hidden">جديد</span></Button>
+      </div>
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <div className="min-h-0 min-w-0 overflow-y-auto p-2">
-          {products.length===0 ? <div className="py-10 text-center text-sm text-muted-foreground">لا أصناف مطابقة للبحث</div> :
+          {products.length===0 ? <div className="py-10 text-center"><div className="text-sm text-muted-foreground">لا أصناف مطابقة للبحث أو التصنيف</div><Button type="button" variant="outline" className="mt-3 h-9 rounded-lg font-black" onClick={openQuick}><Plus className="me-1 size-4"/>إنشاء صنف جديد</Button></div> :
           <div className="grid gap-1.5" style={{gridTemplateColumns:"repeat(auto-fill,minmax(104px,1fr))"}}>{products.map(v => { const line = items.find(i=>i.variantId===v.id); return <button key={v.id} type="button" onClick={() => add(v)} className={`relative min-h-16 min-w-0 overflow-hidden rounded-xl border px-2 py-1.5 text-right transition active:scale-[.98] ${line ? 'border-[#15803d] bg-[#e8f7ee]' : 'bg-card'}`}>
             {line && <span className="absolute left-1 top-1 flex size-5 items-center justify-center rounded-full bg-[#15803d] text-[11px] font-black text-white">{line.enteredQuantity}</span>}
             <div className="line-clamp-2 text-[11px] font-bold leading-tight">{v.productName}</div>
-            <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{v.size || 'مقاس عام'}{v.color ? ` · ${v.color}` : ''}</div>
+            <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{v.categoryName} · {v.size || 'مقاس عام'}{v.color ? ` · ${v.color}` : ''}</div>
             <div className="mt-1 text-[11px] font-black text-[#d97706]">{money((v.costPrice || 0) * (v.purchaseUnitFactor || 1))}<span className="font-semibold text-muted-foreground"> / {unitLabel(v.purchaseUnit || 'piece')}</span></div>
           </button>})}</div>}
         </div>
@@ -123,7 +225,7 @@ export function PurchasesSection() {
             {items.length===0 ? <div className="py-6 text-center text-sm text-muted-foreground">اضغط أي صنف فوق لإضافته هنا</div> :
             <div className="space-y-1.5 pb-1">{items.map((it,i)=>{ const v=allVariants.find(x=>x.id===it.variantId); const perPiece=it.unitCost/(it.unitFactor||1); return <div key={it.variantId} className="rounded-xl border px-2 py-1.5">
               <div className="flex items-center gap-1.5">
-                <div className="min-w-0 flex-1"><div className="truncate text-[13px] font-black">{v?.productName||'منتج'}</div><div className="truncate text-[10px] text-muted-foreground">{v?.size||'مقاس عام'}{v?.color?` · ${v.color}`:''}</div></div>
+                <div className="min-w-0 flex-1"><div className="truncate text-[13px] font-black">{v?.productName||'منتج'}</div><div className="truncate text-[10px] text-muted-foreground">{v?.categoryName||'بدون تصنيف'} · {v?.size||'مقاس عام'}{v?.color?` · ${v.color}`:''}</div></div>
                 <div className="text-left"><div className="text-[13px] font-black text-[#d97706]">{money(it.enteredQuantity*it.unitCost)}</div></div>
                 <button type="button" aria-label="حذف الصنف" className="flex size-8 shrink-0 items-center justify-center rounded-lg text-destructive active:bg-muted" onClick={()=>remove(i)}><Trash2 className="size-4"/></button>
               </div>
@@ -158,8 +260,35 @@ export function PurchasesSection() {
       </div>
     </div></DialogContent></Dialog>
 
+    <Dialog open={quickOpen} onOpenChange={setQuickOpen}><DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4">
+      <DialogHeader><DialogTitle>صنف جديد في فاتورة الشراء</DialogTitle><DialogDescription>الاسم والتصنيف والتكلفة بس، وهيتضاف للفاتورة على طول</DialogDescription></DialogHeader>
+      <div className="space-y-2.5">
+        <label className="block text-xs font-black">اسم الصنف *<input autoFocus value={quick.name} onChange={e=>setQuick({...quick,name:e.target.value})} placeholder="مثال: بيجامة قطيفة" className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-right text-sm font-bold"/></label>
+        <label className="block text-xs font-black">التصنيف *<select value={quick.categoryId} onChange={e=>setQuick({...quick,categoryId:e.target.value})} className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-sm font-bold"><option value="">اختر التصنيف…</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}<option value="__new__">+ تصنيف جديد…</option></select></label>
+        {quick.categoryId==='__new__' && <label className="block text-xs font-black">اسم التصنيف الجديد *<input autoFocus value={quick.newCategory} onChange={e=>setQuick({...quick,newCategory:e.target.value})} placeholder="مثال: بيجامات شتوي" className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-right text-sm font-bold"/></label>}
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block text-xs font-black">المقاس (اختياري)<input value={quick.size} onChange={e=>setQuick({...quick,size:e.target.value})} placeholder="M / 4 / عام" className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-right text-sm font-bold"/></label>
+          <label className="block text-xs font-black">اللون (اختياري)<input value={quick.color} onChange={e=>setQuick({...quick,color:e.target.value})} placeholder="أحمر" className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-right text-sm font-bold"/></label>
+          <label className="block text-xs font-black">سعر التكلفة *<input type="number" min="0" step="0.01" inputMode="decimal" value={quick.costPrice} onChange={e=>setQuick({...quick,costPrice:e.target.value})} placeholder="0" className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-right text-sm font-bold"/></label>
+          <label className="block text-xs font-black">سعر البيع<input type="number" min="0" step="0.01" inputMode="decimal" value={quick.sellPrice} onChange={e=>setQuick({...quick,sellPrice:e.target.value})} placeholder="0" className="mt-1 h-10 w-full rounded-xl border bg-background px-3 text-right text-sm font-bold"/></label>
+        </div>
+        <div className="flex gap-2 pt-1"><Button type="button" variant="outline" className="h-11 flex-1 rounded-xl font-black" onClick={()=>setQuickOpen(false)}>إلغاء</Button><Button type="button" className="h-11 flex-[2] rounded-xl bg-[#f59e0b] font-black text-white hover:bg-[#d97706]" disabled={quickCreateMutation.isPending} onClick={submitQuick}>{quickCreateMutation.isPending ? 'جارٍ الإنشاء...' : 'إنشاء وإضافة للفاتورة'}</Button></div>
+      </div>
+    </DialogContent></Dialog>
+
     <Dialog open={!!moneyEditor} onOpenChange={() => { setMoneyEditor(null); setEditingLine(null) }}><DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4"><DialogHeader><DialogTitle>{moneyEditor === 'price' ? 'تعديل سعر الوحدة' : moneyEditor === 'qty' ? 'إدخال الكمية' : moneyEditor === 'discount' ? 'إدخال الخصم' : 'إدخال المدفوع'}</DialogTitle><DialogDescription>لوحة أرقام Touch — لا تحتاج لوحة مفاتيح الجهاز</DialogDescription></DialogHeader><TouchNumberPad value={moneyEditor === 'price' && editingLine !== null ? items[editingLine]?.unitCost || 0 : moneyEditor === 'qty' && editingLine !== null ? items[editingLine]?.enteredQuantity || 0 : moneyEditor === 'discount' ? discount : paid} onChange={n => { if (moneyEditor === 'price' && editingLine !== null) update(editingLine, { unitCost: n }); else if (moneyEditor === 'qty' && editingLine !== null) { const q = Math.max(1, Math.round(n)); update(editingLine, { enteredQuantity: q, quantity: q * items[editingLine].unitFactor }) } else if (moneyEditor === 'discount') setDiscount(n); else if (moneyEditor === 'paid') setPaid(n) }} onDone={() => { setMoneyEditor(null); setEditingLine(null) }}/></DialogContent></Dialog>
 
-    <Dialog open={!!viewing} onOpenChange={() => setViewing(null)}><DialogContent className="w-[calc(100vw-1rem)] max-w-2xl rounded-3xl"><DialogHeader><DialogTitle className="flex items-center gap-2">فاتورة {viewing?.invoiceNo}{viewing?.status === 'voided' && <Badge variant="destructive">ملغاة</Badge>}</DialogTitle><DialogDescription>{viewing?.supplier?.name} · {viewing && formatDateTime(viewing.date)}</DialogDescription></DialogHeader>{viewing && <div className="max-h-[60vh] space-y-2 overflow-y-auto">{(viewing.items || []).map(it => <div key={it.id} className="rounded-2xl border p-3"><div className="font-bold">{it.variant.product.name}</div><div className="text-xs text-muted-foreground">{it.variant.sku}{it.variant.size ? ` · ${it.variant.size}` : ''}{it.variant.color ? ` · ${it.variant.color}` : ''}</div><div className="mt-2 flex justify-between text-sm"><span>{it.enteredQuantity || it.quantity} {unitLabel(it.unit || 'piece')}</span><b>{money(it.total)}</b></div></div>)}<Button variant="outline" className="h-11 w-full rounded-2xl" onClick={()=>printPurchase(viewing)}><Printer className="me-2 size-4"/>طباعة فاتورة الشراء</Button><div className="rounded-2xl bg-muted/50 p-4"><div className="flex justify-between"><span>الإجمالي</span><b>{money(viewing.total)}</b></div><div className="mt-1 flex justify-between"><span>المدفوع</span><b>{money(viewing.paid)}</b></div><div className="mt-1 flex justify-between"><span>المتبقي</span><b>{money(Math.max(0, viewing.total - viewing.paid))}</b></div></div>{viewing.status === 'completed' && <Button variant="destructive" className="h-12 w-full rounded-2xl" disabled={voidMutation.isPending} onClick={() => { if (confirm('هل تريد إلغاء فاتورة الشراء دي؟ هيتم رجوع المخزون اللي دخل بيها.')) voidMutation.mutate(viewing.id) }}><Trash2 className="me-2 size-4"/> {voidMutation.isPending ? 'جارٍ الإلغاء...' : 'إلغاء الفاتورة'}</Button>}</div>}</DialogContent></Dialog>
+    <Dialog open={!!viewing} onOpenChange={() => setViewing(null)}><DialogContent className="w-[calc(100vw-1rem)] max-w-2xl rounded-3xl"><DialogHeader><DialogTitle className="flex items-center gap-2">فاتورة {viewing?.invoiceNo}{viewing?.status === 'voided' && <Badge variant="destructive">ملغاة</Badge>}</DialogTitle><DialogDescription>{viewing?.supplier?.name} · {viewing && formatDateTime(viewing.date)}</DialogDescription></DialogHeader>{viewing && <div className="max-h-[60vh] space-y-2 overflow-y-auto">{(viewing.items || []).map(it => <div key={it.id} className="rounded-2xl border p-3"><div className="font-bold">{it.variant.product.name}</div><div className="text-xs text-muted-foreground">{it.variant.sku}{it.variant.size ? ` · ${it.variant.size}` : ''}{it.variant.color ? ` · ${it.variant.color}` : ''}</div><div className="mt-2 flex justify-between text-sm"><span>{it.enteredQuantity || it.quantity} {unitLabel(it.unit || 'piece')}{(it.unitFactor || 1) > 1 ? ` = ${wholeLabelCopies(it.quantity)} قطعة / ملصق` : ''}</span><b>{money(it.total)}</b></div></div>)}<div className="flex flex-wrap gap-2"><Button variant="outline" className="h-11 min-w-40 flex-1 rounded-2xl" onClick={()=>printPurchase(viewing)}><Printer className="me-2 size-4"/>طباعة فاتورة الشراء</Button>{viewing.status !== 'voided' && <><select aria-label="مقاس ملصق باركود الشراء" className="h-11 rounded-2xl border bg-background px-3 text-sm font-bold" value={labelSize} onChange={e=>setLabelSize(e.target.value as LabelSizeId)}>{LABEL_SIZES.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select><Button className="h-11 min-w-48 flex-1 rounded-2xl bg-[#15803d] font-black text-white hover:bg-[#166534]" onClick={()=>openPurchaseLabels(viewing.invoiceNo, savedPurchaseLabelItems(viewing))}><Barcode className="me-2 size-4"/>طباعة باركود كمية الفاتورة ({countBarcodeLabels(savedPurchaseLabelItems(viewing))})</Button></>}</div><div className="rounded-2xl bg-muted/50 p-4"><div className="flex justify-between"><span>الإجمالي</span><b>{money(viewing.total)}</b></div><div className="mt-1 flex justify-between"><span>المدفوع</span><b>{money(viewing.paid)}</b></div><div className="mt-1 flex justify-between"><span>المتبقي</span><b>{money(Math.max(0, viewing.total - viewing.paid))}</b></div></div>{viewing.status === 'completed' && <Button variant="destructive" className="h-12 w-full rounded-2xl" disabled={voidMutation.isPending} onClick={() => { if (confirm('هل تريد إلغاء فاتورة الشراء دي؟ هيتم رجوع المخزون اللي دخل بيها.')) voidMutation.mutate(viewing.id) }}><Trash2 className="me-2 size-4"/> {voidMutation.isPending ? 'جارٍ الإلغاء...' : 'إلغاء الفاتورة'}</Button>}</div>}</DialogContent></Dialog>
+    <Dialog open={!!savedPurchaseLabels} onOpenChange={open => !open && setSavedPurchaseLabels(null)}><DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4">
+      <DialogHeader><DialogTitle>اتحفظت فاتورة الشراء {savedPurchaseLabels?.invoiceNo}</DialogTitle><DialogDescription>تطبع باركود كمية المشتريات دي لوحدها؟ هيتطبع {savedPurchaseLabels ? countBarcodeLabels(savedPurchaseLabels.items) : 0} ملصق، بعدد القطع اللي دخلت في الفاتورة بس، مش كل المخزون.</DialogDescription></DialogHeader>
+      {savedPurchaseLabels && <div className="space-y-3">
+        <div className="max-h-44 space-y-1.5 overflow-y-auto">{savedPurchaseLabels.items.map((item, index) => <div key={`${item.sku}-${index}`} className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-sm"><span className="min-w-0 truncate font-bold">{item.productName}{item.size ? ` · ${item.size}` : ''}{item.color ? ` · ${item.color}` : ''}</span><b className="shrink-0">{item.copies} ملصق</b></div>)}</div>
+        {savedPurchaseLabels.items.some(item => !validEAN13(item.barcode) || item.sellPrice <= 0) && <div className="rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900">فيه صنف بدون EAN-13 صالح أو سعر بيعه صفر؛ راجعه قبل الطباعة.</div>}
+        <label className="block text-xs font-black">مقاس الملصق<select aria-label="مقاس ملصق باركود الشراء الجديد" className="mt-1 h-11 w-full rounded-xl border bg-background px-3 text-sm font-bold" value={labelSize} onChange={e=>setLabelSize(e.target.value as LabelSizeId)}>{LABEL_SIZES.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+        <div className="flex gap-2"><Button type="button" variant="outline" className="h-11 flex-1 rounded-xl font-black" onClick={() => setSavedPurchaseLabels(null)}>مش دلوقتي</Button><Button type="button" className="h-11 flex-[2] rounded-xl bg-[#15803d] font-black text-white hover:bg-[#166534]" onClick={() => { const saved = savedPurchaseLabels; setSavedPurchaseLabels(null); openPurchaseLabels(saved.invoiceNo, saved.items) }}><Barcode className="me-2 size-4"/>معاينة وطباعة الباركود</Button></div>
+      </div>}
+    </DialogContent></Dialog>
+
+    <PrintPreviewDialog open={!!printPreview} title={printPreview?.title || 'معاينة'} html={printPreview?.html || ''} onOpenChange={open=>!open&&setPrintPreview(null)} />
   </div>
 }

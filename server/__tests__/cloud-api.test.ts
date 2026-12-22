@@ -215,6 +215,11 @@ describe('cloud API', () => {
     })
     expect(purchase.status).toBe(201)
     expect(Number(purchase.data.total)).toBe(2400)
+    const purchaseList = await call('GET', '/api/purchases')
+    const savedPurchase = purchaseList.data.items.find((x: any) => x.id === purchase.data.id)
+    expect(savedPurchase.items[0].quantity).toBe(12) // one dozen = 12 barcode labels
+    expect(savedPurchase.items[0].variant.barcode).toMatch(/^200\d{10}$/)
+    expect(savedPurchase.items[0].variant.sellPrice).toBe(350)
     let list = await call('GET', '/api/products?q=PJ-001')
     expect(list.data.items[0].variants[0].quantity).toBe(20)
 
