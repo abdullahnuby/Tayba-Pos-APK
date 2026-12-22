@@ -82,7 +82,7 @@ export function StoreSettingsSection() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-20 lg:pb-16">
       <div>
         <h2 className="text-2xl font-bold tracking-tight">إعدادات المحل</h2>
         <p className="text-sm text-muted-foreground">معلومات المحل، الضريبة، الفواتير، نقاط الولاء</p>
@@ -228,7 +228,7 @@ export function StoreSettingsSection() {
         </CardContent>
       </Card>)}
 
-      <div className="sticky bottom-[76px] z-30 flex lg:bottom-4 lg:justify-end">
+      <div className="sticky bottom-[76px] z-30 flex rounded-2xl border bg-background/95 p-2 shadow-lg backdrop-blur lg:bottom-4 lg:justify-end">
         <Button onClick={save} disabled={saveMutation.isPending} size="lg" className="w-full shadow-lg lg:w-auto">
           <Save className="size-4" /> {saveMutation.isPending ? 'جارٍ الحفظ...' : 'حفظ الإعدادات'}
         </Button>

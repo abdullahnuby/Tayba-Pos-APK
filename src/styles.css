@@ -2377,3 +2377,87 @@ table thead { background: #f3f0fe; }
 .kayan-product-card { color: var(--lav-ink) !important; }
 .kayan-product-card .line-clamp-2 { color: var(--lav-ink) !important; }
 .cashier-pos .pos-product-grid button.kayan-product-card .line-clamp-2 { color: var(--lav-ink) !important; }
+
+/* ============================================================
+   DESKTOP LAYOUT PASS (2026-12-22)
+   Abdullah: the computer screen needs a full review — too many
+   layout problems and the screen is not right. Desktop gets a
+   narrower sidebar, a wider working area, compact navigation,
+   small seller cards in POS (same approved principle as mobile),
+   and tables/dialogs that fit 1024–1440 without clipping.
+   Mobile rules above are untouched.
+   ============================================================ */
+@media screen and (min-width: 1024px) {
+  .kayan-app-footer { display: none !important; }
+  .kayan-desktop-sidebar { width: 208px !important; }
+  .kayan-desktop-sidebar__brand { padding: .8rem 1rem !important; }
+  .kayan-desktop-sidebar__brand .kayan-brand__logo { width: 132px !important; }
+  .kayan-desktop-sidebar__brand p { display: none !important; }
+  .kayan-desktop-sidebar nav { padding: .55rem !important; }
+  .kayan-desktop-sidebar nav > div + div { margin-top: .8rem !important; }
+  .kayan-nav-item { min-height: 38px !important; border-radius: .75rem !important; padding-inline: .55rem !important; gap: .55rem !important; font-size: .8rem !important; }
+  .kayan-nav-item > span:first-child { width: 1.75rem !important; height: 1.75rem !important; border-radius: .55rem !important; }
+  .kayan-app-content { max-width: 1600px !important; padding: 1.1rem 1.25rem 1.5rem !important; }
+  .kayan-app-content--sales { max-width: none !important; padding: .65rem !important; }
+  .kayan-page-header { padding-bottom: .45rem !important; }
+  .kayan-stat { min-height: 104px !important; padding: .9rem !important; }
+  main [data-slot="card"] { min-width: 0; }
+  main table { max-width: 100%; }
+
+  /* Products table: give the name/category room, shrink numbers. */
+  .kayan-product-table__head > div,
+  .kayan-product-row {
+    grid-template-columns: minmax(230px, 2.5fr) minmax(118px, 1fr) 72px 72px 92px 68px !important;
+    gap: .65rem !important;
+  }
+  .kayan-product-row { padding-block: .65rem !important; }
+
+  /* Stocktake table fits a 1024 desktop beside the sidebar. */
+  .kayan-stocktake-table { min-width: 720px !important; }
+  .kayan-stocktake-table > div:first-child,
+  .kayan-stocktake-table .grid.min-h-\[72px\] {
+    grid-template-columns: minmax(190px, 2.2fr) minmax(96px, 1fr) minmax(130px, 1.2fr) 70px 118px 86px !important;
+    gap: .5rem !important;
+    padding-inline: .65rem !important;
+  }
+
+  /* POS: small dense seller cards + narrower invoice, more products. */
+  .pos-embedded-shell main > div { padding: .65rem !important; }
+  .cashier-pos .pos-body { grid-template-columns: minmax(0, 1fr) 312px !important; gap: .65rem !important; }
+  .cashier-pos .pos-product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)) !important;
+    gap: .55rem !important;
+  }
+  .cashier-pos .kayan-product-card {
+    min-height: 104px !important;
+    height: 104px !important;
+    padding: .55rem !important;
+    border-radius: .85rem !important;
+  }
+  .cashier-pos .kayan-product-card .text-sm { font-size: .82rem !important; line-height: 1.35 !important; }
+  .cashier-pos .kayan-product-card .text-\[17px\] { font-size: 1rem !important; }
+
+  /* Dialogs never exceed the desktop viewport. */
+  [data-slot="dialog-content"], [data-slot="alert-dialog-content"] {
+    max-width: min(94vw, 72rem) !important;
+    max-height: 94dvh !important;
+  }
+}
+@media screen and (min-width: 1280px) {
+  .kayan-desktop-sidebar { width: 224px !important; }
+  .cashier-pos .pos-body { grid-template-columns: minmax(0, 1fr) 348px !important; }
+  .cashier-pos .pos-product-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important; }
+}
+@media screen and (min-width: 1440px) {
+  .cashier-pos .pos-body { grid-template-columns: minmax(0, 1fr) 380px !important; }
+}
+@media screen and (min-width: 1024px) and (max-width: 1439px) {
+  .kayan-header-date { display: none !important; }
+}
+
+@media screen and (min-width: 1024px) {
+  .purchase-invoice-dialog { max-width: min(96vw, 88rem) !important; }
+  .purchase-product-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)) !important; gap: .5rem !important; }
+  .purchase-product-grid > button { min-height: 76px !important; padding: .55rem !important; }
+  .purchase-product-grid > button .text-\[11px\] { font-size: .78rem !important; }
+}

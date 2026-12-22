@@ -152,7 +152,7 @@ export function DashboardSection() {
   }
 
   return (
-    <div className="space-y-3 pb-24 lg:space-y-5">
+    <div className="space-y-3 pb-24 lg:space-y-4 lg:pb-2">
       <KayanPageHeader
         eyebrow="OVERVIEW / OPERATIONS"
         title="لوحة التحكم"

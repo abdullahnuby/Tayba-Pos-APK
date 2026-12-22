@@ -342,7 +342,7 @@ export function StockAdjustmentsSection() {
           })}
       </div>
       <div className="hidden overflow-auto sm:block">
-        <div className="min-w-[980px]">
+        <div className="kayan-stocktake-table min-w-[980px]">
           <div className="grid grid-cols-[2.2fr_1.2fr_1.3fr_1fr_1.2fr_1fr] border-b bg-muted/40 p-3 text-xs font-black">
             <div>الصنف</div><div>التصنيف</div><div>SKU / المقاس / اللون</div><div>الدفتري</div><div>الفعلي</div><div>الفرق</div>
           </div>
