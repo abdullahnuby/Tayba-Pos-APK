@@ -1462,14 +1462,14 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     if (p === '/store-settings' && method === 'GET') {
       const rows = await db.query('SELECT key, value FROM settings WHERE organization_id = $1', [orgId])
       const out: Record<string, string> = { storeName: 'طيبه ستور', currency: 'EGP' }
-      const cashierSafe = new Set(['storeName','currency','storeAddress','storePhone','receiptFooter'])
+      const cashierSafe = new Set(['storeName','currency','storeAddress','storePhone','receiptFooter','storeTemplate','sizePresets','barcodeLabelSize'])
       for (const r of rows) { if (isManager || cashierSafe.has(r.key)) out[r.key] = r.value }
       return json(out)
     }
     if (p === '/store-settings' && (method === 'POST' || method === 'PATCH')) {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const input = (body && typeof body.settings === 'object' && body.settings) ? body.settings : (body || {})
-      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix'])
+      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize'])
       for (const [k, v] of Object.entries(input)) {
         if (!allowed.has(k)) continue
         if (k === 'storeName' && !String(v).trim()) fail('اسم المحل مطلوب')
