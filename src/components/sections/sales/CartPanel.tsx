@@ -113,7 +113,7 @@ export function CartPanel(props: Props) {
                   </div>
                   <div className="flex shrink-0 items-center gap-1" dir="ltr">
                     <Button variant="outline" size="icon" className="invoice-line-btn size-7 rounded-md text-sm font-black" onClick={() => changeQty(key, -1)} aria-label="إنقاص الكمية">−</Button>
-                    <span className="min-w-5 text-center text-xs font-black tabular-nums">{it.quantity}</span>
+                    <button type="button" className="invoice-qty-btn flex h-7 min-w-9 items-center justify-center rounded-md border border-primary/40 bg-primary/10 px-1.5 text-[13px] font-black tabular-nums text-primary transition active:scale-95" aria-label={`تعديل كمية ${it.name}`} title="اضغط لإدخال الكمية" onClick={() => { const maxQty = Math.max(1, Math.floor(it.max / it.factor)); openNumericPad({ value: String(it.quantity), title: `كمية ${it.name}${it.packLabel ? ` (${it.packLabel})` : ''}`, min: 1, max: maxQty, onCommit: v => { const q = Math.max(1, Math.min(maxQty, Math.floor(Number(v) || 1))); setCart(prev => prev.map(x => lineKey(x) === key ? { ...x, quantity: q } : x)) } }) }}>{it.quantity}</button>
                     <Button variant="outline" size="icon" className="invoice-line-btn size-7 rounded-md text-sm font-black" onClick={() => changeQty(key, 1)} aria-label="زيادة الكمية">+</Button>
                   </div>
                   <div className="min-w-[48px] shrink-0 text-left text-xs font-black tabular-nums">{money(it.price * it.quantity)}</div>

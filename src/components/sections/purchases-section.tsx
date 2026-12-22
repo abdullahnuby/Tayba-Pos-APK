@@ -9,7 +9,8 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Plus, ShoppingCart, Eye, Trash2, Minus, X, Check, Printer, Barcode, Search as SearchIcon } from 'lucide-react'
+import { Plus, ShoppingCart, Eye, Trash2, Minus, X, Printer, Barcode, Search as SearchIcon } from 'lucide-react'
+import { openNumericPad } from '@/components/numeric-pad'
 import { toast } from 'sonner'
 import { formatEGP, formatDateTime } from '@/lib/format'
 import { EmptyState } from '@/components/empty-state'
@@ -24,29 +25,7 @@ interface PurchaseProduct { id: string; name: string; categoryId?: string; categ
 interface Purchase { id: string; invoiceNo: string; date: string; subtotal: number; discount: number; taxAmount: number; total: number; paid: number; status: string; notes?: string | null; supplier?: { name: string }; items?: { id: string; variantId: string; quantity: number; unitCost: number; total: number; enteredQuantity?: number | null; unit?: string | null; unitFactor?: number | null; variant: { sku: string; barcode?: string | null; size: string | null; color: string | null; sellPrice?: number; product: { name: string } } }[] | null }
 interface LineItem { variantId: string; quantity: number; unitCost: number; enteredQuantity: number; unit: string; unitFactor: number; productName?: string; sku?: string; barcode?: string | null; size?: string | null; color?: string | null; sellPrice?: number }
 
-const QUICK_AMOUNTS = [0, 100, 200, 500, 1000, 2000]
 function money(n: number) { return `${formatEGP(n)} ج.م` }
-function clampMoney(n: number) { return Math.max(0, Math.round((Number(n) || 0) * 100) / 100) }
-
-function TouchNumberPad({ value, onChange, onDone }: { value: number; onChange: (n: number) => void; onDone?: () => void }) {
-  const [raw, setRaw] = useState(String(value || ''))
-  function press(k: string) {
-    let next = raw
-    if (k === 'clear') next = ''
-    else if (k === 'back') next = raw.slice(0, -1)
-    else if (k === '.') next = raw.includes('.') ? raw : `${raw || '0'}.`
-    else next = raw === '0' ? k : raw + k
-    setRaw(next)
-    onChange(clampMoney(Number(next) || 0))
-  }
-  return <div className="rounded-3xl border bg-muted/20 p-3 select-none touch-manipulation">
-    <div className="mb-3 flex h-14 items-center justify-between rounded-2xl bg-background px-4 text-2xl font-black tabular-nums"><span>{raw || '0'}</span><span className="text-sm font-semibold text-muted-foreground">ج.م</span></div>
-    <div dir="ltr" className="grid grid-cols-3 gap-2">
-      {['1','2','3','4','5','6','7','8','9','.','0','back'].map(k => <Button key={k} type="button" variant="outline" className="h-14 rounded-2xl text-xl font-black" onClick={() => press(k)}>{k === 'back' ? '⌫' : k}</Button>)}
-    </div>
-    <div className="mt-2 grid grid-cols-2 gap-2"><Button type="button" variant="outline" className="h-12 rounded-2xl" onClick={() => press('clear')}>مسح</Button><Button type="button" className="h-12 rounded-2xl" onClick={onDone}><Check className="me-1"/> تم</Button></div>
-  </div>
-}
 
 export function PurchasesSection() {
   const qc = useQueryClient()
@@ -67,8 +46,6 @@ export function PurchasesSection() {
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [quickOpen, setQuickOpen] = useState(false)
   const [quick, setQuick] = useState({ name: '', categoryId: '', newCategory: '', size: '', color: '', costPrice: '', sellPrice: '' })
-  const [moneyEditor, setMoneyEditor] = useState<'discount'|'paid'|'price'|'qty'|null>(null)
-  const [editingLine, setEditingLine] = useState<number | null>(null)
   const [printPreview, setPrintPreview] = useState<{title:string;html:string}|null>(null)
   const [labelSize, setLabelSize] = useState<LabelSizeId>('50x30')
   const [savedPurchaseLabels, setSavedPurchaseLabels] = useState<{ invoiceNo: string; items: BarcodeLabelItem[] } | null>(null)
@@ -132,7 +109,7 @@ export function PurchasesSection() {
     },
     onError: (e: Error) => toast.error(e.message),
   })
-  function reset() { setSupplierId(''); setDiscount(0); setPaid(0); setPaymentMethod('cash'); setNotes(''); setItems([]); setProductFilter(''); setCategoryFilter('all'); setQuickOpen(false); setMoneyEditor(null); setEditingLine(null) }
+  function reset() { setSupplierId(''); setDiscount(0); setPaid(0); setPaymentMethod('cash'); setNotes(''); setItems([]); setProductFilter(''); setCategoryFilter('all'); setQuickOpen(false); }
   function add(v: any) { setItems(prev => { const ex = prev.findIndex(i => i.variantId === v.id); if (ex >= 0) { const q = prev[ex].enteredQuantity + 1; return prev.map((x, idx) => idx === ex ? { ...x, enteredQuantity: q, quantity: q * x.unitFactor } : x) } const unit = v.purchaseUnit || 'piece'; const factor = Number(v.purchaseUnitFactor) || 1; return [...prev, { variantId: v.id, quantity: factor, enteredQuantity: 1, unitCost: (v.costPrice || 0) * factor, unit, unitFactor: factor, productName: v.productName || v.product?.name || 'منتج', sku: v.sku || '', barcode: v.barcode || null, size: v.size || null, color: v.color || null, sellPrice: Number(v.sellPrice ?? v.sell_price ?? 0) }] }) }
   function update(i: number, patch: Partial<LineItem>) { setItems(prev => prev.map((x, idx) => idx === i ? { ...x, ...patch } : x)) }
   function remove(i: number) { setItems(prev => prev.filter((_, idx) => idx !== i)) }
@@ -232,19 +209,19 @@ export function PurchasesSection() {
               <div className="mt-0.5 flex min-w-0 items-center gap-1">
                 <div className="flex items-center rounded-lg border">
                   <button type="button" aria-label="إنقاص" className="invoice-line-btn flex size-7 items-center justify-center" onClick={()=>{const q=Math.max(1,it.enteredQuantity-1);update(i,{enteredQuantity:q,quantity:q*it.unitFactor})}}><Minus className="size-3.5"/></button>
-                  <button type="button" className="invoice-line-btn h-7 min-w-7 text-center text-[13px] font-black tabular-nums" onClick={()=>{setEditingLine(i);setMoneyEditor('qty')}}>{it.enteredQuantity}</button>
+                  <button type="button" className="invoice-qty-btn h-7 min-w-9 px-1.5 text-center text-[13px] font-black tabular-nums text-primary" aria-label="تعديل الكمية" title="اضغط لإدخال الكمية" onClick={()=>openNumericPad({ value: String(it.enteredQuantity), title: `كمية ${v?.productName||'الصنف'} (${unitLabel(it.unit)})`, min: 1, onCommit: val => { const q = Math.max(1, Math.floor(Number(val) || 1)); update(i, { enteredQuantity: q, quantity: q * it.unitFactor }) } })}>{it.enteredQuantity}</button>
                   <button type="button" aria-label="زيادة" className="invoice-line-btn flex size-7 items-center justify-center" onClick={()=>{const q=it.enteredQuantity+1;update(i,{enteredQuantity:q,quantity:q*it.unitFactor})}}><Plus className="size-3.5"/></button>
                 </div>
                 <select aria-label="وحدة الشراء" value={it.unitFactor} onChange={e=>{const f=Number(e.target.value);const code=f===12?'dozen':f===6?'half-dozen':f===3?'quarter-dozen':'piece';update(i,{unit:code,unitFactor:f,unitCost:Math.round(perPiece*f*100)/100,quantity:it.enteredQuantity*f})}} className="invoice-line-control h-7 rounded-md border bg-card px-1 text-[11px] font-bold"><option value={1}>قطعة</option><option value={3}>ربع دستة</option><option value={6}>نصف دستة</option><option value={12}>دستة</option></select>
-                <button type="button" className="invoice-line-control flex h-7 min-w-0 flex-1 items-center justify-between gap-1 rounded-md border px-1.5 text-[11px]" onClick={()=>{setEditingLine(i);setMoneyEditor('price')}}><span className="text-muted-foreground">تكلفة {unitLabel(it.unit)}</span><b className="whitespace-nowrap tabular-nums">{money(it.unitCost)}</b></button>
+                <button type="button" className="invoice-line-control flex h-7 min-w-0 flex-1 items-center justify-between gap-1 rounded-md border px-1.5 text-[11px]" onClick={()=>openNumericPad({ value: String(it.unitCost), title: `تكلفة ${unitLabel(it.unit)} — ${v?.productName||'الصنف'}`, min: 0, decimal: true, onCommit: val => update(i, { unitCost: Math.max(0, Math.round((Number(val) || 0) * 100) / 100) }) })}><span className="text-muted-foreground">تكلفة {unitLabel(it.unit)}</span><b className="whitespace-nowrap tabular-nums">{money(it.unitCost)}</b></button>
               </div>
             </div>})}</div>}
           </div>
           <div className="purchase-invoice-footer shrink-0 space-y-1 border-t px-2 py-1.5">
             <div className="grid grid-cols-4 gap-1 text-[11px]">
               <span className="whitespace-nowrap rounded-md bg-muted/60 px-1 py-1 text-center">قبل الخصم <b className="tabular-nums">{money(subtotal)}</b></span>
-              <button type="button" className="invoice-line-control whitespace-nowrap rounded-md border px-1 py-1 text-center" onClick={()=>setMoneyEditor('discount')}>خصم <b className="tabular-nums">{money(discount)}</b></button>
-              <button type="button" className="invoice-line-control whitespace-nowrap rounded-md border px-1 py-1 text-center" onClick={()=>setMoneyEditor('paid')}>مدفوع <b className="tabular-nums">{money(paid)}</b></button>
+              <button type="button" className="invoice-line-control whitespace-nowrap rounded-md border px-1 py-1 text-center" onClick={()=>openNumericPad({ value: String(discount), title: 'قيمة الخصم', min: 0, max: subtotal, decimal: true, onCommit: val => setDiscount(Math.max(0, Math.min(subtotal, Number(val) || 0))) })}>خصم <b className="tabular-nums">{money(discount)}</b></button>
+              <button type="button" className="invoice-line-control whitespace-nowrap rounded-md border px-1 py-1 text-center" onClick={()=>openNumericPad({ value: String(paid), title: 'المدفوع', min: 0, decimal: true, onCommit: val => setPaid(Math.max(0, Number(val) || 0)) })}>مدفوع <b className="tabular-nums">{money(paid)}</b></button>
               <span className="whitespace-nowrap rounded-md bg-muted/60 px-1 py-1 text-center">متبقي <b className="tabular-nums">{money(remaining)}</b></span>
             </div>
             <div className="flex min-w-0 items-center gap-1.5">
@@ -276,7 +253,6 @@ export function PurchasesSection() {
       </div>
     </DialogContent></Dialog>
 
-    <Dialog open={!!moneyEditor} onOpenChange={() => { setMoneyEditor(null); setEditingLine(null) }}><DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4"><DialogHeader><DialogTitle>{moneyEditor === 'price' ? 'تعديل سعر الوحدة' : moneyEditor === 'qty' ? 'إدخال الكمية' : moneyEditor === 'discount' ? 'إدخال الخصم' : 'إدخال المدفوع'}</DialogTitle><DialogDescription>لوحة أرقام Touch — لا تحتاج لوحة مفاتيح الجهاز</DialogDescription></DialogHeader><TouchNumberPad value={moneyEditor === 'price' && editingLine !== null ? items[editingLine]?.unitCost || 0 : moneyEditor === 'qty' && editingLine !== null ? items[editingLine]?.enteredQuantity || 0 : moneyEditor === 'discount' ? discount : paid} onChange={n => { if (moneyEditor === 'price' && editingLine !== null) update(editingLine, { unitCost: n }); else if (moneyEditor === 'qty' && editingLine !== null) { const q = Math.max(1, Math.round(n)); update(editingLine, { enteredQuantity: q, quantity: q * items[editingLine].unitFactor }) } else if (moneyEditor === 'discount') setDiscount(n); else if (moneyEditor === 'paid') setPaid(n) }} onDone={() => { setMoneyEditor(null); setEditingLine(null) }}/></DialogContent></Dialog>
 
     <Dialog open={!!viewing} onOpenChange={() => setViewing(null)}><DialogContent className="w-[calc(100vw-1rem)] max-w-2xl rounded-3xl"><DialogHeader><DialogTitle className="flex items-center gap-2">فاتورة {viewing?.invoiceNo}{viewing?.status === 'voided' && <Badge variant="destructive">ملغاة</Badge>}</DialogTitle><DialogDescription>{viewing?.supplier?.name} · {viewing && formatDateTime(viewing.date)}</DialogDescription></DialogHeader>{viewing && <div className="max-h-[60vh] space-y-2 overflow-y-auto">{(viewing.items || []).map(it => <div key={it.id} className="rounded-lg border px-2 py-1.5"><div className="text-[13px] font-bold leading-4">{it.variant.product.name}</div><div className="text-xs text-muted-foreground">{it.variant.sku}{it.variant.size ? ` · ${it.variant.size}` : ''}{it.variant.color ? ` · ${it.variant.color}` : ''}</div><div className="mt-0.5 flex justify-between text-xs"><span>{it.enteredQuantity || it.quantity} {unitLabel(it.unit || 'piece')}{(it.unitFactor || 1) > 1 ? ` = ${wholeLabelCopies(it.quantity)} قطعة / ملصق` : ''}</span><b>{money(it.total)}</b></div></div>)}<div className="flex flex-wrap gap-2"><Button variant="outline" className="h-11 min-w-40 flex-1 rounded-2xl" onClick={()=>printPurchase(viewing)}><Printer className="me-2 size-4"/>طباعة فاتورة الشراء</Button>{viewing.status !== 'voided' && <><select aria-label="مقاس ملصق باركود الشراء" className="h-11 rounded-2xl border bg-background px-3 text-sm font-bold" value={labelSize} onChange={e=>setLabelSize(e.target.value as LabelSizeId)}>{LABEL_SIZES.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select><Button className="h-11 min-w-48 flex-1 rounded-2xl bg-[#15803d] font-black text-white hover:bg-[#166534]" onClick={()=>openPurchaseLabels(viewing.invoiceNo, savedPurchaseLabelItems(viewing))}><Barcode className="me-2 size-4"/>طباعة باركود كمية الفاتورة ({countBarcodeLabels(savedPurchaseLabelItems(viewing))})</Button></>}</div><div className="rounded-2xl bg-muted/50 p-4"><div className="flex justify-between"><span>الإجمالي</span><b>{money(viewing.total)}</b></div><div className="mt-1 flex justify-between"><span>المدفوع</span><b>{money(viewing.paid)}</b></div><div className="mt-1 flex justify-between"><span>المتبقي</span><b>{money(Math.max(0, viewing.total - viewing.paid))}</b></div></div>{viewing.status === 'completed' && <Button variant="destructive" className="h-12 w-full rounded-2xl" disabled={voidMutation.isPending} onClick={() => { if (confirm('هل تريد إلغاء فاتورة الشراء دي؟ هيتم رجوع المخزون اللي دخل بيها.')) voidMutation.mutate(viewing.id) }}><Trash2 className="me-2 size-4"/> {voidMutation.isPending ? 'جارٍ الإلغاء...' : 'إلغاء الفاتورة'}</Button>}</div>}</DialogContent></Dialog>
     <Dialog open={!!savedPurchaseLabels} onOpenChange={open => !open && setSavedPurchaseLabels(null)}><DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4">

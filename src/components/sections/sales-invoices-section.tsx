@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/table'
 import { Printer, Receipt, RefreshCw, Pencil, Trash2, Search, Plus, Minus, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { openNumericPad } from '@/components/numeric-pad'
 import {
   formatDate, formatDateTime, formatEGP, paymentMethodLabel,
   saleStatusBadgeVariant, saleStatusLabel, todayISO, daysAgoISO,
@@ -310,7 +311,7 @@ export function SalesInvoicesSection() {
                     <div className="flex min-w-0 items-center justify-between gap-2"><b className="min-w-0 break-words">{it.name}</b><span className="shrink-0 text-xs text-muted-foreground">{it.sku}</span></div>
                     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
                       <Button type="button" size="icon" variant="outline" className="size-10" onClick={() => updateItemQty(idx, -1)}><Minus className="size-3" /></Button>
-                      <span className="w-8 text-center font-bold">{it.quantity}</span>
+                      <button type="button" className="flex h-10 min-w-12 items-center justify-center rounded-md border border-primary/40 bg-primary/10 px-2 font-black tabular-nums text-primary active:scale-95" aria-label={`تعديل كمية ${it.name}`} title="اضغط لإدخال الكمية" onClick={() => openNumericPad({ value: String(it.quantity), title: `كمية ${it.name}`, min: 1, onCommit: v => { const q = Math.max(1, Math.floor(Number(v) || 1)); setEditItems(prev => prev.map((x, i) => i === idx ? { ...x, quantity: q } : x)) } })}>{it.quantity}</button>
                       <Button type="button" size="icon" variant="outline" className="size-10" onClick={() => updateItemQty(idx, 1)}><Plus className="size-3" /></Button>
                       <Input type="number" value={it.price} onChange={e => updateItemPrice(idx, e.target.value)} className="h-9 min-w-0 flex-1" />
                       <span className="shrink-0 text-left font-bold">{money(it.quantity * it.price)}</span>
