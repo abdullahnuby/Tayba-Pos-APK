@@ -49,19 +49,19 @@ export function CartPanel(props: Props) {
           <button
             type="button"
             onClick={() => setCustomerPickerOpen(o => !o)}
-            className="flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border bg-background px-2 text-right transition hover:border-primary/35"
+            className="invoice-line-control flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border bg-background px-2 text-right transition hover:border-primary/35"
             aria-label="اختيار العميل"
           >
             <UserRound className="size-3.5 shrink-0 text-primary" />
             <span className="min-w-0 flex-1 truncate text-xs font-black">{selectedCustomer?.name || 'عميل نقدي'}</span>
           </button>
-          <Button variant="outline" size="icon" className="size-9 shrink-0 rounded-lg" onClick={() => setCustomerDialog(true)} aria-label="عميل جديد">
+          <Button variant="outline" size="icon" className="invoice-line-btn size-8 shrink-0 rounded-lg" onClick={() => setCustomerDialog(true)} aria-label="عميل جديد">
             <UserPlus className="size-4" />
           </Button>
           <Button
             variant="ghost"
             size="icon"
-            className="size-9 shrink-0 rounded-lg text-destructive disabled:opacity-30"
+            className="invoice-line-btn size-8 shrink-0 rounded-lg text-destructive disabled:opacity-30"
             disabled={!cart.length}
             onClick={() => setCart([])}
             aria-label="تفريغ السلة"
@@ -91,7 +91,7 @@ export function CartPanel(props: Props) {
         </div>
       </div>
 
-      <div className="pos-cart-list min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
+      <div className="pos-cart-list invoice-lines min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
         {cart.length === 0 ? (
           <div className="flex h-full items-center justify-center py-3">
             <div className="flex items-center gap-2 rounded-xl border border-dashed border-border bg-background/70 px-3 py-2 text-center">
@@ -100,26 +100,23 @@ export function CartPanel(props: Props) {
             </div>
           </div>
         ) : (
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             {cart.map((it) => {
               const key = lineKey(it)
               return (
-                <div key={key} className="flex items-center gap-1.5 rounded-xl border border-border/80 bg-background px-1.5 py-1">
-                  <button type="button" onClick={() => removeItem(key)} className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive" aria-label="حذف البند">
+                <div key={key} className="invoice-line flex items-center gap-1 rounded-lg border border-border/80 bg-background px-1 py-0.5">
+                  <button type="button" onClick={() => removeItem(key)} className="invoice-line-btn flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive" aria-label="حذف البند">
                     <X className="size-3.5" />
                   </button>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-black leading-4">{it.name}</div>
-                    <div className="truncate text-[10px] font-bold leading-3.5 text-muted-foreground">
-                      {it.packLabel ? <span className="text-primary">{it.packLabel}</span> : (it.size || 'مقاس عام')}{it.color ? ` · ${it.color}` : ''} · {money(it.price)}
-                    </div>
+                    <div className="truncate text-xs font-black leading-4">{it.name} <span className="text-[10px] font-bold text-muted-foreground">{it.packLabel ? <span className="text-primary">{it.packLabel}</span> : (it.size || 'مقاس عام')}{it.color ? ` · ${it.color}` : ''} · {money(it.price)}</span></div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1" dir="ltr">
-                    <Button variant="outline" size="icon" className="size-8 rounded-lg text-base font-black" onClick={() => changeQty(key, -1)} aria-label="إنقاص الكمية">−</Button>
-                    <span className="min-w-5 text-center text-[13px] font-black tabular-nums">{it.quantity}</span>
-                    <Button variant="outline" size="icon" className="size-8 rounded-lg text-base font-black" onClick={() => changeQty(key, 1)} aria-label="زيادة الكمية">+</Button>
+                    <Button variant="outline" size="icon" className="invoice-line-btn size-7 rounded-md text-sm font-black" onClick={() => changeQty(key, -1)} aria-label="إنقاص الكمية">−</Button>
+                    <span className="min-w-5 text-center text-xs font-black tabular-nums">{it.quantity}</span>
+                    <Button variant="outline" size="icon" className="invoice-line-btn size-7 rounded-md text-sm font-black" onClick={() => changeQty(key, 1)} aria-label="زيادة الكمية">+</Button>
                   </div>
-                  <div className="min-w-[56px] shrink-0 text-left text-[13px] font-black tabular-nums">{money(it.price * it.quantity)}</div>
+                  <div className="min-w-[48px] shrink-0 text-left text-xs font-black tabular-nums">{money(it.price * it.quantity)}</div>
                 </div>
               )
             })}
@@ -127,7 +124,7 @@ export function CartPanel(props: Props) {
         )}
       </div>
 
-      <div className="pos-cart-footer shrink-0 border-t border-border/80 bg-card px-2.5 py-2 pb-[max(.5rem,env(safe-area-inset-bottom))]">
+      <div className="pos-cart-footer shrink-0 border-t border-border/80 bg-card px-2 py-1.5 pb-[max(.5rem,env(safe-area-inset-bottom))]">
         <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
           <span className="font-bold text-muted-foreground">قبل الخصم <b className="text-foreground tabular-nums">{money(subtotal)}</b></span>
           <button type="button" className="flex items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1 font-black tabular-nums text-primary transition hover:bg-primary/10 active:scale-95" onClick={() => openNumericPad({ value: String(discount), title: 'قيمة الخصم', min: 0, max: subtotal, decimal: true, onCommit: v => setDiscount(Math.max(0, Math.min(subtotal, Number(v) || 0))) })}>

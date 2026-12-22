@@ -1518,3 +1518,31 @@ input::placeholder, textarea::placeholder { color: #7c8aa0 !important; opacity: 
 }
 
 @media (min-width:768px){ main [data-slot="card"]{padding-block:.6rem;gap:.75rem} }
+
+
+/* 2026-12-22: invoice line cards stay truly compact on phones.
+   The coarse-pointer 48px rule and the main-only 40px phone rule both
+   inflated purchase-dialog lines (dialogs render outside <main>).
+   Scoped exception: qty/unit/cost controls 28px, dialog chrome 36px,
+   save/checkout buttons untouched so totals + save stay prominent. */
+@media (max-width: 767px) {
+  .purchase-invoice-dialog button:not([data-slot="switch"]),
+  .purchase-invoice-dialog input,
+  .purchase-invoice-dialog select { min-height: 36px !important; }
+  .purchase-invoice-dialog button.invoice-line-btn,
+  .pos-cart button.invoice-line-btn {
+    min-height: 28px !important; min-width: 28px !important;
+    width: 28px !important; height: 28px !important; padding: 0 !important;
+  }
+  .purchase-invoice-dialog button.invoice-line-control,
+  .purchase-invoice-dialog select.invoice-line-control,
+  .purchase-invoice-dialog input.invoice-line-control,
+  .pos-cart button.invoice-line-control { min-height: 28px !important; height: 28px !important; }
+  .pos-cart-header button.invoice-line-btn { width: 32px !important; height: 32px !important; min-width: 32px !important; min-height: 32px !important; }
+  .pos-cart-header button.invoice-line-control { height: 32px !important; min-height: 32px !important; }
+  .invoice-line { line-height: 1.25; }
+  .purchase-invoice-dialog .invoice-line { padding-block: 3px !important; }
+  .pos-cart .invoice-line { padding-block: 2px !important; }
+  .purchase-invoice-dialog .invoice-line > div:first-child button.invoice-line-btn { width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; }
+  .pos-cart .invoice-line button.invoice-line-btn { width: 26px !important; height: 26px !important; min-width: 26px !important; min-height: 26px !important; }
+}
