@@ -245,13 +245,13 @@ export function NumericPadProvider() {
 
         <div className="px-5 pt-5">
           <div className="flex min-h-20 items-center justify-center rounded-3xl border-2 border-primary/20 bg-primary/[.03] px-4 text-center">
-            <span className={`font-black tracking-[0.18em] ${request.password ? 'text-3xl' : 'text-4xl'}`}>{display}</span>
+            <span dir="ltr" className={`font-black tracking-[0.18em] ${request.password ? 'text-3xl' : 'text-4xl'}`}>{display}</span>
           </div>
           {!canConfirm && draft !== '' && <p className="mt-2 text-center text-xs font-semibold text-destructive">القيمة خارج النطاق المسموح</p>}
           {request.max != null && <p className="mt-2 text-center text-[11px] text-muted-foreground">الحد الأقصى: {String(request.max)}</p>}
         </div>
 
-        <div className="grid grid-cols-3 gap-2.5 p-5 sm:gap-3">
+        <div dir="ltr" className="grid grid-cols-3 gap-2.5 p-5 sm:gap-3">
           {keys.map((key, index) => key ? (
             <button
               key={key + index}

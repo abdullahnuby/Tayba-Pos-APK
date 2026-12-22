@@ -40,3 +40,15 @@
   لسه — اختار وضعًا واحدًا مصدرًا للحقيقة قبل إدخال داتا المحل.
 - ترحيل داتا الأوفلاين الحالية للسحابة خطوة منفصلة (تصدير من البرنامج
   الحالي ثم استيراد) وتتعمل مرة واحدة قبل الإطلاق.
+
+## استيراد نسخة داتا المحل (SQLite) إلى Neon
+السكربت `scripts/import-sqlite.mjs` يستورد التاريخ كاملًا (مع هجرة
+`db/migrations/0002_legacy_history.sql`) داخل transaction واحدة، يرفض هدفًا
+غير فارغ، يكتب نسخة احتياطية JSON قبل البدء، ويتحقق من العدد والإجماليات
+والمخزون قبل الـCOMMIT (أي اختلاف = rollback).
+التشغيل من مكان فيه DATABASE_URL (لا يُعرض في الشات):
+`DATABASE_URL=... IMPORT_ADMIN_PIN=7391 IMPORT_CASHIER_PIN=4815 node scripts/import-sqlite.mjs <backup.sqlite>`
+حسابا السيرفر بعد الاستيراد: admin / PIN الأدمن، وalaa (الاء) / PIN البائع —
+تتغير الـPINs بعد أول دخول. ملحوظة: توجيه `/api/(.*)` في vercel.json إلى
+`api/index.ts` ضروري لأن catch-all القديم لم يطابق المسارات المتداخلة
+(`/api/auth/setup` كان يرجع 404 على Vercel).

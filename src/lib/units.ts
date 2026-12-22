@@ -3,7 +3,7 @@ export type UnitCode = 'piece' | 'quarter-dozen' | 'half-dozen' | 'dozen' | 'pai
 export const UNITS: { code: UnitCode; label: string; short: string; defaultFactor: number }[] = [
   { code: 'piece', label: 'قطعة', short: 'قطعة', defaultFactor: 1 },
   { code: 'quarter-dozen', label: 'ربع دستة', short: 'ربع دستة', defaultFactor: 3 },
-  { code: 'half-dozen', label: 'نص دستة', short: 'نص دستة', defaultFactor: 6 },
+  { code: 'half-dozen', label: 'نصف دستة', short: 'نص دستة', defaultFactor: 6 },
   { code: 'dozen', label: 'دستة', short: 'دستة', defaultFactor: 12 },
   { code: 'pair', label: 'زوج', short: 'زوج', defaultFactor: 2 },
   { code: 'pack', label: 'باك', short: 'باك', defaultFactor: 6 },

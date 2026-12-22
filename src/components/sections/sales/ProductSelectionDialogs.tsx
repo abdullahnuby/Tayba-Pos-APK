@@ -61,7 +61,7 @@ export function ProductSelectionDialogs({
       <DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-3xl p-4">
         <DialogHeader>
           <DialogTitle>تأكيد إضافة الصنف</DialogTitle>
-          <DialogDescription>لن تتم إضافة أي شيء إلى الفاتورة حتى تضغط تأكيد الإضافة.</DialogDescription>
+          <DialogDescription>لن تتمت إضافة أي شيء إلى الفاتورة حتى تضغط تأكيد الإضافة.</DialogDescription>
         </DialogHeader>
         {pendingAdd && (
           <div className="rounded-2xl border bg-muted/30 p-4">
@@ -105,8 +105,8 @@ export function ProductSelectionDialogs({
               </button>
             )}
             {!!unitPickerFor.v.halfDozenPrice && (
-              <button type="button" disabled={unitPickerFor.v.quantity < 6} onClick={() => onAddVariant(unitPickerFor.v, unitPickerFor.productName, { factor: 6, price: unitPickerFor.v.halfDozenPrice!, unit: 'half-dozen', label: 'نص دستة' })} className="flex w-full items-center justify-between rounded-2xl border p-4 text-right active:scale-[.98] disabled:opacity-40">
-                <div><div className="font-black">نص دستة (6 قطع)</div><div className="text-xs text-muted-foreground">{unitPickerFor.v.quantity < 6 ? 'مخزون غير كافٍ' : `يلزم 6 من ${unitPickerFor.v.quantity}`}</div></div>
+              <button type="button" disabled={unitPickerFor.v.quantity < 6} onClick={() => onAddVariant(unitPickerFor.v, unitPickerFor.productName, { factor: 6, price: unitPickerFor.v.halfDozenPrice!, unit: 'half-dozen', label: 'نصف دستة' })} className="flex w-full items-center justify-between rounded-2xl border p-4 text-right active:scale-[.98] disabled:opacity-40">
+                <div><div className="font-black">نصف دستة (6 قطع)</div><div className="text-xs text-muted-foreground">{unitPickerFor.v.quantity < 6 ? 'مخزون غير كافٍ' : `يلزم 6 من ${unitPickerFor.v.quantity}`}</div></div>
                 <span className="text-lg font-black text-primary">{money(unitPickerFor.v.halfDozenPrice)}</span>
               </button>
             )}

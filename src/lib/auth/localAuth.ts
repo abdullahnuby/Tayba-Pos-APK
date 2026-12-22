@@ -1,6 +1,7 @@
 import { getDb, query } from '../db/client'
 import type { User } from '../types'
 import { localRateLimit } from '../security'
+import { verifyPin } from '../api/shared'
 
 export async function loginWithPin(username:string,pin:string):Promise<User|null>{
   const normalizedUsername=username.trim().toLowerCase()
@@ -23,18 +24,7 @@ export async function loginWithPin(username:string,pin:string):Promise<User|null
   )[0]
 
   if(!row) return null
-  const [salt,stored]=String(row.pin_hash||'').split(':')
-  if(!salt||!stored) return null
-
-  const digest=await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(`${salt}:${pin}`),
-  )
-  const attempt=Array.from(new Uint8Array(digest))
-    .map(b=>b.toString(16).padStart(2,'0'))
-    .join('')
-
-  if(attempt!==stored) return null
+  if(!(await verifyPin(pin,row.pin_hash||''))) return null
 
   return {
     id:row.id,
