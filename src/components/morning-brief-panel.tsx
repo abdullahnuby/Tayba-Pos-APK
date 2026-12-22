@@ -59,7 +59,7 @@ export function MorningBriefPanel() {
 
   if (!brief) return null
   return (
-    <Card className="rounded-3xl border-[#cbd8ea] bg-[#eef3fb]">
+    <Card className="kayan-morning-brief rounded-3xl">
       <CardContent className="p-3 sm:p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">

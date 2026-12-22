@@ -248,50 +248,50 @@ export function SalesInvoicesSection() {
       </Card>
 
       <Dialog open={!!openId} onOpenChange={v => { if (!v) setOpenId(null) }}>
-        <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
+        <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] overflow-x-hidden overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Receipt className="size-5" /> فاتورة {d?.invoiceNo}</DialogTitle>
+            <DialogTitle className="flex min-w-0 items-center gap-2"><Receipt className="size-5 shrink-0" /> <span className="min-w-0 break-all">فاتورة {d?.invoiceNo}</span></DialogTitle>
             <DialogDescription>{d && formatDateTime(d.date)} — {d && paymentMethodLabel(d.paymentMethod)}</DialogDescription>
           </DialogHeader>
 
           {detailQuery.isLoading && <div className="p-6 text-center text-muted-foreground">جارٍ التحميل...</div>}
 
           {d && !editMode && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between rounded-xl border p-3 text-sm">
-                <span>العميل</span><b>{d.customer?.name || 'عميل نقدي'}</b>
+            <div className="min-w-0 space-y-3">
+              <div className="flex min-w-0 items-center justify-between gap-3 rounded-xl border p-3 text-sm">
+                <span className="shrink-0">العميل</span><b className="min-w-0 break-words text-end">{d.customer?.name || 'عميل نقدي'}</b>
               </div>
               <div className="space-y-1.5">
                 {(Array.isArray(d.items)?d.items:[]).map(it => (
-                  <div key={it.id} className="flex items-center justify-between rounded-xl border p-2.5 text-sm">
-                    <div><b>{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
-                    <b>{money(it.total)}</b>
+                  <div key={it.id} className="flex min-w-0 items-center justify-between gap-3 rounded-xl border p-2.5 text-sm">
+                    <div className="min-w-0"><b className="break-words">{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
+                    <b className="shrink-0">{money(it.total)}</b>
                   </div>
                 ))}
               </div>
               <Separator />
               <div className="space-y-1 text-sm">
-                <div className="flex justify-between"><span>الخصم</span><b>{money(d.discount)}</b></div>
-                <div className="flex justify-between text-base"><span>الإجمالي</span><b>{money(d.total)}</b></div>
-                <div className="flex justify-between"><span>المدفوع</span><b>{money(d.paid)}</b></div>
+                <div className="flex justify-between gap-3"><span>الخصم</span><b className="shrink-0">{money(d.discount)}</b></div>
+                <div className="flex justify-between gap-3 text-base"><span>الإجمالي</span><b className="shrink-0">{money(d.total)}</b></div>
+                <div className="flex justify-between gap-3"><span>المدفوع</span><b className="shrink-0">{money(d.paid)}</b></div>
               </div>
 
               {d.status === 'completed' ? (
-                <DialogFooter className="mt-2 gap-2 sm:justify-start">
-                  <Button type="button" onClick={() => startEdit(d)}><Pencil className="size-4" /> تعديل الفاتورة</Button><Button type="button" variant="outline" onClick={() => d && printInvoice(d)}><Printer className="size-4" /> طباعة الفاتورة</Button>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-start">
+                  <Button type="button" className="min-w-0 w-full sm:w-auto" onClick={() => startEdit(d)}><Pencil className="size-4 shrink-0" /> تعديل الفاتورة</Button><Button type="button" variant="outline" className="min-w-0 w-full sm:w-auto" onClick={() => d && printInvoice(d)}><Printer className="size-4 shrink-0" /> طباعة الفاتورة</Button>
                   {!confirmVoid ? (
-                    <Button type="button" variant="destructive" onClick={() => setConfirmVoid(true)}><Trash2 className="size-4" /> حذف الفاتورة</Button>
+                    <Button type="button" variant="destructive" className="col-span-2 min-w-0 w-full sm:w-auto" onClick={() => setConfirmVoid(true)}><Trash2 className="size-4 shrink-0" /> حذف الفاتورة</Button>
                   ) : (
-                    <div className="w-full space-y-2 rounded-xl border border-destructive/40 p-3">
-                      <p className="text-sm font-bold text-destructive">تأكيد الحذف: سيتم إلغاء الفاتورة وإرجاع الأصناف للمخزون.</p>
-                      <Input placeholder="سبب الحذف (اختياري)" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-                      <div className="flex gap-2">
-                        <Button type="button" variant="destructive" className="flex-1" disabled={voidMutation.isPending} onClick={() => voidMutation.mutate()}>تأكيد الحذف</Button>
-                        <Button type="button" variant="outline" onClick={() => setConfirmVoid(false)}>إلغاء</Button>
+                    <div className="col-span-2 min-w-0 w-full space-y-2 rounded-xl border border-destructive/40 p-3">
+                      <p className="break-words text-sm font-bold text-destructive">تأكيد الحذف: سيتم إلغاء الفاتورة وإرجاع الأصناف للمخزون.</p>
+                      <Input className="min-w-0" placeholder="سبب الحذف (اختياري)" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
+                      <div className="flex flex-wrap gap-2">
+                        <Button type="button" variant="destructive" className="min-w-0 flex-1" disabled={voidMutation.isPending} onClick={() => voidMutation.mutate()}>تأكيد الحذف</Button>
+                        <Button type="button" variant="outline" className="min-w-0 flex-1 sm:flex-none" onClick={() => setConfirmVoid(false)}>إلغاء</Button>
                       </div>
                     </div>
                   )}
-                </DialogFooter>
+                </div>
               ) : (
                 <p className="rounded-xl bg-muted p-3 text-center text-sm text-muted-foreground">هذه الفاتورة {saleStatusLabel(d.status)} ولا يمكن تعديلها.</p>
               )}
@@ -299,21 +299,21 @@ export function SalesInvoicesSection() {
           )}
 
           {d && editMode && (
-            <div className="space-y-3">
+            <div className="min-w-0 space-y-3">
               <div>
                 <Label className="text-xs">تاريخ الفاتورة</Label>
                 <Input type="date" value={editDate} onChange={e => setEditDate(e.target.value)} className="mt-1 h-10" />
               </div>
               <div className="space-y-1.5">
                 {editItems.map((it, idx) => (
-                  <div key={it.variantId + idx} className="rounded-xl border p-2.5 text-sm">
-                    <div className="flex items-center justify-between"><b>{it.name}</b><span className="text-xs text-muted-foreground">{it.sku}</span></div>
-                    <div className="mt-2 flex items-center gap-2">
+                  <div key={it.variantId + idx} className="min-w-0 rounded-xl border p-2.5 text-sm">
+                    <div className="flex min-w-0 items-center justify-between gap-2"><b className="min-w-0 break-words">{it.name}</b><span className="shrink-0 text-xs text-muted-foreground">{it.sku}</span></div>
+                    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
                       <Button type="button" size="icon" variant="outline" className="size-10" onClick={() => updateItemQty(idx, -1)}><Minus className="size-3" /></Button>
                       <span className="w-8 text-center font-bold">{it.quantity}</span>
                       <Button type="button" size="icon" variant="outline" className="size-10" onClick={() => updateItemQty(idx, 1)}><Plus className="size-3" /></Button>
-                      <Input type="number" value={it.price} onChange={e => updateItemPrice(idx, e.target.value)} className="h-9 flex-1" />
-                      <span className="w-24 text-left font-bold">{money(it.quantity * it.price)}</span>
+                      <Input type="number" value={it.price} onChange={e => updateItemPrice(idx, e.target.value)} className="h-9 min-w-0 flex-1" />
+                      <span className="shrink-0 text-left font-bold">{money(it.quantity * it.price)}</span>
                     </div>
                   </div>
                 ))}
@@ -322,7 +322,7 @@ export function SalesInvoicesSection() {
                 <Label className="text-xs">الخصم</Label>
                 <Input type="number" value={editDiscount} onChange={e => setEditDiscount(Number(e.target.value) || 0)} className="mt-1 h-10" />
               </div>
-              <div className="flex justify-between rounded-xl bg-muted p-3 font-bold"><span>الإجمالي بعد التعديل</span><span>{money(Math.max(0, editTotal))}</span></div>
+              <div className="flex justify-between gap-3 rounded-xl bg-muted p-3 font-bold"><span>الإجمالي بعد التعديل</span><span className="shrink-0">{money(Math.max(0, editTotal))}</span></div>
               <DialogFooter className="gap-2 sm:justify-start">
                 <Button type="button" disabled={editMutation.isPending} onClick={() => editMutation.mutate()}>حفظ التعديل</Button>
                 <Button type="button" variant="outline" onClick={() => setEditMode(false)}>تراجع</Button>

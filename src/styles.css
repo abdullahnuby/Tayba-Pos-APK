@@ -845,7 +845,7 @@ button, [role="button"] {
 [dir="rtl"] .kayan-stat__value,
 [dir="rtl"] .kayan-product-row { text-align: right; }
 [dir="rtl"] input[type="date"], [dir="rtl"] input[type="number"] { text-align: right; }
-[dir="rtl"] [data-radix-dialog-content], [dir="rtl"] [role="dialog"], [dir="rtl"] [role="alertdialog"] { direction: rtl; }
+[dir="rtl"] [data-slot="dialog-content"], [dir="rtl"] [data-slot="alert-dialog-content"], [dir="rtl"] [role="dialog"], [dir="rtl"] [role="alertdialog"] { direction: rtl; }
 [dir="rtl"] .font-mono, [dir="rtl"] [dir="ltr"] { direction:ltr; unicode-bidi:plaintext; }
 @media (max-width:767px) { main { padding-bottom: 94px; } }
 @media (max-width: 767px) {
@@ -935,10 +935,16 @@ button, [role="button"] {
   /* quantity steppers: fat fingers welcome */
   .cashier-pos .pos-qty-btn { min-width: 48px; min-height: 48px; font-size: 20px; }
   /* dialogs become bottom sheets on phones */
-  [data-radix-dialog-content] {
+  [data-slot="dialog-content"], [data-slot="alert-dialog-content"] {
     inset-inline: 0 !important; bottom: 0 !important; top: auto !important;
-    translate: none !important; max-height: 92dvh; overflow-y: auto;
+    translate: none !important; width: 100% !important;
+    max-width: 100vw !important; min-width: 0 !important;
+    box-sizing: border-box !important;
+    max-height: 92dvh; overflow-x: hidden !important; overflow-y: auto;
     border-radius: 22px 22px 0 0 !important;
+  }
+  [data-slot="dialog-content"] > *, [data-slot="alert-dialog-content"] > * {
+    min-width: 0 !important; max-width: 100%;
   }
 }
 
@@ -1545,4 +1551,461 @@ input::placeholder, textarea::placeholder { color: #7c8aa0 !important; opacity: 
   .pos-cart .invoice-line { padding-block: 2px !important; }
   .purchase-invoice-dialog .invoice-line > div:first-child button.invoice-line-btn { width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; }
   .pos-cart .invoice-line button.invoice-line-btn { width: 26px !important; height: 26px !important; min-width: 26px !important; min-height: 26px !important; }
+}
+
+/* ============================================================
+   CONCEPT A — QUIET LUXURY (2026-12-22, Abdullah approved)
+   Warm ivory ground, espresso ink, calm bronze accent.
+   Shape layer only: same layout, navigation, seller speed,
+   small cards, always-visible invoice. The invoice panel
+   becomes dark espresso with a bronze total + checkout,
+   exactly like the approved concept. Print output untouched.
+   ============================================================ */
+:root, .dark {
+  --lux-ivory: #f4eee3;
+  --lux-paper: #fffaf1;
+  --lux-paper-2: #fffdf8;
+  --lux-espresso: #2b1d13;
+  --lux-espresso-2: #3a281a;
+  --lux-bronze: #b08a4f;
+  --lux-bronze-dark: #8f6c38;
+  --lux-bronze-light: #e3c07f;
+  --lux-bronze-soft: #f0e4cf;
+  --lux-line: #e6d9c3;
+  --lux-muted: #8a7661;
+  --radius: 1.1rem;
+  --kayan-navy: var(--lux-espresso);
+  --kayan-ink: #33241a;
+  --kayan-orange: var(--lux-bronze);
+  --kayan-orange-dark: var(--lux-bronze-dark);
+  --kayan-orange-soft: var(--lux-bronze-soft);
+  --kayan-orange-line: #dcc49a;
+  --background: var(--lux-ivory);
+  --foreground: #33241a;
+  --card: var(--lux-paper);
+  --card-foreground: #33241a;
+  --popover: var(--lux-paper-2);
+  --popover-foreground: #33241a;
+  --primary: var(--lux-espresso);
+  --primary-foreground: #f7efe0;
+  --secondary: #f0e6d4;
+  --secondary-foreground: var(--lux-espresso);
+  --muted: #f1e9da;
+  --muted-foreground: var(--lux-muted);
+  --accent: var(--lux-bronze-soft);
+  --accent-foreground: var(--lux-bronze-dark);
+  --destructive: #b42318;
+  --border: var(--lux-line);
+  --input: #dccbb0;
+  --ring: var(--lux-bronze);
+  --chart-1: var(--lux-espresso);
+  --chart-2: var(--lux-bronze);
+  --chart-3: #4c7a52;
+  --chart-4: #b3a58f;
+  --chart-5: var(--lux-bronze-dark);
+  --sidebar: var(--lux-paper);
+  --sidebar-foreground: #33241a;
+  --sidebar-primary: var(--lux-espresso);
+  --sidebar-primary-foreground: #f7efe0;
+  --sidebar-accent: #f0e6d4;
+  --sidebar-accent-foreground: var(--lux-espresso);
+  --sidebar-border: var(--lux-line);
+  --sidebar-ring: var(--lux-bronze);
+}
+html, body {
+  background:
+    radial-gradient(1100px 520px at 85% -10%, rgba(176,138,79,.13), transparent 60%),
+    linear-gradient(180deg, #f7f1e6 0%, var(--lux-ivory) 340px, #f1e8d8 100%) !important;
+  color: #33241a;
+}
+::selection { background: var(--lux-bronze-soft); color: var(--lux-espresso); }
+::-webkit-scrollbar-thumb { background: #d8c6a8; }
+input::placeholder, textarea::placeholder { color: #a68f72 !important; }
+
+/* --- Hardcoded navy/orange utilities -> espresso/bronze --- */
+[class*="bg-[#0b2a5b]"] { background-color: var(--lux-espresso) !important; }
+[class*="text-[#0b2a5b]"] { color: var(--lux-espresso) !important; }
+[class*="border-[#0b2a5b]"] { border-color: var(--lux-espresso) !important; }
+[class*="accent-[#0b2a5b]"] { accent-color: var(--lux-espresso) !important; }
+[class*="bg-[#f59e0b]"] { background-color: var(--lux-bronze) !important; color: var(--lux-espresso) !important; }
+[class*="hover:bg-[#d97706]"]:hover { background-color: var(--lux-bronze-dark) !important; color: #fff8ec !important; }
+[class*="text-[#d97706]"] { color: var(--lux-bronze-dark) !important; }
+[class*="text-[#f59e0b]"] { color: var(--lux-bronze) !important; }
+[class*="border-[#f59e0b]"] { border-color: var(--lux-bronze) !important; }
+[class*="ring-[#f59e0b]"] { --tw-ring-color: rgba(176,138,79,.55) !important; }
+[class*="bg-[#fff1d6]"] { background-color: var(--lux-bronze-soft) !important; }
+[class*="border-[#ffd9a0]"] { border-color: #e0cda6 !important; }
+[class*="bg-[#eef3fb]"] { background-color: #f0e6d4 !important; }
+[class*="border-[#cbd8ea]"] { border-color: var(--lux-line) !important; }
+[class*="bg-[#fff7e8]"], [class*="bg-[#fffaf0]"] { background-color: var(--lux-paper) !important; }
+[class*="text-[#92400e]"] { color: #7c5a2e !important; }
+[class*="placeholder:text-[#52657d]"]::placeholder { color: #a68f72 !important; }
+[class~="bg-white"] { background-color: var(--lux-paper-2) !important; }
+[class*="bg-white/95"] { background-color: rgba(255,250,241,.94) !important; }
+[class*="bg-white/80"] { background-color: rgba(255,250,241,.85) !important; }
+[class*="from-[#eef3fb]"] {
+  background-image:
+    radial-gradient(900px 480px at 80% -10%, rgba(176,138,79,.18), transparent 60%),
+    linear-gradient(160deg, #f8f2e7, #efe3cf) !important;
+}
+.bg-amber-100 { background-color: var(--lux-bronze-soft) !important; }
+.bg-amber-500 { background-color: var(--lux-bronze) !important; }
+.text-amber-900 { color: #7c5a2e !important; }
+.bg-slate-400 { background-color: #b3a58f !important; }
+
+/* --- Shell: header, brand, sidebar, bottom nav --- */
+header.sticky {
+  background: rgba(255,250,241,.92) !important;
+  border-bottom: 1px solid var(--lux-line) !important;
+  box-shadow: 0 6px 22px rgba(74,52,28,.05);
+}
+.kayan-mark {
+  background: linear-gradient(160deg, var(--lux-espresso-2), var(--lux-espresso)) !important;
+  border: 1px solid rgba(176,138,79,.55) !important;
+  border-radius: 999px !important;
+  box-shadow: 0 8px 18px rgba(43,29,19,.22) !important;
+}
+.kayan-mark__image { width: 68% !important; height: 68% !important; }
+.kayan-wordmark { color: var(--lux-espresso); letter-spacing: .01em; }
+.kayan-desktop-sidebar {
+  background: linear-gradient(180deg, var(--lux-paper), #f6efe1) !important;
+  border-color: var(--lux-line) !important;
+}
+.kayan-mobile-drawer { background: var(--lux-paper) !important; border-color: var(--lux-line) !important; }
+.kayan-nav-section__label { color: #b09a7c; }
+.kayan-nav-item { color: var(--lux-muted); border-radius: .9rem; }
+.kayan-nav-item.is-active {
+  background: var(--lux-espresso) !important; color: #f7efe0 !important;
+  box-shadow: inset 3px 0 0 var(--lux-bronze), 0 10px 22px rgba(43,29,19,.22) !important;
+}
+.kayan-nav-item:not(.is-active):hover { background: var(--lux-bronze-soft); color: var(--lux-espresso); }
+.touch-bottom-nav {
+  background: rgba(255,250,241,.97) !important;
+  border-top: 1px solid var(--lux-line) !important;
+  box-shadow: 0 -6px 22px rgba(74,52,28,.08) !important;
+}
+.touch-bottom-nav__item { color: var(--lux-muted) !important; }
+.touch-bottom-nav__item.is-active {
+  background: var(--lux-bronze-soft) !important; color: var(--lux-espresso) !important;
+  border-color: #e0cda6 !important;
+}
+.touch-bottom-nav__item.is-pos-center { color: var(--lux-espresso) !important; }
+.touch-bottom-nav__item.is-pos-center .touch-bottom-nav__icon {
+  background: linear-gradient(160deg, var(--lux-espresso-2), var(--lux-espresso)) !important;
+  color: var(--lux-bronze-light) !important;
+  border: 3px solid var(--lux-ivory) !important;
+  box-shadow: 0 10px 22px rgba(43,29,19,.32), 0 0 0 1px rgba(176,138,79,.45) !important;
+}
+.touch-bottom-nav__item.is-pos-center.is-active { color: var(--lux-bronze-dark) !important; }
+.touch-bottom-nav__item.is-pos-center.is-active .touch-bottom-nav__icon {
+  background: linear-gradient(160deg, #cda763, var(--lux-bronze)) !important;
+  color: var(--lux-espresso) !important;
+  box-shadow: 0 10px 24px rgba(176,138,79,.45), 0 0 0 3px var(--lux-bronze-soft) !important;
+}
+
+/* --- Pages, cards, stats, controls --- */
+.kayan-eyebrow { color: var(--lux-bronze-dark); }
+.kayan-page-title { color: var(--lux-espresso); }
+.kayan-surface, .kayan-search-shell {
+  background: var(--lux-paper) !important; border-color: var(--lux-line) !important;
+  box-shadow: 0 12px 30px rgba(74,52,28,.06) !important;
+}
+[data-slot="card"] {
+  background: linear-gradient(165deg, var(--lux-paper-2), var(--lux-paper));
+  border-color: var(--lux-line);
+  box-shadow: 0 10px 26px rgba(74,52,28,.055);
+}
+[data-slot="card-title"] { color: var(--lux-espresso); }
+.kayan-stat {
+  background: linear-gradient(165deg, var(--lux-paper-2), var(--lux-paper)) !important;
+  border-color: var(--lux-line) !important;
+  box-shadow: 0 10px 26px rgba(74,52,28,.055) !important;
+}
+.kayan-stat::before { width: 3px; background: linear-gradient(180deg, var(--lux-bronze-light), var(--lux-bronze)); }
+.kayan-stat::after { background: rgba(176,138,79,.08); }
+.kayan-stat__value { color: var(--lux-espresso); }
+.kayan-stat__icon { background: var(--lux-bronze-soft) !important; color: var(--lux-bronze-dark) !important; }
+.kayan-stat--sales, .kayan-stat--customer { --kayan-tone: var(--lux-espresso); }
+.kayan-stat--profit { --kayan-tone: #4c7a52; }
+.kayan-stat--warning, .kayan-stat--supplier { --kayan-tone: #a06a3b; }
+.kayan-stat--inventory { --kayan-tone: #8a7661; }
+.kayan-stat--potential { --kayan-tone: var(--lux-bronze); }
+.kayan-empty { background: linear-gradient(145deg, var(--lux-paper), #f3ead9); border-color: #dccbb0; }
+.kayan-empty__art { background: var(--lux-bronze-soft); color: var(--lux-bronze-dark); box-shadow: inset 0 0 0 1px rgba(176,138,79,.22); }
+.kayan-empty__ring { border-color: #e0cda6; }
+.kayan-empty__title { color: var(--lux-espresso); }
+.card-hover:hover { box-shadow: 0 14px 30px rgba(74,52,28,.10); }
+[data-slot="button"] { transition: background-color .18s ease, color .18s ease, box-shadow .18s ease, transform .12s ease; }
+[data-slot="button"]:active { transform: scale(.98); }
+[data-slot="input"], [data-slot="select-trigger"], textarea {
+  background-color: var(--lux-paper-2) !important; border-color: var(--input) !important;
+}
+table thead { background: #f3ead9; }
+.kayan-product-row:hover { background: #f6efe1; }
+
+/* Morning brief = dark espresso hero, like the concept dashboard */
+.kayan-morning-brief {
+  background: linear-gradient(165deg, var(--lux-espresso-2), var(--lux-espresso)) !important;
+  border-color: #4a3421 !important; color: #f5ecdc !important;
+  box-shadow: 0 18px 38px rgba(43,29,19,.26) !important;
+}
+.kayan-morning-brief [class*="text-[#0b2a5b]"] { color: var(--lux-bronze-light) !important; }
+.kayan-morning-brief [class*="bg-white/80"] {
+  background: rgba(255,244,222,.09) !important; color: #f3e8d2 !important;
+  border: 1px solid rgba(233,207,159,.16);
+}
+.kayan-morning-brief button {
+  background: var(--lux-bronze) !important; color: var(--lux-espresso) !important;
+  border-color: transparent !important;
+}
+
+/* --- Dialogs: warm paper sheet, espresso scrim --- */
+[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"] {
+  background: rgba(43,29,19,.55) !important; backdrop-filter: blur(3px);
+}
+[data-slot="dialog-content"], [data-slot="alert-dialog-content"] {
+  background: var(--lux-paper) !important; border-color: var(--lux-line) !important;
+  box-shadow: 0 28px 64px rgba(43,29,19,.28) !important; border-radius: 1.35rem;
+}
+@media (max-width: 767px) {
+  [data-slot="dialog-content"], [data-slot="alert-dialog-content"] { border-radius: 1.35rem 1.35rem 0 0; }
+}
+
+/* --- POS: ivory ground, pill categories, quiet cards --- */
+.cashier-pos {
+  --pos-navy: var(--lux-espresso);
+  --pos-orange: var(--lux-bronze);
+  --pos-orange-dark: var(--lux-bronze-dark);
+  --pos-ink: #33241a;
+  --pos-line: var(--lux-line);
+  background: linear-gradient(180deg, #f7f1e6, var(--lux-ivory)) !important;
+  color: var(--pos-ink);
+}
+.cashier-pos .pos-topbar { background: rgba(255,250,241,.96) !important; border-bottom: 1px solid var(--lux-line) !important; }
+.cashier-pos .pos-topbar > div > div:first-child > div:first-child {
+  background: linear-gradient(160deg, var(--lux-espresso-2), var(--lux-espresso)) !important;
+  color: var(--lux-bronze-light) !important; border-radius: 999px !important;
+}
+.cashier-pos .pos-topbar .rounded-full {
+  background: #e9f2e4 !important; color: #4c7a52 !important; border: 1px solid #cfe0c4 !important;
+}
+.cashier-pos .pos-topbar button {
+  background: var(--lux-paper-2) !important; border: 1px solid var(--lux-line) !important;
+  color: var(--lux-espresso) !important; box-shadow: 0 2px 8px rgba(74,52,28,.05);
+}
+.cashier-pos .pos-searchbar { background: transparent !important; }
+.cashier-pos .pos-searchbar button {
+  background: var(--lux-paper-2) !important; border: 1px solid var(--lux-line) !important;
+  color: var(--lux-muted) !important; box-shadow: 0 2px 8px rgba(74,52,28,.05);
+}
+.cashier-pos .pos-searchbar button[aria-label="مسح باركود بالكاميرا"] {
+  background: var(--lux-espresso) !important; border-color: var(--lux-espresso) !important;
+  color: var(--lux-bronze-light) !important;
+}
+.cashier-pos .pos-searchbar button[aria-label="بحث بالصوت"] {
+  background: var(--lux-bronze-soft) !important; border-color: #e0cda6 !important;
+  color: var(--lux-bronze-dark) !important;
+}
+.cashier-pos .pos-categories button {
+  background: var(--lux-paper-2) !important; border: 1px solid var(--lux-line) !important;
+  color: var(--lux-muted) !important; border-radius: 999px !important;
+}
+.cashier-pos .pos-categories button.border-primary {
+  background: var(--lux-espresso) !important; border-color: var(--lux-espresso) !important;
+  color: #f7efe0 !important;
+}
+.kayan-product-card {
+  background: linear-gradient(165deg, var(--lux-paper-2), var(--lux-paper)) !important;
+  border: 1px solid var(--lux-line) !important;
+  box-shadow: 0 6px 16px rgba(74,52,28,.05) !important;
+}
+.kayan-product-card::before { background: linear-gradient(90deg, transparent, var(--lux-bronze), transparent); }
+.kayan-product-card:hover { border-color: #dcc49a !important; box-shadow: 0 14px 28px rgba(74,52,28,.10) !important; }
+.kayan-product-card .line-clamp-2 { color: var(--lux-espresso); }
+.kayan-product-card .text-primary { color: var(--lux-bronze-dark) !important; }
+.kayan-product-card__category {
+  border-color: var(--lux-line) !important; background: var(--lux-bronze-soft) !important;
+  color: var(--lux-bronze-dark) !important;
+}
+.kayan-product-card__stock { background: #f0e6d4 !important; color: var(--lux-muted) !important; }
+@media (max-width: 767px) {
+  .cashier-pos .pos-product-grid > button.kayan-product-card {
+    border-radius: 14px !important; box-shadow: 0 4px 12px rgba(74,52,28,.05) !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card::after {
+    background: var(--lux-espresso) !important; color: var(--lux-bronze-light) !important;
+    width: 16px; height: 16px; line-height: 15px;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-primary { color: var(--lux-espresso) !important; }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-muted-foreground { color: var(--lux-muted) !important; }
+}
+
+/* --- POS invoice: dark espresso panel, bronze total --- */
+.cashier-pos .pos-cart {
+  background: linear-gradient(170deg, var(--lux-espresso-2), #241610) !important;
+  border: 1px solid #4a3421 !important; color: #f5ecdc !important;
+  box-shadow: 0 18px 38px rgba(43,29,19,.28) !important;
+}
+@media (max-width: 767px) {
+  .cashier-pos .pos-cart { border-radius: 20px !important; }
+}
+.cashier-pos .pos-cart-header {
+  background: transparent !important; border-bottom: 1px solid rgba(233,207,159,.16) !important;
+}
+.cashier-pos .pos-cart-header .text-\[13px\] { color: #f5ecdc !important; }
+.cashier-pos .pos-cart-header .text-primary { color: #d9b878 !important; }
+.cashier-pos .pos-cart-header .rounded-full {
+  background: rgba(176,138,79,.20) !important; color: var(--lux-bronze-light) !important;
+}
+.cashier-pos .pos-cart-header button {
+  background: rgba(255,244,222,.08) !important; border-color: rgba(233,207,159,.24) !important;
+  color: #f5ecdc !important;
+}
+.cashier-pos .pos-cart-header button[aria-label="تفريغ السلة"] {
+  background: transparent !important; border: 0 !important; color: #e8a09a !important;
+}
+.cashier-pos .pos-cart .pos-customer-picker {
+  background: var(--lux-paper) !important; color: var(--lux-espresso) !important;
+  border-color: var(--lux-line) !important;
+}
+.cashier-pos .pos-cart-list > div > div {
+  background: transparent !important; border: 0 !important;
+  border-bottom: 1px dashed rgba(233,207,159,.18) !important; border-radius: 0 !important;
+  color: #f5ecdc !important;
+}
+.cashier-pos .pos-cart-list .text-\[13px\], .cashier-pos .pos-cart-list .text-xs { color: #f5ecdc; }
+.cashier-pos .pos-cart-list .text-muted-foreground { color: #c9b391 !important; }
+.cashier-pos .pos-cart-list .text-primary { color: #d9b878 !important; }
+.cashier-pos .pos-cart-list > div > div:only-child { border-bottom: 0 !important; }
+.cashier-pos .pos-cart-list .border-dashed {
+  background: rgba(255,244,222,.05) !important; border-color: rgba(233,207,159,.28) !important;
+  color: #f5ecdc !important;
+}
+.cashier-pos .pos-cart-list button[aria-label="حذف البند"] { color: #e8a09a !important; }
+.cashier-pos .pos-cart-list .size-8 {
+  background: rgba(255,244,222,.08) !important; border: 1px solid rgba(233,207,159,.25) !important;
+  color: #f5ecdc !important; border-radius: 999px !important;
+}
+.cashier-pos .pos-cart-list button[aria-label="زيادة الكمية"] {
+  background: var(--lux-bronze) !important; border-color: transparent !important;
+  color: var(--lux-espresso) !important;
+}
+.cashier-pos .pos-cart-footer {
+  background: transparent !important; border-top: 1px solid rgba(233,207,159,.16) !important;
+}
+.cashier-pos .pos-cart-footer .text-muted-foreground { color: #c9b391 !important; }
+.cashier-pos .pos-cart-footer b { color: #f5ecdc; }
+.cashier-pos .pos-cart-footer button:not(.pos-checkout-btn) {
+  background: rgba(255,244,222,.07) !important; border-color: rgba(233,207,159,.24) !important;
+  color: var(--lux-bronze-light) !important;
+}
+.kayan-cart-total { background: transparent !important; border: 0 !important; color: #f5ecdc !important; box-shadow: none !important; }
+.kayan-cart-total span:first-child { color: #c9b391 !important; opacity: 1 !important; }
+.kayan-cart-total span:last-child { color: var(--lux-bronze-light) !important; }
+.pos-checkout-btn {
+  background: linear-gradient(180deg, #cda763, var(--lux-bronze)) !important;
+  color: var(--lux-espresso) !important; border: 0 !important;
+  box-shadow: 0 10px 24px rgba(176,138,79,.38) !important;
+}
+.pos-checkout-btn:hover { background: linear-gradient(180deg, #d8b878, #bc9557) !important; }
+.pos-checkout-btn:disabled {
+  background: rgba(255,244,222,.13) !important; color: rgba(245,236,220,.45) !important;
+  box-shadow: none !important;
+}
+
+/* Concept A specificity fixes: earlier mobile POS rules outranked
+   the plain .pos-checkout-btn / .size-8 selectors above. */
+.cashier-pos .pos-topbar .text-base { color: var(--lux-muted) !important; }
+.cashier-pos .pos-cart-list button.invoice-line-btn {
+  background: rgba(255,244,222,.08) !important; border: 1px solid rgba(233,207,159,.25) !important;
+  color: #f5ecdc !important; border-radius: 999px !important;
+}
+.cashier-pos .pos-cart-list button[aria-label="زيادة الكمية"] {
+  background: var(--lux-bronze) !important; border-color: transparent !important;
+  color: var(--lux-espresso) !important;
+}
+.cashier-pos .pos-cart-list button[aria-label="حذف البند"] {
+  background: transparent !important; border: 0 !important; color: #e8a09a !important;
+}
+.cashier-pos .pos-cart-footer .pos-checkout-btn {
+  background: linear-gradient(180deg, #cda763, var(--lux-bronze)) !important;
+  color: var(--lux-espresso) !important; border: 0 !important;
+  box-shadow: 0 10px 24px rgba(176,138,79,.38) !important;
+}
+.cashier-pos .pos-cart-footer .pos-checkout-btn:hover {
+  background: linear-gradient(180deg, #d8b878, #bc9557) !important;
+}
+.cashier-pos .pos-cart-footer .pos-checkout-btn:disabled {
+  background: rgba(255,244,222,.13) !important; color: rgba(245,236,220,.45) !important;
+  box-shadow: none !important;
+}
+
+/* ============================================================
+   CONCEPT A COLORS ONLY — SMALL CARDS RESTORED (2026-12-22)
+   Abdullah rejected the picture-matching layout: cards grew too
+   big. Keep the pre-f858036 compact seller layout and only the
+   calm ivory/espresso/bronze colors. Also stop the invoice row
+   reserving 54% of the phone when it has only a line or two:
+   the invoice now sizes to its content (lines scroll past ~3),
+   so products get the space and no dark empty block remains.
+   ============================================================ */
+@media (max-width: 767px) {
+  .cashier-pos .pos-body {
+    grid-template-rows: minmax(0, 1fr) auto !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .cashier-pos .pos-cart {
+    height: auto !important;
+    max-height: min(48dvh, 400px) !important;
+  }
+  .cashier-pos .pos-cart-list {
+    flex: 0 1 auto !important;
+    max-height: 108px !important;
+    min-height: 0 !important;
+  }
+  /* Total and checkout share one row again instead of stacking. */
+  .cashier-pos .pos-cart-footer > div:last-child {
+    flex-direction: row !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+  .cashier-pos .pos-cart-footer .kayan-cart-total {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    justify-content: center !important;
+    padding: 2px 4px !important;
+  }
+  .cashier-pos .pos-cart-footer .kayan-cart-total span:first-child { font-size: 10px !important; }
+  .cashier-pos .pos-cart-footer .kayan-cart-total span:last-child { font-size: 20px !important; line-height: 1.15 !important; }
+  .cashier-pos .pos-cart-footer .pos-checkout-btn {
+    width: auto !important;
+    flex: 1 1 0 !important;
+    min-height: 48px !important;
+  }
+  /* Small cards stay small; keep price/stock clear of the + badge. */
+  .cashier-pos .pos-product-grid > button.kayan-product-card {
+    min-height: 58px !important;
+    padding: 5px 6px !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:last-child {
+    gap: 2px !important;
+    padding-inline: 17px !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-primary { line-height: 1.2 !important; }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-muted-foreground,
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-destructive { line-height: 1.25 !important; }
+}
+@media (max-width: 767px) {
+  /* Remaining oversized chrome from the color pass. */
+  .cashier-pos .pos-topbar button {
+    width: 38px !important; height: 38px !important; min-height: 38px !important;
+  }
+  .cashier-pos .pos-searchbar button { min-height: 40px !important; height: 40px !important; }
+  .kayan-morning-brief > div { padding: 12px !important; }
+  .kayan-morning-brief p { font-size: 13px !important; line-height: 1.65 !important; }
+  .kayan-morning-brief button { height: 34px !important; min-height: 34px !important; }
+  .kayan-morning-brief .grid { gap: 6px !important; margin-top: 8px !important; }
+  .kayan-morning-brief .grid > div {
+    padding: 8px 10px !important; border-radius: 14px !important; font-size: 11px !important;
+  }
 }
