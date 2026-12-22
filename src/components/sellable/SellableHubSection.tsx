@@ -5,6 +5,7 @@ import { Wifi, WifiOff } from 'lucide-react'
 import { offlineView } from '@/lib/sellable'
 import { OnboardingPanel } from './OnboardingPanel'
 import { StoreTemplatesPanel } from './StoreTemplatesPanel'
+import { GrowthToolsPanel } from './GrowthToolsPanel'
 import { BranchesPanel } from './BranchesPanel'
 import { SubscriptionPanel } from './SubscriptionPanel'
 import { BackupRestorePanel } from './OfflineBackupPanel'
@@ -60,6 +61,7 @@ export function SellableHubSection({ user }: { user: { role: 'admin' | 'manager'
       </div>
 
       <StoreTemplatesPanel />
+      <GrowthToolsPanel />
       <OnboardingPanel />
       <BranchesPanel role={user.role} />
       <OfflineQueuePanel />
