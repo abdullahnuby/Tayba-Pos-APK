@@ -20,6 +20,13 @@ export const LABEL_SIZES = [
 
 export type LabelSizeId = (typeof LABEL_SIZES)[number]['id']
 
+/** Printer-dialog settings that keep one roll label on one physical label. */
+export function labelPrintHint(labelSize: LabelSizeId) {
+  const size = LABEL_SIZES.find(x => x.id === labelSize)
+  if (!size || size.id === 'a4') return 'في نافذة الطابعة اختر A4 والحجم الفعلي 100% وهوامش بلا حدود.'
+  return `في نافذة الطابعة اختر مقاس الورق ${size.w}×${size.h} مم نفسه، والحجم الفعلي 100% (مش ملاءمة للصفحة)، والهوامش «بلا حدود»، واقفل الترويسة والتذييل.`
+}
+
 const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011']
 const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111']
 const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100']
@@ -109,5 +116,12 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
     return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:8mm;color:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.label{border:1px solid #ccc;border-radius:2mm;padding:3mm;text-align:center;break-inside:avoid}.name{font-weight:800;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:9px;color:#444}.bars{margin:2mm 4mm}.bars svg{width:100%;height:11mm;display:block;background:#fff}.price{font-weight:800;font-size:13px}@media screen and (max-width:640px){body{padding:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.label{min-width:0;padding:8px 6px}.bars{margin:6px 2px}}@media print{@page{size:A4;margin:5mm}body{padding:0}}</style></head><body>${defs}<div class="grid">${labels}</div></body></html>`
   }
 
-  return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}body{font-family:Arial;margin:0;color:#111}.label{width:${size.w}mm;height:${size.h}mm;padding:1.5mm 2mm;box-sizing:border-box;text-align:center;overflow:hidden;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${size.h <= 25 ? 9 : 11}px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:7.5px;color:#333;line-height:1.25}.bars{margin:.5mm 2mm}.bars svg{width:100%;height:${size.h <= 25 ? 8 : 11}mm;display:block;background:#fff}.price{font-weight:800;font-size:${size.h <= 25 ? 10 : 12}px;line-height:1.2}</style></head><body>${defs}${labels}</body></html>`
+  // One label = one page. The label box is a hair shorter than the page:
+  // at exactly the page height, browser/driver rounding overflows onto a
+  // second page, which on a roll prints a blank label between every two
+  // labels and splits content across stickers. Content is sized with safe
+  // margins inside the smallest label so nothing is clipped at 100% scale.
+  const compact = size.h <= 25
+  const roomy = size.h >= 40
+  return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111}.label{width:${size.w}mm;height:calc(${size.h}mm - 0.4mm);padding:1mm 2.5mm;box-sizing:border-box;text-align:center;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${compact ? 8.5 : roomy ? 11 : 10}px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${compact ? 7 : 7.5}px;color:#333;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:.4mm 1mm}.bars svg{width:100%;height:${compact ? 7 : roomy ? 12 : 9}mm;display:block;background:#fff}.price{font-weight:800;font-size:${compact ? 9.5 : roomy ? 12 : 11}px;line-height:1.15}</style></head><body>${defs}${labels}</body></html>`
 }

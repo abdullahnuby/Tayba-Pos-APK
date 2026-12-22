@@ -11,9 +11,10 @@ type PrintPreviewDialogProps = {
   html: string
   onOpenChange: (open: boolean) => void
   onPrint?: (printPreviewFrame: () => void) => void | Promise<void>
+  hint?: string
 }
 
-export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint }: PrintPreviewDialogProps) {
+export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, hint }: PrintPreviewDialogProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
   useEffect(() => {
@@ -51,6 +52,7 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint }:
             sandbox="allow-modals allow-same-origin"
           />
         </div>
+        {hint && <div className="shrink-0 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900">{hint}</div>}
         <DialogFooter className="shrink-0 flex-row gap-2 [&>button]:h-11 [&>button]:flex-1 sm:justify-between sm:[&>button]:flex-none">
           <Button variant="outline" onClick={() => onOpenChange(false)}>إغلاق</Button>
           <Button onClick={print} className="gap-2">

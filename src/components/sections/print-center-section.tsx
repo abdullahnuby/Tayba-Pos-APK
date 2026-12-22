@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { formatDateTime, formatEGP, paymentMethodLabel, todayISO } from '@/lib/format'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
-import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, LABEL_SIZES, validEAN13, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
+import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, validEAN13, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
 import { escapeHtml } from '@/lib/utils'
 
 type Variant = { id: string; sku: string; barcode?: string | null; size?: string | null; color?: string | null; sellPrice: number; quantity: number; productName: string }
@@ -34,7 +34,7 @@ export function PrintCenterSection() {
   const [search, setSearch] = useState('')
   const [reportFrom, setReportFrom] = useState(todayISO())
   const [reportTo, setReportTo] = useState(todayISO())
-  const [preview, setPreview] = useState<{ title: string; html: string } | null>(null)
+  const [preview, setPreview] = useState<{ title: string; html: string; hint?: string } | null>(null)
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(new Set())
 
   const storeSettings = useQuery<any>({ queryKey: ['store-settings'], queryFn: async () => { const r = await fetch('/api/store-settings'); return r.ok ? r.json() : {} } })
@@ -85,6 +85,7 @@ export function PrintCenterSection() {
     setPreview({
       title: labelMode === 'stock' ? `باركود كمية المخزون (${totalLabels} ملصق)` : `باركود وملصقات (${totalLabels})`,
       html: buildBarcodeLabelsHtml(labelItems, labelSize),
+      hint: labelPrintHint(labelSize),
     })
   }
 
@@ -105,6 +106,6 @@ export function PrintCenterSection() {
       {!variants.length && !products.isLoading && <div className="py-8 text-center text-muted-foreground">لا توجد أصناف مطابقة للبحث.</div>}
     </CardContent></Card>}
 
-    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} onOpenChange={open=>!open&&setPreview(null)} />
+    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} onOpenChange={open=>!open&&setPreview(null)} />
   </div>
 }

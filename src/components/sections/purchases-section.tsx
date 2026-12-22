@@ -16,7 +16,7 @@ import { formatEGP, formatDateTime } from '@/lib/format'
 import { EmptyState } from '@/components/empty-state'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
 import { unitLabel } from '@/lib/units'
-import { buildBarcodeLabelsHtml, countBarcodeLabels, LABEL_SIZES, validEAN13, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
+import { buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, validEAN13, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
 
 interface Variant { id: string; sku: string; barcode?: string | null; size: string | null; color: string | null; costPrice: number; sellPrice?: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
 interface Supplier { id: string; name: string; balance: number }
@@ -265,6 +265,6 @@ export function PurchasesSection() {
       </div>}
     </DialogContent></Dialog>
 
-    <PrintPreviewDialog open={!!printPreview} title={printPreview?.title || 'معاينة'} html={printPreview?.html || ''} onOpenChange={open=>!open&&setPrintPreview(null)} />
+    <PrintPreviewDialog open={!!printPreview} title={printPreview?.title || 'معاينة'} html={printPreview?.html || ''} hint={labelPrintHint(labelSize)} onOpenChange={open=>!open&&setPrintPreview(null)} />
   </div>
 }
