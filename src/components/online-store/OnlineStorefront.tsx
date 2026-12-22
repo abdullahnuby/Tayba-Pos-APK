@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { formatMoney } from '@/lib/format'
 import {
-  cartTotals, orderWhatsappText, parseOnlineStoreSettings, validateCheckout, whatsappLink,
+  cartTotals, isDeliveryFeeUnknown, orderWhatsappText, parseOnlineStoreSettings, validateCheckout, whatsappLink,
   type OnlineStoreSettings,
 } from '@/lib/online-store'
 import { cn } from '@/lib/utils'
@@ -40,7 +40,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   const [fulfillment, setFulfillment] = useState<'delivery' | 'pickup'>('delivery')
   const [form, setForm] = useState({ name: '', phone: '', city: '', address: '', notes: '' })
   const [placing, setPlacing] = useState(false)
-  const [placed, setPlaced] = useState<{ orderNo: string; total: number; whatsappText: string } | null>(null)
+  const [placed, setPlaced] = useState<{ orderNo: string; total: number; whatsappText: string; deliveryFeeUnknown: boolean } | null>(null)
   const idempotencyKey = useRef(crypto.randomUUID())
 
   useEffect(() => {
@@ -76,6 +76,8 @@ export function OnlineStorefront({ slug }: { slug: string }) {
     ? cartTotals(cartLines.map(l => ({ variantId: l.variant.id, quantity: l.quantity, unitPrice: l.variant.price })), fulfillment, settings)
     : { subtotal: 0, deliveryFee: 0, total: 0 }
   const cartCount = cartLines.reduce((sum, l) => sum + l.quantity, 0)
+  const deliveryFeeUnknown = settings
+    ? isDeliveryFeeUnknown(totals.subtotal, fulfillment, settings) : false
 
   function addToCart(product: ShopProduct) {
     const variant = product.variants.find(v => v.id === selected[product.id]) ?? product.variants[0]
@@ -114,11 +116,11 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       const j = await r.json().catch(() => null)
       if (!r.ok) throw new Error(j?.error || 'تعذر إرسال الطلب، حاول تاني')
       setPlaced({
-        orderNo: j.orderNo, total: Number(j.total),
+        orderNo: j.orderNo, total: Number(j.total), deliveryFeeUnknown,
         whatsappText: orderWhatsappText({
           orderNo: j.orderNo, total: Number(j.total),
           customerName: form.name, customerPhone: form.phone, fulfillment,
-          city: form.city, address: form.address, notes: form.notes,
+          city: form.city, address: form.address, notes: form.notes, deliveryFeeUnknown,
           lines: cartLines.map(l => ({
             name: l.product.name, variant: variantLabel(l.variant),
             quantity: l.quantity, unitPrice: l.variant.price,
@@ -199,7 +201,9 @@ export function OnlineStorefront({ slug }: { slug: string }) {
             <CheckCircle2 className="mx-auto size-9 text-[#15803d]" />
             <h2 className="mt-2 text-lg font-black text-[#14532d]">وصلنا طلبك، شكرًا ليك</h2>
             <p className="mt-1 text-sm font-bold text-[#166534]">
-              رقم الطلب <b dir="ltr">{placed.orderNo}</b> · الإجمالي {formatMoney(placed.total)} عند الاستلام.
+              رقم الطلب <b dir="ltr">{placed.orderNo}</b> · {placed.deliveryFeeUnknown
+                ? `إجمالي المنتجات ${formatMoney(placed.total)} عند الاستلام، والتوصيل يُحسب عند التأكيد.`
+                : `الإجمالي ${formatMoney(placed.total)} عند الاستلام.`}
               المحل هيتواصل معاك للتأكيد.
             </p>
             {wa && <a href={wa} target="_blank" rel="noreferrer" className="mt-3 inline-flex h-10 items-center gap-2 rounded-full bg-[#15803d] px-4 text-xs font-black text-white"><MessageCircle className="size-4" /> ابعت تفاصيل الطلب واتساب للمحل</a>}
@@ -358,8 +362,8 @@ export function OnlineStorefront({ slug }: { slug: string }) {
 
                 <dl className="mt-4 space-y-1.5 rounded-2xl bg-[#faf8ff] p-4 text-sm font-bold">
                   <div className="flex justify-between"><dt className="text-[#6d6390]">المنتجات</dt><dd>{formatMoney(totals.subtotal)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-[#6d6390]">التوصيل</dt><dd>{totals.deliveryFee === 0 ? 'مجاني' : formatMoney(totals.deliveryFee)}</dd></div>
-                  <div className="flex justify-between border-t border-dashed border-[#e9e2ff] pt-2 text-base font-black"><dt>الإجمالي عند الاستلام</dt><dd className="text-[#7c3aed]">{formatMoney(totals.total)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-[#6d6390]">التوصيل</dt><dd>{fulfillment === 'pickup' ? 'استلام من المحل' : totals.deliveryFee > 0 ? formatMoney(totals.deliveryFee) : deliveryFeeUnknown ? 'يُحسب عند التأكيد' : 'مجاني'}</dd></div>
+                  <div className="flex justify-between border-t border-dashed border-[#e9e2ff] pt-2 text-base font-black"><dt>الإجمالي عند الاستلام</dt><dd className="text-[#7c3aed]">{formatMoney(totals.total)}{deliveryFeeUnknown ? ' + التوصيل' : ''}</dd></div>
                 </dl>
 
                 {error && <p className="mt-3 rounded-2xl bg-[#fef2f2] p-3 text-center text-sm font-black text-[#dc2626]">{error}</p>}

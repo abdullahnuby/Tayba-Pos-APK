@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cartTotals, deliveryFeeFor, parseOnlineStoreSettings, shopSlugFromPath,
+  cartTotals, deliveryFeeFor, isDeliveryFeeUnknown, parseOnlineStoreSettings, shopSlugFromPath,
   validateCheckout, whatsappLink, orderWhatsappText, ONLINE_ORDER_NEXT,
 } from '../online-store'
 
@@ -43,6 +43,16 @@ describe('cart totals and delivery fee', () => {
   const lines = [{ variantId: 'a', quantity: 2, unitPrice: 350 }]
   it('adds the delivery fee under the free threshold', () => {
     expect(cartTotals(lines, 'delivery', settings)).toEqual({ subtotal: 700, deliveryFee: 50, total: 750 })
+  })
+  it('unset fee is calculated on confirmation, not free', () => {
+    const unset = parseOnlineStoreSettings({})
+    expect(isDeliveryFeeUnknown(700, 'delivery', unset)).toBe(true)
+    expect(isDeliveryFeeUnknown(700, 'pickup', unset)).toBe(false)
+    expect(isDeliveryFeeUnknown(700, 'delivery', settings)).toBe(false)
+    expect(isDeliveryFeeUnknown(1000, 'delivery', settings)).toBe(false)
+    const thresholdOnly = parseOnlineStoreSettings({ onlineFreeDeliveryAbove: '1000' })
+    expect(isDeliveryFeeUnknown(700, 'delivery', thresholdOnly)).toBe(true)
+    expect(isDeliveryFeeUnknown(1000, 'delivery', thresholdOnly)).toBe(false)
   })
   it('free delivery at/above the threshold, pickup always free', () => {
     expect(deliveryFeeFor(1000, 'delivery', settings)).toBe(0)
@@ -104,6 +114,12 @@ describe('order flow + whatsapp', () => {
       fulfillment: 'pickup', lines: [],
     })
     expect(pickup).toContain('استلام من المحل')
+    const unknownFee = orderWhatsappText({
+      orderNo: 'ON-9', total: 360, customerName: 'سارة', customerPhone: '0100',
+      fulfillment: 'delivery', address: 'الأقصر', deliveryFeeUnknown: true, lines: [],
+    })
+    expect(unknownFee).toContain('والتوصيل يُحسب عند التأكيد')
+    expect(unknownFee).not.toContain('مجاني')
   })
   it('builds wa.me links for Egyptian numbers', () => {
     expect(whatsappLink('01149584443')).toBe('https://wa.me/201149584443')

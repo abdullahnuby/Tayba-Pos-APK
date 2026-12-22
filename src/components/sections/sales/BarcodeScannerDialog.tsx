@@ -20,6 +20,14 @@ type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onScan: (code: string) => void
+  /**
+   * Stocktake counting: keep the camera open and report every piece.
+   * The same label held in frame counts once — it must leave the frame
+   * (or a different code appear) before it can count again.
+   */
+  continuous?: boolean
+  title?: string
+  hint?: string
 }
 
 type ScannerState = 'starting' | 'scanning' | 'success' | 'denied' | 'no-camera' | 'insecure' | 'error'
@@ -111,10 +119,16 @@ async function openCameraStream(): Promise<MediaStream> {
  * until manual entry is requested, and continuous focus/zoom/torch are used
  * only when the device exposes them.
  */
-export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
+export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = false, title, hint }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const doneRef = useRef(false)
+  // Continuous counting: the last counted code and when decoding last saw
+  // nothing. A label still in frame keeps decoding successfully, so it is
+  // only re-armed after ~600ms of no decode (label moved away) or when a
+  // different code is read.
+  const lastCodeRef = useRef('')
+  const absentSinceRef = useRef(0)
   const manualInputRef = useRef<HTMLInputElement>(null)
   const [state, setState] = useState<ScannerState>('starting')
   const [manual, setManual] = useState('')
@@ -133,19 +147,44 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
     if (videoRef.current) videoRef.current.srcObject = null
   }, [])
 
-  const finish = useCallback((rawCode: string) => {
+  const noteNoCode = useCallback(() => {
+    if (!continuous || !lastCodeRef.current) return
+    const now = performance.now()
+    if (!absentSinceRef.current) absentSinceRef.current = now
+    else if (now - absentSinceRef.current > 600) {
+      lastCodeRef.current = ''
+      absentSinceRef.current = 0
+    }
+  }, [continuous])
+
+  const finish = useCallback((rawCode: string, manual = false) => {
     const code = normalizeBarcodeCode(rawCode)
     if (!code || doneRef.current) return
+    if (continuous && !manual && code === lastCodeRef.current) {
+      // Same label still in frame: already counted, keep waiting for it to leave.
+      absentSinceRef.current = 0
+      return
+    }
     doneRef.current = true
+    lastCodeRef.current = code
+    absentSinceRef.current = 0
     setFoundCode(code)
     setState('success')
     try { navigator.vibrate?.(80) } catch { /* iOS Safari has no vibrate */ }
+    if (continuous) {
+      onScan(code)
+      window.setTimeout(() => {
+        doneRef.current = false
+        setState(current => (current === 'success' ? 'scanning' : current))
+      }, 550)
+      return
+    }
     window.setTimeout(() => {
       stopCamera()
       onOpenChange(false)
       onScan(code)
     }, 140)
-  }, [onOpenChange, onScan, stopCamera])
+  }, [continuous, onOpenChange, onScan, stopCamera])
 
   useEffect(() => {
     if (!open) return
@@ -153,6 +192,8 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
     // so iOS dismisses its keyboard instead of covering the camera.
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     doneRef.current = false
+    lastCodeRef.current = ''
+    absentSinceRef.current = 0
     setState('starting')
     setManual('')
     setManualOpen(false)
@@ -278,6 +319,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
             }
           } catch {
             // NotFound/Checksum/Format exceptions are expected between frames.
+            noteNoCode()
           }
           attempt += 1
           // Pace to roughly camera frame rate instead of a fixed 90ms pause:
@@ -304,7 +346,9 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
                   const code = found.find(barcode => barcode.rawValue)?.rawValue
                   if (code) {
                     finish(code)
-                    return
+                    if (!continuous) return
+                  } else {
+                    noteNoCode()
                   }
                 }
                 await new Promise(resolve => window.setTimeout(resolve, 60))
@@ -332,7 +376,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
       window.clearTimeout(slowTimer)
       stopCamera()
     }
-  }, [attempt, finish, open, stopCamera])
+  }, [attempt, continuous, finish, noteNoCode, open, stopCamera])
 
   const toggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0]
@@ -365,7 +409,9 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
   }
 
   const submitManual = () => {
-    if (manual.trim()) finish(manual)
+    if (!manual.trim()) return
+    finish(manual, true)
+    if (continuous) setManual('')
   }
 
   const blocked = state !== 'starting' && state !== 'scanning' && state !== 'success'
@@ -380,10 +426,10 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
       >
         <DialogHeader className="px-4 pt-4">
           <DialogTitle className="flex items-center gap-2 text-base font-black">
-            <Barcode className="size-5 text-primary" /> مسح باركود بالكاميرا
+            <Barcode className="size-5 text-primary" /> {title || 'مسح باركود بالكاميرا'}
           </DialogTitle>
           <DialogDescription className="text-xs font-bold">
-            قرّب الملصق لحد ما الباركود يملى الإطار، واضغط على الصورة للتركيز.
+            {hint || 'قرّب الملصق لحد ما الباركود يملى الإطار، واضغط على الصورة للتركيز.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -409,7 +455,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
           {state === 'success' && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/55 text-white">
               <CheckCircle2 className="size-10 text-emerald-400" />
-              <div className="font-black">اتقرأ الباركود</div>
+              <div className="font-black">{continuous ? 'اتعدّت قطعة' : 'اتقرأ الباركود'}</div>
               <div dir="ltr" className="font-mono text-sm font-black">{foundCode}</div>
             </div>
           )}
@@ -456,7 +502,9 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
         <p className="px-4 text-center text-xs font-bold leading-5 text-muted-foreground" aria-live="polite">
           {state === 'scanning' && slow
             ? 'لسه ما اتقراش: ابعد سنة لو الصورة مبهتة، ثبّت إيدك، وخلّي النور على الملصق من غير لمعة.'
-            : 'EAN-13 وCode128 شغالين. أول ما يتقرأ هيتضاف للفاتورة على طول.'}
+            : continuous
+              ? 'كل قطعة بتتعدّ مرة واحدة. ابعد الملصق عن الكاميرا قبل القطعة اللي بعدها، ولما تخلص اضغط إنهاء المسح.'
+              : 'EAN-13 وCode128 شغالين. أول ما يتقرأ هيتضاف للفاتورة على طول.'}
         </p>
 
         <div className="px-4 pb-4">
@@ -479,8 +527,13 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
                 />
               </div>
               <Button type="button" className="h-12 rounded-xl font-black" disabled={!manual.trim()} onClick={submitManual}>
-                إضافة
+                {continuous ? 'عدّها' : 'إضافة'}
               </Button>
+              {continuous && (
+                <Button type="button" variant="outline" className="h-12 rounded-xl font-black" onClick={() => onOpenChange(false)}>
+                  <X className="size-4" /> إنهاء
+                </Button>
+              )}
             </div>
           ) : (
             <div className="flex gap-2">
@@ -488,7 +541,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan }: Props) {
                 <Keyboard className="size-4" /> إدخال يدوي
               </Button>
               <Button type="button" variant="outline" className="h-12 rounded-xl font-black" onClick={() => onOpenChange(false)}>
-                <X className="size-4" /> إغلاق
+                <X className="size-4" /> {continuous ? 'إنهاء المسح' : 'إغلاق'}
               </Button>
             </div>
           )}

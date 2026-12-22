@@ -292,6 +292,39 @@ describe('cloud API', () => {
     expect(stale.status).toBe(409)
   })
 
+  it('barcode stocktake approval touches only counted variants and rejects duplicates', async () => {
+    const cats = await call('GET', '/api/categories')
+    const created = await call('POST', '/api/products', {
+      name:'جرد باركود', categoryId:cats.data[0].id,
+      variants:[
+        { sku:'BC-COUNT-1', barcode:'2010000001001', size:'L', costPrice:10, sellPrice:20, quantity:10 },
+        { sku:'BC-COUNT-2', barcode:'2010000001002', size:'M', costPrice:10, sellPrice:20, quantity:7 },
+      ],
+    })
+    expect(created.status).toBe(201)
+    const [counted, uncounted] = created.data.variants
+    // Counted 8 of 10 on the shelf; the second variant was never scanned.
+    const approved = await call('POST', '/api/stock-adjustments', {
+      bulk:true, mode:'stocktake',
+      items:[{ variantId:counted.id, actualQuantity:8, expectedQuantity:10, quantityChange:-2, reason:'جرد بالباركود', type:'stocktake' }],
+    })
+    expect(approved.status).toBe(200)
+    const after = await call('GET', '/api/products?q=BC-COUNT')
+    const bySku = Object.fromEntries(after.data.items[0].variants.map((v:any) => [v.sku, v.quantity]))
+    expect(bySku['BC-COUNT-1']).toBe(8)
+    expect(bySku['BC-COUNT-2']).toBe(7)
+    // A duplicated line must stop the batch, not half-apply it.
+    const dup = await call('POST', '/api/stock-adjustments', {
+      items:[
+        { variantId:uncounted.id, actualQuantity:5, expectedQuantity:7 },
+        { variantId:uncounted.id, actualQuantity:5, expectedQuantity:7 },
+      ],
+    })
+    expect(dup.status).toBe(409)
+    const afterDup = await call('GET', '/api/products?q=BC-COUNT-2')
+    expect(afterDup.data.items[0].variants[0].quantity).toBe(7)
+  })
+
   it('invoice edit works, void after return and duplicate return lines are blocked', async () => {
     const sale = await call('POST', '/api/sales', {
       items: [{ variantId, quantity: 1 }], paymentMethod: 'cash', paid: 350,

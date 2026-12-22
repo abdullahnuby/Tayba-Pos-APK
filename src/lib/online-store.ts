@@ -92,6 +92,19 @@ export function deliveryFeeFor(
   return settings.deliveryFee
 }
 
+/** True when delivery is chosen but no fee is configured yet (and the
+ *  free-delivery threshold has not been reached): the fee is not free,
+ *  it is calculated when the shop confirms the order. */
+export function isDeliveryFeeUnknown(
+  subtotal: number,
+  fulfillment: 'delivery' | 'pickup',
+  settings: Pick<OnlineStoreSettings, 'deliveryFee' | 'freeDeliveryAbove'>,
+): boolean {
+  if (fulfillment !== 'delivery' || subtotal <= 0) return false
+  if (settings.deliveryFee > 0) return false
+  return !(settings.freeDeliveryAbove > 0 && subtotal >= settings.freeDeliveryAbove)
+}
+
 export function cartTotals(lines: CartLine[], fulfillment: 'delivery' | 'pickup', settings: OnlineStoreSettings) {
   const subtotal = cartSubtotal(lines)
   const deliveryFee = deliveryFeeFor(subtotal, fulfillment, settings)
@@ -150,6 +163,7 @@ export interface OrderWhatsappInput {
   city?: string
   address?: string
   notes?: string
+  deliveryFeeUnknown?: boolean
   lines: OrderWhatsappLine[]
 }
 
@@ -161,7 +175,9 @@ export function orderWhatsappText(input: OrderWhatsappInput): string {
     `طلب جديد من المتجر الإلكتروني رقم ${input.orderNo}`,
     ...input.lines.map(l =>
       `- ${l.name}${l.variant ? ` (${l.variant})` : ''} × ${l.quantity} = ${money(l.unitPrice * l.quantity)}`),
-    `الإجمالي: ${money(input.total)} عند الاستلام`,
+    input.deliveryFeeUnknown
+      ? `إجمالي المنتجات: ${money(input.total)} عند الاستلام، والتوصيل يُحسب عند التأكيد`
+      : `الإجمالي: ${money(input.total)} عند الاستلام`,
     `الاسم: ${input.customerName}`,
     `التليفون: ${input.customerPhone}`,
     input.fulfillment === 'delivery'

@@ -1988,9 +1988,19 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const items = Array.isArray(body.items) ? body.items : []
       if (!items.length) fail('لا توجد بنود جرد')
+      // One line per variant, finite quantities only: a duplicated or broken
+      // line must stop the whole batch instead of half-applying a count.
+      const seenVariants = new Set<string>()
+      for (const it of items) {
+        if (!isUuid(it.variantId)) fail('صنف غير صالح')
+        if (seenVariants.has(it.variantId)) fail('صنف مكرر في بنود الجرد — راجع العدّ قبل الاعتماد', 409)
+        seenVariants.add(it.variantId)
+        for (const field of ['actualQuantity', 'expectedQuantity', 'quantityChange']) {
+          if (it[field] != null && !Number.isFinite(Number(it[field]))) fail('كمية غير صالحة في بنود الجرد')
+        }
+      }
       return await db.tx(async (tx) => {
         for (const it of items) {
-          if (!isUuid(it.variantId)) fail('صنف غير صالح')
           const owned = await tx.query(
             'SELECT 1 FROM product_variants WHERE id = $1 AND organization_id = $2', [it.variantId, orgId])
           if (!owned.length) fail('صنف غير موجود في متجرك', 404)
