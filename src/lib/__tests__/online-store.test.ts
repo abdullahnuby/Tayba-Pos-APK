@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import {
+  cartTotals, deliveryFeeFor, parseOnlineStoreSettings, shopSlugFromPath,
+  validateCheckout, whatsappLink, ONLINE_ORDER_NEXT,
+} from '../online-store'
+
+describe('online store settings', () => {
+  it('defaults to an enabled store with pickup + delivery', () => {
+    const s = parseOnlineStoreSettings({})
+    expect(s.enabled).toBe(true)
+    expect(s.deliveryEnabled).toBe(true)
+    expect(s.pickupEnabled).toBe(true)
+    expect(s.deliveryFee).toBe(0)
+  })
+  it('accepts the parsed shape the server returns', () => {
+    const s = parseOnlineStoreSettings({ enabled: true, tagline: 'أهلًا', deliveryFee: 50, freeDeliveryAbove: 1000, deliveryEnabled: true, pickupEnabled: false, whatsapp: '0111' })
+    expect(s.tagline).toBe('أهلًا'); expect(s.deliveryFee).toBe(50); expect(s.pickupEnabled).toBe(false)
+  })
+  it('parses stored keys and ignores junk numbers', () => {
+    const s = parseOnlineStoreSettings({
+      onlineStoreEnabled: 'false', onlineDeliveryFee: '50', onlineFreeDeliveryAbove: 'abc',
+      onlineStoreTagline: '  ملابس بيتي  ',
+    })
+    expect(s.enabled).toBe(false)
+    expect(s.deliveryFee).toBe(50)
+    expect(s.freeDeliveryAbove).toBe(0)
+    expect(s.tagline).toBe('ملابس بيتي')
+  })
+})
+
+describe('cart totals and delivery fee', () => {
+  const settings = parseOnlineStoreSettings({ onlineDeliveryFee: '50', onlineFreeDeliveryAbove: '1000' })
+  const lines = [{ variantId: 'a', quantity: 2, unitPrice: 350 }]
+  it('adds the delivery fee under the free threshold', () => {
+    expect(cartTotals(lines, 'delivery', settings)).toEqual({ subtotal: 700, deliveryFee: 50, total: 750 })
+  })
+  it('free delivery at/above the threshold, pickup always free', () => {
+    expect(deliveryFeeFor(1000, 'delivery', settings)).toBe(0)
+    expect(deliveryFeeFor(700, 'pickup', settings)).toBe(0)
+    expect(deliveryFeeFor(0, 'delivery', settings)).toBe(0)
+  })
+})
+
+describe('shop slug routing', () => {
+  it('extracts the slug from /shop/<slug> only', () => {
+    expect(shopSlugFromPath('/shop/tayba-store')).toBe('tayba-store')
+    expect(shopSlugFromPath('/store/tayba-store/')).toBe('tayba-store')
+    expect(shopSlugFromPath('/')).toBeNull()
+    expect(shopSlugFromPath('/shop/')).toBeNull()
+    expect(shopSlugFromPath('/api/shop/x')).toBeNull()
+  })
+})
+
+describe('checkout validation', () => {
+  const settings = parseOnlineStoreSettings({})
+  const base = {
+    name: 'أم محمد', phone: '01001234567', fulfillment: 'delivery' as const,
+    address: 'الأقصر، شارع الطيب', lines: [{ variantId: 'a', quantity: 1, unitPrice: 100 }],
+  }
+  it('accepts a complete delivery order', () => {
+    expect(validateCheckout(base, settings)).toBeNull()
+  })
+  it('rejects empty cart, bad phone and missing address', () => {
+    expect(validateCheckout({ ...base, lines: [] }, settings)).toContain('السلة')
+    expect(validateCheckout({ ...base, phone: '123' }, settings)).toContain('تليفون')
+    expect(validateCheckout({ ...base, address: ' ' }, settings)).toContain('عنوان')
+    expect(validateCheckout({ ...base, fulfillment: 'pickup', address: '' }, settings)).toBeNull()
+  })
+  it('respects disabled store / fulfillment switches', () => {
+    expect(validateCheckout(base, parseOnlineStoreSettings({ onlineStoreEnabled: 'false' }))).toContain('مقفول')
+    expect(validateCheckout(base, parseOnlineStoreSettings({ onlineDeliveryEnabled: 'false' }))).toContain('التوصيل')
+  })
+})
+
+describe('order flow + whatsapp', () => {
+  it('delivered/cancelled are terminal, cancel allowed before delivery', () => {
+    expect(ONLINE_ORDER_NEXT.delivered).toEqual([])
+    expect(ONLINE_ORDER_NEXT.cancelled).toEqual([])
+    expect(ONLINE_ORDER_NEXT.new).toContain('cancelled')
+    expect(ONLINE_ORDER_NEXT.ready).toContain('shipped')
+  })
+  it('builds wa.me links for Egyptian numbers', () => {
+    expect(whatsappLink('01149584443')).toBe('https://wa.me/201149584443')
+    expect(whatsappLink('123')).toBeNull()
+  })
+})

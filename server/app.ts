@@ -33,7 +33,7 @@ const ALIASES: Record<string,string> = {
   user_name:'userName', category_name:'categoryName', brand_name:'brandName',
   register_session_id:'registerSessionId', loyalty_points:'loyaltyPoints', phone_normalized:'phoneNormalized', marketing_consent:'marketingConsent', consent_at:'consentAt', consent_source:'consentSource', last_visit_at:'lastVisitAt', bought_alternative:'boughtAlternative',
   organization_id:'organizationId', from_branch_id:'fromBranchId', to_branch_id:'toBranchId', plan_code:'planCode', trial_ends_at:'trialEndsAt', current_period_end:'currentPeriodEnd',
-  proof_reference:'proofReference', sender_name:'senderName', sender_phone:'senderPhone', proof_note:'proofNote', submitted_at:'submittedAt', reviewed_at:'reviewedAt', review_note:'reviewNote', organization_name:'organizationName', organization_slug:'organizationSlug',
+  proof_reference:'proofReference', order_no:'orderNo', customer_phone:'customerPhone', delivery_fee:'deliveryFee', stock_reserved:'stockReserved', product_name:'productName', unit_price:'unitPrice', unit_cost:'unitCost', branch_name:'branchName', online_visible:'onlineVisible', sender_name:'senderName', sender_phone:'senderPhone', proof_note:'proofNote', submitted_at:'submittedAt', reviewed_at:'reviewedAt', review_note:'reviewNote', organization_name:'organizationName', organization_slug:'organizationSlug',
 }
 function aliasRow(row: any): any {
   if (!row || typeof row !== 'object') return row
@@ -253,6 +253,88 @@ function sanitizeClientContext(context: unknown): Record<string, string | number
   return out
 }
 
+// ---- online storefront (per shop, /shop/<slug>) --------------------------
+// Public catalog + orders. Prices/stock always come from the database.
+// Placing an order reserves stock immediately (deducted in the same
+// transaction, allocations recorded per branch) so POS and web can never
+// sell the same piece; cancelling returns the exact allocations.
+const ONLINE_ORDER_NEXT: Record<string, string[]> = {
+  new: ['confirmed', 'cancelled'],
+  confirmed: ['preparing', 'cancelled'],
+  preparing: ['ready', 'cancelled'],
+  ready: ['shipped', 'delivered', 'cancelled'],
+  shipped: ['delivered', 'cancelled'],
+  delivered: [], cancelled: [],
+}
+async function onlineStoreSettings(db: Db, orgId: string) {
+  const rows = await db.query(
+    `SELECT key, value FROM settings WHERE organization_id = $1 AND key LIKE 'online%'`, [orgId])
+  const raw: Record<string, string> = {}
+  for (const r of rows) raw[r.key] = r.value
+  const bool = (v: any, fallback: boolean) => v === undefined || v === '' ? fallback : String(v) === 'true'
+  const num = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? money(n) : 0 }
+  return {
+    enabled: bool(raw.onlineStoreEnabled, true),
+    tagline: String(raw.onlineStoreTagline || '').trim(),
+    deliveryFee: num(raw.onlineDeliveryFee),
+    freeDeliveryAbove: num(raw.onlineFreeDeliveryAbove),
+    deliveryEnabled: bool(raw.onlineDeliveryEnabled, true),
+    pickupEnabled: bool(raw.onlinePickupEnabled, true),
+    whatsapp: String(raw.onlineWhatsapp || '').trim(),
+  }
+}
+async function publicShop(db: Db, slug: string) {
+  const org = (await db.query(
+    `SELECT o.id, o.name, o.slug, o.status,
+       s.status AS sub_status, s.trial_ends_at, s.current_period_end
+     FROM organizations o LEFT JOIN subscriptions s ON s.organization_id = o.id
+     WHERE o.slug = $1`, [slug]))[0]
+  if (!org) fail('المتجر غير موجود', 404)
+  const now = Date.now()
+  const subOk = !org.sub_status || ['trial', 'active'].includes(org.sub_status)
+    && (!org.trial_ends_at || org.sub_status !== 'trial' || new Date(org.trial_ends_at).getTime() > now)
+    && (!org.current_period_end || new Date(org.current_period_end).getTime() > now)
+  const settings = await onlineStoreSettings(db, org.id)
+  const shopSettings = await db.query(
+    `SELECT key, value FROM settings WHERE organization_id = $1
+       AND key IN ('storeName','storePhone','storeAddress','currency')`, [org.id])
+  const meta: Record<string, string> = {}
+  for (const r of shopSettings) meta[r.key] = r.value
+  const branches = await db.query(
+    'SELECT id, name, address, phone FROM branches WHERE organization_id = $1 AND active ORDER BY code', [org.id])
+  return {
+    org, settings, branches,
+    open: org.status === 'active' && subOk && settings.enabled,
+    store: {
+      name: meta.storeName || org.name, slug: org.slug,
+      phone: meta.storePhone || branches[0]?.phone || null,
+      address: meta.storeAddress || branches[0]?.address || null,
+      currency: meta.currency || 'EGP',
+    },
+  }
+}
+function onlineOrderJson(row: any, items: any[] = []) {
+  return {
+    ...aliasRow(row),
+    subtotal: money(row.subtotal), deliveryFee: money(row.delivery_fee), total: money(row.total),
+    stockReserved: Boolean(row.stock_reserved),
+    items: items.map((i: any) => ({
+      id: i.id, variantId: i.variant_id, productName: i.product_name,
+      size: i.size, color: i.color, quantity: Number(i.quantity),
+      unitPrice: money(i.unit_price), total: money(i.total),
+    })),
+  }
+}
+async function onlineOrderWithItems(db: Db, orderId: string) {
+  const row = (await db.query(
+    `SELECT o.*, b.name AS branch_name FROM online_orders o
+     LEFT JOIN branches b ON b.id = o.branch_id WHERE o.id = $1`, [orderId]))[0]
+  if (!row) return null
+  const items = await db.query(
+    'SELECT * FROM online_order_items WHERE order_id = $1 ORDER BY product_name, size, color', [orderId])
+  return onlineOrderJson(row, items)
+}
+
 export async function handleRequest(db: Db, req: Request): Promise<Response> {
   const u = new URL(req.url)
   const p = u.pathname.replace(/^\/api/, '') || '/'
@@ -266,6 +348,180 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     if (p === '/health' && method === 'GET') {
       await db.query('SELECT 1')
       return json({ ok: true })
+    }
+
+
+    // ---- public online storefront: /api/shop/<slug> ---------------------
+    const shopMatch = p.match(/^\/shop\/([a-z0-9][a-z0-9-]{1,38}[a-z0-9])$/i)
+    if (shopMatch && method === 'GET') {
+      const shop = await publicShop(db, shopMatch[1].toLowerCase())
+      if (!shop.open) return json({ store: shop.store, settings: shop.settings, open: false, categories: [], products: [] })
+      const q = (u.searchParams.get('q') || '').trim()
+      const category = (u.searchParams.get('category') || '').trim()
+      const rows = await db.query(
+        `SELECT pr.id, pr.name, pr.description, pr.image, pr.gender, pr.season, pr.material,
+           c.name AS category_name, b.name AS brand_name,
+           COALESCE(json_agg(json_build_object(
+             'id', v.id, 'size', v.size, 'color', v.color,
+             'price', v.sell_price, 'quantity', COALESCE(stock.qty, 0)
+           ) ORDER BY v.size, v.color) FILTER (WHERE v.id IS NOT NULL AND COALESCE(stock.qty, 0) > 0), '[]') AS variants
+         FROM products pr
+         JOIN categories c ON c.id = pr.category_id
+         LEFT JOIN brands b ON b.id = pr.brand_id
+         LEFT JOIN product_variants v ON v.product_id = pr.id AND v.sell_price > 0
+         LEFT JOIN LATERAL (
+           SELECT SUM(bi.quantity)::int AS qty FROM branch_inventory bi
+           JOIN branches br ON br.id = bi.branch_id AND br.active
+           WHERE bi.variant_id = v.id
+         ) stock ON true
+         WHERE pr.organization_id = $1 AND pr.online_visible
+           AND ($2 = '' OR pr.name ILIKE '%' || $2 || '%' OR c.name ILIKE '%' || $2 || '%')
+           AND ($3 = '' OR c.name = $3)
+         GROUP BY pr.id, c.name, b.name
+         ORDER BY pr.name LIMIT 500`,
+        [shop.org.id, q, category])
+      const products = rows
+        .map((r: any) => ({
+          id: r.id, name: r.name, description: r.description, image: r.image,
+          gender: r.gender, season: r.season, material: r.material,
+          category: r.category_name, brand: r.brand_name,
+          variants: (r.variants || []).map((v: any) => ({
+            id: v.id, size: v.size, color: v.color,
+            price: money(v.price), quantity: Number(v.quantity || 0),
+          })),
+        }))
+        .filter((pr: any) => pr.variants.length > 0)
+      const categories = [...new Set(products.map((pr: any) => pr.category))].sort()
+      return json({ store: shop.store, settings: shop.settings, open: true, categories, products })
+    }
+
+    const shopOrderMatch = p.match(/^\/shop\/([a-z0-9][a-z0-9-]{1,38}[a-z0-9])\/orders$/i)
+    if (shopOrderMatch && method === 'POST') {
+      const shop = await publicShop(db, shopOrderMatch[1].toLowerCase())
+      if (!shop.open) fail('المتجر مقفول مؤقتًا', 403)
+      const orgId = shop.org.id
+      const settings = shop.settings
+      const customerName = String(body.customerName || body.name || '').trim().slice(0, 120)
+      const phoneNormalized = normalizePhone(body.customerPhone || body.phone)
+      const fulfillment = body.fulfillment === 'pickup' ? 'pickup' : 'delivery'
+      const city = String(body.city || '').trim().slice(0, 80) || null
+      const address = String(body.address || '').trim().slice(0, 300) || null
+      const notes = String(body.notes || '').trim().slice(0, 500) || null
+      const idempotencyKey = String(body.idempotencyKey || '').trim().slice(0, 128) || null
+      if (!customerName) fail('اكتب اسمك')
+      if (!phoneNormalized) fail('اكتب رقم تليفون صحيح')
+      if (fulfillment === 'delivery' && !settings.deliveryEnabled)
+        fail('التوصيل غير متاح حاليًا، اختر الاستلام من المحل')
+      if (fulfillment === 'pickup' && !settings.pickupEnabled)
+        fail('الاستلام من المحل غير متاح حاليًا، اختر التوصيل')
+      if (fulfillment === 'delivery' && !address) fail('اكتب عنوان التوصيل')
+      const itemsIn = Array.isArray(body.items) ? body.items : []
+      if (!itemsIn.length || itemsIn.length > 50) fail('السلة فاضية أو كبيرة زيادة')
+      const merged = new Map<string, number>()
+      for (const it of itemsIn) {
+        const qty = Math.trunc(Number(it?.quantity))
+        if (!isUuid(it?.variantId) || !Number.isFinite(qty) || qty <= 0 || qty > 500)
+          fail('كمية غير صحيحة في السلة')
+        merged.set(it.variantId, (merged.get(it.variantId) ?? 0) + qty)
+      }
+      return await db.tx(async (tx) => {
+        if (idempotencyKey) {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+            [orgId + ':online-order:' + idempotencyKey])
+          const prev = (await tx.query(
+            'SELECT id FROM online_orders WHERE organization_id = $1 AND idempotency_key = $2',
+            [orgId, idempotencyKey]))[0]
+          if (prev) return json({ ...(await onlineOrderWithItems(tx, prev.id)), duplicate: true })
+        }
+        // Reserve stock branch by branch (largest pile first), prices from DB.
+        let subtotal = 0
+        const lines: any[] = []
+        for (const [variantId, qty] of [...merged.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+          const v = (await tx.query(
+            `SELECT v.*, pr.name AS product_name FROM product_variants v
+             JOIN products pr ON pr.id = v.product_id
+             WHERE v.id = $1 AND v.organization_id = $2 AND pr.online_visible AND v.sell_price > 0`,
+            [variantId, orgId]))[0]
+          if (!v) fail('صنف غير متاح في المتجر', 404)
+          const piles = await tx.query(
+            `SELECT bi.branch_id, bi.quantity FROM branch_inventory bi
+             JOIN branches br ON br.id = bi.branch_id AND br.active AND br.organization_id = $2
+             WHERE bi.variant_id = $1 AND bi.quantity > 0
+             ORDER BY bi.quantity DESC, br.code FOR UPDATE OF bi`,
+            [variantId, orgId])
+          const available = piles.reduce((sum: number, r: any) => sum + Number(r.quantity), 0)
+          if (available < qty)
+            fail(`المخزون لا يكفي للصنف ${v.product_name} (المتاح ${available})`, 409)
+          let remaining = qty
+          const allocations: any[] = []
+          for (const pile of piles) {
+            if (remaining <= 0) break
+            const take = Math.min(remaining, Number(pile.quantity))
+            const dec = await tx.query(
+              `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
+               WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3 RETURNING quantity`,
+              [pile.branch_id, variantId, take])
+            if (!dec.length) fail(`المخزون لا يكفي للصنف ${v.product_name}`, 409)
+            allocations.push({ branchId: pile.branch_id, quantity: take })
+            remaining -= take
+          }
+          const unitPrice = money(v.sell_price)
+          const lineTotal = money(unitPrice * qty)
+          subtotal = money(subtotal + lineTotal)
+          lines.push({
+            variantId, qty, unitPrice, unitCost: money(v.cost_price), total: lineTotal,
+            productName: v.product_name, size: v.size, color: v.color, allocations,
+          })
+        }
+        const deliveryFee = fulfillment === 'pickup' || subtotal <= 0
+          || (settings.freeDeliveryAbove > 0 && subtotal >= settings.freeDeliveryAbove)
+          ? 0 : settings.deliveryFee
+        const total = money(subtotal + deliveryFee)
+        // Customer joins the shop's customer base (same phone = same customer).
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [orgId + ':' + phoneNormalized])
+        let customer = (await tx.query(
+          'SELECT id FROM customers WHERE organization_id = $1 AND phone_normalized = $2',
+          [orgId, phoneNormalized]))[0]
+        if (!customer) {
+          customer = (await tx.query(
+            `INSERT INTO customers(organization_id, name, phone, phone_normalized, address, source)
+             VALUES ($1,$2,$3,$3,$4,'online_store') RETURNING id`,
+            [orgId, customerName, phoneNormalized,
+             [city, address].filter(Boolean).join('، ') || null]))[0]
+        }
+        const seq = (await tx.query(
+          `INSERT INTO online_order_sequences(organization_id, date_key, current_value)
+           VALUES ($1, $2, 1)
+           ON CONFLICT (organization_id, date_key)
+           DO UPDATE SET current_value = online_order_sequences.current_value + 1
+           RETURNING current_value`, [orgId, cairoDate()]))[0]
+        const orderNo = `WEB-${cairoDate().replaceAll('-', '')}-${String(seq.current_value).padStart(4, '0')}`
+        const fulfillmentBranch = lines[0]?.allocations[0]?.branchId || shop.branches[0]?.id || null
+        const order = (await tx.query(
+          `INSERT INTO online_orders(organization_id, branch_id, customer_id, order_no, fulfillment,
+             payment_method, customer_name, customer_phone, customer_phone_normalized, city, address, notes,
+             subtotal, delivery_fee, total, idempotency_key)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+          [orgId, fulfillmentBranch, customer.id, orderNo, fulfillment,
+           fulfillment === 'pickup' ? 'pickup' : 'cod', customerName, phoneNormalized,
+           city, address, notes, subtotal, deliveryFee, total, idempotencyKey]))[0]
+        for (const l of lines) {
+          const item = (await tx.query(
+            `INSERT INTO online_order_items(order_id, variant_id, product_name, size, color, quantity, unit_price, unit_cost, total)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+            [order.id, l.variantId, l.productName, l.size, l.color, l.qty, l.unitPrice, l.unitCost, l.total]))[0]
+          for (const a of l.allocations) {
+            await tx.query(
+              `INSERT INTO online_order_allocations(order_id, order_item_id, branch_id, variant_id, quantity)
+               VALUES ($1,$2,$3,$4,$5)`, [order.id, item.id, a.branchId, l.variantId, a.quantity])
+            await tx.query(
+              `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id)
+               VALUES ($1,$2,$3,'ONLINE_ORDER',$4,'online_order',$5)`,
+              [orgId, a.branchId, l.variantId, -a.quantity, order.id])
+          }
+        }
+        return json(await onlineOrderWithItems(tx, order.id), 201)
+      })
     }
 
     if (p === '/auth/setup' && method === 'GET') {
@@ -1469,7 +1725,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     if (p === '/store-settings' && (method === 'POST' || method === 'PATCH')) {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const input = (body && typeof body.settings === 'object' && body.settings) ? body.settings : (body || {})
-      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize'])
+      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize','onlineStoreEnabled','onlineStoreTagline','onlineDeliveryFee','onlineFreeDeliveryAbove','onlineDeliveryEnabled','onlinePickupEnabled','onlineWhatsapp'])
       for (const [k, v] of Object.entries(input)) {
         if (!allowed.has(k)) continue
         if (k === 'storeName' && !String(v).trim()) fail('اسم المحل مطلوب')
@@ -1708,12 +1964,12 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         const rows = await tx.query(
           `UPDATE products SET name = COALESCE($2, name), description = COALESCE($3, description),
              category_id = COALESCE($4, category_id), brand_id = $5, gender = COALESCE($6, gender),
-             season = COALESCE($7, season), material = COALESCE($8, material), image=COALESCE($9,image), updated_at = now()
+             season = COALESCE($7, season), material = COALESCE($8, material), image=COALESCE($9,image), online_visible=COALESCE($11, online_visible), updated_at = now()
            WHERE id = $1 AND organization_id = $10 RETURNING *`,
           [productMatch[1], body.name || null, body.description || null,
            isUuid(body.categoryId) ? body.categoryId : null,
            isUuid(body.brandId) ? body.brandId : null,
-           body.gender || null, body.season || null, body.material || null, body.image || null, orgId])
+           body.gender || null, body.season || null, body.material || null, body.image || null, orgId, typeof body.onlineVisible === 'boolean' ? body.onlineVisible : null])
         if (!rows.length) fail('المنتج غير موجود', 404)
         const incoming = Array.isArray(body.variants) ? body.variants : null
         if (incoming) {
@@ -2362,6 +2618,120 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       })
     }
 
+
+
+
+    // ---- online store admin: link, settings, orders ---------------------
+    if (p === '/online-store' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const settings = await onlineStoreSettings(db, orgId)
+      const [counts] = await db.query(
+        `SELECT COUNT(*) FILTER (WHERE status = 'new')::int AS new_count,
+                COUNT(*) FILTER (WHERE status IN ('confirmed','preparing','ready','shipped'))::int AS active_count,
+                COUNT(*)::int AS total_count,
+                COALESCE(SUM(total) FILTER (WHERE status = 'delivered'), 0) AS delivered_total
+         FROM online_orders WHERE organization_id = $1`, [orgId])
+      return json({
+        slug: tenant.slug, path: `/shop/${tenant.slug}`, settings,
+        counts: {
+          new: Number(counts.new_count), active: Number(counts.active_count),
+          total: Number(counts.total_count), deliveredTotal: money(counts.delivered_total),
+        },
+      })
+    }
+    if (p === '/online-orders' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const status = u.searchParams.get('status') || ''
+      const search = (u.searchParams.get('q') || '').trim()
+      const rows = await db.query(
+        `SELECT o.*, b.name AS branch_name,
+           COALESCE((SELECT json_agg(json_build_object(
+             'id', i.id, 'variantId', i.variant_id, 'productName', i.product_name,
+             'size', i.size, 'color', i.color, 'quantity', i.quantity,
+             'unitPrice', i.unit_price, 'total', i.total) ORDER BY i.product_name)
+             FROM online_order_items i WHERE i.order_id = o.id), '[]') AS items
+         FROM online_orders o LEFT JOIN branches b ON b.id = o.branch_id
+         WHERE o.organization_id = $1
+           AND ($2 = '' OR o.status = $2)
+           AND ($3 = '' OR o.order_no ILIKE '%' || $3 || '%' OR o.customer_name ILIKE '%' || $3 || '%'
+                OR o.customer_phone LIKE '%' || $3 || '%')
+         ORDER BY o.created_at DESC LIMIT 200`,
+        [orgId, status, search])
+      return json({
+        items: rows.map((r: any) => onlineOrderJson(r, (r.items || []).map((i: any) => ({
+          id: i.id, variant_id: i.variantId, product_name: i.productName, size: i.size,
+          color: i.color, quantity: i.quantity, unit_price: i.unitPrice, total: i.total,
+        })))),
+      })
+    }
+    const onlineOrderMatch = p.match(/^\/online-orders\/([0-9a-f-]{36})$/i)
+    if (onlineOrderMatch && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const next = String(body.status || '')
+      if (!ONLINE_ORDER_NEXT[next] && next !== 'cancelled') fail('حالة طلب غير صحيحة')
+      return await db.tx(async (tx) => {
+        const order = (await tx.query(
+          'SELECT * FROM online_orders WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+          [onlineOrderMatch[1], orgId]))[0]
+        if (!order) fail('الطلب غير موجود', 404)
+        if (order.status === next) return json(await onlineOrderWithItems(tx, order.id))
+        if (!(ONLINE_ORDER_NEXT[order.status] || []).includes(next))
+          fail(`لا يمكن نقل الطلب من ${order.status} إلى ${next}`, 409)
+        if (next === 'cancelled' && order.stock_reserved) {
+          const allocations = await tx.query(
+            'SELECT * FROM online_order_allocations WHERE order_id = $1', [order.id])
+          for (const a of allocations) {
+            await tx.query(
+              `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
+               ON CONFLICT (branch_id, variant_id)
+               DO UPDATE SET quantity = branch_inventory.quantity + $3, updated_at = now()`,
+              [a.branch_id, a.variant_id, Number(a.quantity)])
+            await tx.query(
+              `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
+               VALUES ($1,$2,$3,'ONLINE_ORDER_CANCEL',$4,'online_order',$5,$6)`,
+              [orgId, a.branch_id, a.variant_id, Number(a.quantity), order.id, user.id])
+          }
+        }
+        await tx.query(
+          `UPDATE online_orders SET status = $2,
+             stock_reserved = CASE WHEN $2 = 'cancelled' THEN false ELSE stock_reserved END,
+             updated_at = now() WHERE id = $1`, [order.id, next])
+        await audit(tx, user, 'online_order_status', 'online_order', order.id,
+          { orderNo: order.order_no, from: order.status, to: next })
+        return json(await onlineOrderWithItems(tx, order.id))
+      })
+    }
+    // Hide/show a product in the online store without touching POS stock.
+    const onlineVisibilityMatch = p.match(/^\/products\/([0-9a-f-]{36})\/online-visibility$/i)
+    if (onlineVisibilityMatch && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const rows = await db.query(
+        'UPDATE products SET online_visible = $2, updated_at = now() WHERE id = $1 AND organization_id = $3 RETURNING id, online_visible',
+        [onlineVisibilityMatch[1], body.onlineVisible !== false, orgId])
+      if (!rows.length) fail('المنتج غير موجود', 404)
+      return json({ id: rows[0].id, onlineVisible: Boolean(rows[0].online_visible) })
+    }
+
+    // Replace the generic category illustration with a real product photo
+    // (or clear it back to generic with image: null). Presentation only —
+    // never touches price, stock or variants.
+    const productImageMatch = p.match(/^\/products\/([0-9a-f-]{36})\/image$/i)
+    if (productImageMatch && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const raw = body.image == null ? null : String(body.image).trim()
+      if (raw !== null && raw !== '') {
+        const okData = /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(raw)
+        let okUrl = false
+        try { const u = new URL(raw); okUrl = u.protocol === 'https:' || u.protocol === 'http:' } catch { /* not a URL */ }
+        if ((!okData && !okUrl) || raw.length > 2_000_000)
+          fail('رابط الصورة غير صحيح — الصق رابط صورة https أو امسحه للرجوع للصورة العامة', 400)
+      }
+      const rows = await db.query(
+        'UPDATE products SET image = $2, updated_at = now() WHERE id = $1 AND organization_id = $3 RETURNING id, image',
+        [productImageMatch[1], raw || null, orgId])
+      if (!rows.length) fail('المنتج غير موجود', 404)
+      return json({ id: rows[0].id, image: rows[0].image })
+    }
 
 
     // ---- organization / subscription / onboarding ------------------------

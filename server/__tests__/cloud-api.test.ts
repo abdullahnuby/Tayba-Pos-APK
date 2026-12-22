@@ -50,7 +50,7 @@ async function call(method: string, p: string, body?: any, useCookie = true) {
 
 beforeAll(async () => {
   const pg = new PGlite()
-  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql']) {
+  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)
@@ -809,5 +809,103 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(sub.data.subscription.status).toBe('active')
     expect(sub.data.subscription.writable).toBe(true)
     expect(sub.data.subscription.daysLeft).toBeGreaterThan(80)
+  })
+
+  it('online storefront: public catalog, order reserves stock, cancel restocks', async () => {
+    const [{ slug }] = await db.query(
+      `SELECT o.slug FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
+       WHERE s.plan_code = 'legacy' LIMIT 1`)
+    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: slug }, false)
+    const save = await call('POST', '/api/store-settings', { settings: {
+      onlineStoreEnabled: 'true', onlineDeliveryFee: '50', onlineFreeDeliveryAbove: '1000',
+      onlineStoreTagline: 'ملابس بيتي ومفروشات',
+    } })
+    expect(save.status).toBe(200)
+    const admin = await call('GET', '/api/online-store')
+    expect(admin.data.path).toBe(`/shop/${slug}`)
+    expect(admin.data.settings.deliveryFee).toBe(50)
+
+    // Public catalog needs no login and never exposes cost.
+    const shop = await call('GET', `/api/shop/${slug}`, undefined, false)
+    expect(shop.status).toBe(200)
+    expect(shop.data.open).toBe(true)
+    const product = shop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')
+    expect(product.variants[0].price).toBe(350)
+    const stockBefore = product.variants[0].quantity
+    expect(stockBefore).toBeGreaterThan(2)
+    expect(JSON.stringify(shop.data)).not.toContain('cost')
+
+    const orderBody = {
+      customerName: 'عميلة أونلاين', customerPhone: '01009998877',
+      fulfillment: 'delivery', city: 'الأقصر', address: 'شارع الطيب',
+      items: [{ variantId, quantity: 2 }], idempotencyKey: 'web-order-1',
+    }
+    const order = await call('POST', `/api/shop/${slug}/orders`, orderBody, false)
+    expect(order.status).toBe(201)
+    expect(order.data.orderNo).toMatch(/^WEB-\d{8}-0001$/)
+    expect(order.data.subtotal).toBe(700)
+    expect(order.data.deliveryFee).toBe(50)
+    expect(order.data.total).toBe(750)
+    expect(order.data.status).toBe('new')
+    // Stock reserved immediately across branches.
+    let list = await call('GET', '/api/products?q=PJ-001')
+    const shopAfter = await call('GET', `/api/shop/${slug}`, undefined, false)
+    expect(shopAfter.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore - 2)
+    // Idempotent retry: same order, no second deduction.
+    const retry = await call('POST', `/api/shop/${slug}/orders`, orderBody, false)
+    expect(retry.data.duplicate).toBe(true)
+    expect(retry.data.id).toBe(order.data.id)
+    const shopRetry = await call('GET', `/api/shop/${slug}`, undefined, false)
+    expect(shopRetry.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore - 2)
+    // Oversell refused.
+    const big = await call('POST', `/api/shop/${slug}/orders`, {
+      ...orderBody, idempotencyKey: 'web-order-big', items: [{ variantId, quantity: 99 }],
+    }, false)
+    expect(big.status).toBe(409)
+
+    // Order is inside the program; status flow enforced; cancel restocks.
+    const orders = await call('GET', '/api/online-orders')
+    expect(orders.data.items[0].orderNo).toBe(order.data.orderNo)
+    expect(orders.data.items[0].items[0].quantity).toBe(2)
+    const jump = await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'delivered' })
+    expect(jump.status).toBe(409)
+    expect((await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'confirmed' })).data.status).toBe('confirmed')
+    const cancelled = await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'cancelled' })
+    expect(cancelled.data.status).toBe('cancelled')
+    expect(cancelled.data.stockReserved).toBe(false)
+    list = await call('GET', '/api/products?q=PJ-001')
+    const shopRestocked = await call('GET', `/api/shop/${slug}`, undefined, false)
+    expect(shopRestocked.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore)
+
+    // Customer joined the shop customer base once.
+    const customers = await call('GET', '/api/customers?q=01009998877')
+    expect(customers.data).toHaveLength(1)
+    expect(customers.data[0].name).toBe('عميلة أونلاين')
+
+    // Hidden products leave the storefront but stay in the POS catalog.
+    const productId = list.data.items[0].id
+    expect((await call('PATCH', `/api/products/${productId}/online-visibility`, { onlineVisible: false })).status).toBe(200)
+    const hiddenShop = await call('GET', `/api/shop/${slug}`, undefined, false)
+    expect(hiddenShop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')).toBeUndefined()
+    await call('PATCH', `/api/products/${productId}/online-visibility`, { onlineVisible: true })
+
+    // Generic category image until a real photo replaces it (and back).
+    expect(product.image ?? null).toBeNull()
+    expect((await call('PATCH', `/api/products/${productId}/image`, { image: 'javascript:alert(1)' })).status).toBe(400)
+    const withImage = await call('PATCH', `/api/products/${productId}/image`, { image: 'https://example.com/pajama.jpg' })
+    expect(withImage.status).toBe(200)
+    expect(withImage.data.image).toBe('https://example.com/pajama.jpg')
+    const shopWithImage = await call('GET', `/api/shop/${slug}`, undefined, false)
+    expect(shopWithImage.data.products.find((x: any) => x.name === 'بيجامة قطيفة').image)
+      .toBe('https://example.com/pajama.jpg')
+    const cleared = await call('PATCH', `/api/products/${productId}/image`, { image: null })
+    expect(cleared.data.image).toBeNull()
+
+    // Another tenant never sees this shop's orders.
+    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: 'tenant-b' }, false)
+    const otherOrders = await call('GET', '/api/online-orders')
+    expect(otherOrders.data.items.find((x: any) => x.id === order.data.id)).toBeUndefined()
+    const otherShop = await call('GET', '/api/shop/tenant-b', undefined, false)
+    expect(otherShop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')).toBeUndefined()
   })
 })

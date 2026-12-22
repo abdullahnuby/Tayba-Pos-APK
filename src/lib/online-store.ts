@@ -1,0 +1,135 @@
+// Online storefront (per shop) shared logic: cart math, delivery fee,
+// checkout validation and order-status flow. Pure functions so the public
+// storefront, the admin panel and tests all agree; the server re-checks
+// prices/stock from the database and never trusts these numbers.
+
+export type OnlineOrderStatus =
+  | 'new' | 'confirmed' | 'preparing' | 'ready' | 'shipped' | 'delivered' | 'cancelled'
+
+export const ONLINE_ORDER_STATUS_LABELS: Record<OnlineOrderStatus, string> = {
+  new: 'جديد',
+  confirmed: 'تم التأكيد',
+  preparing: 'بيتجهز',
+  ready: 'جاهز',
+  shipped: 'طلع للتوصيل',
+  delivered: 'اتسلم',
+  cancelled: 'ملغي',
+}
+
+/** Allowed next steps in the shop. Cancel is possible until delivery. */
+export const ONLINE_ORDER_NEXT: Record<OnlineOrderStatus, OnlineOrderStatus[]> = {
+  new: ['confirmed', 'cancelled'],
+  confirmed: ['preparing', 'cancelled'],
+  preparing: ['ready', 'cancelled'],
+  ready: ['shipped', 'delivered', 'cancelled'],
+  shipped: ['delivered', 'cancelled'],
+  delivered: [],
+  cancelled: [],
+}
+
+export interface OnlineStoreSettings {
+  enabled: boolean
+  tagline: string
+  deliveryFee: number
+  freeDeliveryAbove: number // 0 = never free
+  deliveryEnabled: boolean
+  pickupEnabled: boolean
+  whatsapp: string
+}
+
+export const DEFAULT_ONLINE_STORE_SETTINGS: OnlineStoreSettings = {
+  enabled: true,
+  tagline: '',
+  deliveryFee: 0,
+  freeDeliveryAbove: 0,
+  deliveryEnabled: true,
+  pickupEnabled: true,
+  whatsapp: '',
+}
+
+const num = (v: unknown) => {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0
+}
+const bool = (v: unknown, fallback: boolean) =>
+  v === undefined || v === null || v === '' ? fallback : String(v) === 'true' || v === true
+
+/** Settings live in the per-org settings table as onlineStore* keys. */
+export function parseOnlineStoreSettings(raw: Record<string, unknown> | null | undefined): OnlineStoreSettings {
+  const s = raw ?? {}
+  // Accepts both stored keys (onlineStoreEnabled…) and the parsed shape
+  // the server returns (enabled, tagline, deliveryFee…).
+  return {
+    enabled: bool(s.onlineStoreEnabled ?? s.enabled, true),
+    tagline: String(s.onlineStoreTagline ?? s.tagline ?? '').trim(),
+    deliveryFee: num(s.onlineDeliveryFee ?? s.deliveryFee),
+    freeDeliveryAbove: num(s.onlineFreeDeliveryAbove ?? s.freeDeliveryAbove),
+    deliveryEnabled: bool(s.onlineDeliveryEnabled ?? s.deliveryEnabled, true),
+    pickupEnabled: bool(s.onlinePickupEnabled ?? s.pickupEnabled, true),
+    whatsapp: String(s.onlineWhatsapp ?? s.whatsapp ?? '').trim(),
+  }
+}
+
+export interface CartLine { variantId: string; quantity: number; unitPrice: number }
+
+export function cartSubtotal(lines: CartLine[]): number {
+  return Math.round(lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0) * 100) / 100
+}
+
+export function deliveryFeeFor(
+  subtotal: number,
+  fulfillment: 'delivery' | 'pickup',
+  settings: Pick<OnlineStoreSettings, 'deliveryFee' | 'freeDeliveryAbove'>,
+): number {
+  if (fulfillment === 'pickup' || subtotal <= 0) return 0
+  if (settings.freeDeliveryAbove > 0 && subtotal >= settings.freeDeliveryAbove) return 0
+  return settings.deliveryFee
+}
+
+export function cartTotals(lines: CartLine[], fulfillment: 'delivery' | 'pickup', settings: OnlineStoreSettings) {
+  const subtotal = cartSubtotal(lines)
+  const deliveryFee = deliveryFeeFor(subtotal, fulfillment, settings)
+  return { subtotal, deliveryFee, total: Math.round((subtotal + deliveryFee) * 100) / 100 }
+}
+
+/** /shop/<slug> (and /store/<slug> alias) -> slug, else null. */
+export function shopSlugFromPath(pathname: string): string | null {
+  const m = pathname.match(/^\/(?:shop|store)\/([a-z0-9][a-z0-9-]{1,38}[a-z0-9])\/?$/i)
+  return m ? m[1].toLowerCase() : null
+}
+
+export interface CheckoutInput {
+  name: string
+  phone: string
+  fulfillment: 'delivery' | 'pickup'
+  city?: string
+  address?: string
+  lines: CartLine[]
+}
+
+/** Returns an Arabic error message, or null when checkout may proceed. */
+export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSettings): string | null {
+  if (!settings.enabled) return 'المتجر مقفول مؤقتًا'
+  if (!input.lines.length) return 'السلة فاضية'
+  if (input.lines.some(l => !l.variantId || !Number.isInteger(l.quantity) || l.quantity <= 0))
+    return 'كمية غير صحيحة في السلة'
+  if (!input.name.trim()) return 'اكتب اسمك'
+  const digits = input.phone.replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
+  if (digits.length < 10 || digits.length > 15) return 'اكتب رقم تليفون صحيح'
+  if (input.fulfillment === 'delivery') {
+    if (!settings.deliveryEnabled) return 'التوصيل غير متاح حاليًا، اختر الاستلام من المحل'
+    if (!String(input.address ?? '').trim()) return 'اكتب عنوان التوصيل'
+  } else if (!settings.pickupEnabled) {
+    return 'الاستلام من المحل غير متاح حاليًا، اختر التوصيل'
+  }
+  return null
+}
+
+/** wa.me link for an Egyptian/international number, or null. */
+export function whatsappLink(raw: string, text?: string): string | null {
+  let d = String(raw || '').replace(/\D/g, '')
+  if (d.startsWith('00')) d = d.slice(2)
+  if (d.startsWith('0') && d.length === 11) d = '20' + d.slice(1)
+  if (d.length < 10 || d.length > 15) return null
+  return `https://wa.me/${d}${text ? `?text=${encodeURIComponent(text)}` : ''}`
+}

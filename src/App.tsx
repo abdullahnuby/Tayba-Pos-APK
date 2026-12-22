@@ -4,6 +4,8 @@ import { SetupSection } from './components/setup-section'
 import { AppShell } from './components/app-shell'
 import { LicenseGate } from './components/license-gate'
 import { PwaUpdateBanner } from './components/pwa-install'
+import { OnlineStorefront } from './components/online-store/OnlineStorefront'
+import { shopSlugFromPath } from './lib/online-store'
 import type { User } from './lib/types'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { runAutomaticDesktopBackup } from './lib/services/desktopBackupService'
@@ -23,6 +25,12 @@ type View = 'loading' | 'setup' | 'login' | 'app'
 interface SessionUser extends User { role: 'admin'|'manager'|'cashier' }
 
 export default function App() {
+  const shopSlug = typeof window !== 'undefined' ? shopSlugFromPath(window.location.pathname) : null
+  if (shopSlug) return <OnlineStorefront slug={shopSlug} />
+  return <PosApp />
+}
+
+function PosApp() {
   const queryClient = useQueryClient()
   const [view, setView] = useState<View>('loading')
   const [user, setUser] = useState<SessionUser | null>(null)

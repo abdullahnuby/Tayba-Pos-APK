@@ -5,6 +5,7 @@ import { Wifi, WifiOff } from 'lucide-react'
 import { offlineView } from '@/lib/sellable'
 import { OnboardingPanel } from './OnboardingPanel'
 import { StoreTemplatesPanel } from './StoreTemplatesPanel'
+import { OnlineStorePanel } from './OnlineStorePanel'
 import { GrowthToolsPanel } from './GrowthToolsPanel'
 import { BranchesPanel } from './BranchesPanel'
 import { SubscriptionPanel } from './SubscriptionPanel'
@@ -60,6 +61,7 @@ export function SellableHubSection({ user }: { user: { role: 'admin' | 'manager'
         <StateBadge state="needs-approval" label="ETA: يحتاج اعتماد" />
       </div>
 
+      <OnlineStorePanel />
       <StoreTemplatesPanel />
       <GrowthToolsPanel />
       <OnboardingPanel />
