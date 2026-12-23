@@ -54,7 +54,7 @@ export function PurchasesSection() {
   const [quickOpen, setQuickOpen] = useState(false)
   const [quick, setQuick] = useState({ name: '', categoryId: '', newCategory: '', size: '', color: '', costPrice: '', sellPrice: '' })
   const [printPreview, setPrintPreview] = useState<{title:string;html:string}|null>(null)
-  const [labelSize, setLabelSize] = useState<LabelSizeId>('50x30')
+  const [labelSize, setLabelSize] = useState<LabelSizeId>('35x25')
   const [savedPurchaseLabels, setSavedPurchaseLabels] = useState<{ invoiceNo: string; items: BarcodeLabelItem[] } | null>(null)
   const pendingPurchaseLabelsRef = useRef<BarcodeLabelItem[]>([])
   const draftNonceRef = useRef(crypto.randomUUID())

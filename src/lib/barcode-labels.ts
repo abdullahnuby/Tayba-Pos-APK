@@ -12,6 +12,7 @@ export interface BarcodeLabelItem {
 }
 
 export const LABEL_SIZES = [
+  { id: '35x25', label: 'ملصق رول 35×25 مم (3.5×2.5)', w: 35, h: 25 },
   { id: '38x25', label: 'ملصق رول 38×25 مم', w: 38, h: 25 },
   { id: '50x30', label: 'ملصق رول 50×30 مم', w: 50, h: 30 },
   { id: '58x40', label: 'ملصق رول 58×40 مم', w: 58, h: 40 },
@@ -56,6 +57,7 @@ const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
 
 export interface LabelPrinterPreset {
   id: string
+  labelSize: LabelSizeId
   name: string
   description: string
   profileName: string
@@ -73,8 +75,29 @@ export interface LabelPrinterPreset {
  * No printer-driver edit needed; in Chrome pick USER, margins None,
  * scale 100%. If the sticker comes out upside down use rotation 270.
  */
+/**
+ * Default preset for Abdullah's Xprinter XP-233B, matching his old
+ * Easy Store barcode report «3.5x2.5» (seen 2026-12-23): one small
+ * 35×25 mm label, no rotation — barcode on top, code + price under
+ * it, product name at the bottom. The 50×30 attempts split across
+ * two stickers in both rotations, so 35×25 is now the default.
+ */
+export const XP233B_35X25_PRESET: LabelPrinterPreset = {
+  id: 'xp233b-35x25-easystore',
+  labelSize: '35x25',
+  name: 'XP-233B — ملصق 35×25 (3.5×2.5) جاهز',
+  description: 'زي تقرير Easy Store: صفحة 35×25 دوران 0°، باركود فوق وتحته الكود والسعر واسم الصنف',
+  profileName: 'XP-233B 35x25',
+  calibration: {
+    rotation: 0, widthMm: 35, heightMm: 25,
+    marginXMm: 3, marginYMm: 2, offsetXMm: 0, offsetYMm: 0,
+    fontScale: 1.05, contentScale: 1, barcodeHeightMm: 9,
+  },
+}
+
 export const XP233B_50X30_PRESET: LabelPrinterPreset = {
   id: 'xp233b-50x30-user',
+  labelSize: '50x30',
   name: 'XP-233B — ملصق 50×30 (جاهز)',
   description: 'ورق USER بالعكس 30×50 · دوران 90° · محتوى 100% — من غير تعديل في الطابعة',
   profileName: 'XP-233B 50x30',
@@ -86,17 +109,26 @@ export const XP233B_50X30_PRESET: LabelPrinterPreset = {
 }
 
 export function labelPrinterPresets(labelSize: LabelSizeId): LabelPrinterPreset[] {
+  if (labelSize === '35x25') return [
+    XP233B_35X25_PRESET,
+    {
+      id: 'xp233b-35x25-flipped', labelSize: '35x25', name: 'XP-233B — 35×25 لو طالع مقلوب',
+      description: 'نفس البريسيت بدوران 180° لو الملصق طلع رأسًا على عقب',
+      profileName: 'XP-233B 35x25',
+      calibration: { ...XP233B_35X25_PRESET.calibration, rotation: 180 },
+    },
+  ]
   if (labelSize !== '50x30') return []
   return [
     XP233B_50X30_PRESET,
     {
-      id: 'xp233b-50x30-flipped', name: 'XP-233B — لو طالع مقلوب',
+      id: 'xp233b-50x30-flipped', labelSize: '50x30', name: 'XP-233B — لو طالع مقلوب',
       description: 'نفس البريسيت بدوران 270° لو الملصق طلع رأسًا على عقب',
       profileName: 'XP-233B 50x30',
       calibration: { ...XP233B_50X30_PRESET.calibration, rotation: 270 },
     },
     {
-      id: 'generic-50x30-landscape', name: 'طابعة تانية — 50×30 بالعرض',
+      id: 'generic-50x30-landscape', labelSize: '50x30', name: 'طابعة تانية — 50×30 بالعرض',
       description: 'صفحة 50×30 دوران 0° للطابعات اللي عارضة المقاس صح',
       profileName: 'الطابعة الافتراضية',
       calibration: {
@@ -112,12 +144,13 @@ export function labelPrinterPresets(labelSize: LabelSizeId): LabelPrinterPreset[
 export function presetForPrinterName(name: string | null | undefined, labelSize: LabelSizeId): LabelPrinterPreset | null {
   const n = String(name || '').toLowerCase()
   if (!n) return null
-  if (/xp[- ]?233|xprinter|xp[- ]?2/.test(n)) return labelPrinterPresets(labelSize)[0] || null
+  if (/xp[- ]?233|xprinter|xp[- ]?2/.test(n)) return XP233B_35X25_PRESET
   return null
 }
 
 export function defaultLabelCalibration(labelSize: LabelSizeId): LabelCalibration {
-  const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[1]
+  const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[0]
+  if (size.id === '35x25') return { ...XP233B_35X25_PRESET.calibration }
   if (size.id === '50x30') return { ...XP233B_50X30_PRESET.calibration }
   return {
     rotation: 0,
@@ -198,6 +231,18 @@ export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSize
   } else if (parsed && typeof parsed === 'object' && ('rotation' in parsed || 'widthMm' in parsed)) {
     profiles['الطابعة الافتراضية'] = normalizeLabelCalibration(parsed, labelSize)
   }
+  // Migration to the 35×25 default: a profile saved for the old
+  // 50×30/30×50 attempts must not keep rotating/splitting the new
+  // label. Only a profile actually sized 35×25 (or its 180° twin)
+  // survives; anything else resets to the XP-233B 35×25 preset.
+  if (labelSize === '35x25') {
+    for (const name of Object.keys(profiles)) {
+      const c = profiles[name]
+      if (!(Math.abs(c.widthMm - 35) < 0.01 && Math.abs(c.heightMm - 25) < 0.01)) {
+        profiles[name] = defaultLabelCalibration(labelSize)
+      }
+    }
+  }
   if (!Object.keys(profiles).length) profiles['الطابعة الافتراضية'] = defaultLabelCalibration(labelSize)
   const active = typeof parsed?.active === 'string' && profiles[parsed.active] ? parsed.active : Object.keys(profiles)[0]
   return { active, profiles }
@@ -223,6 +268,7 @@ export function activeLabelCalibration(raw: unknown, labelSize: LabelSizeId): La
 export function labelPrintHint(labelSize: LabelSizeId) {
   const size = LABEL_SIZES.find(x => x.id === labelSize)
   if (!size || size.id === 'a4') return 'في نافذة الطابعة اختر A4 والحجم الفعلي 100% وهوامش بلا حدود.'
+  if (size.id === '35x25') return 'بريسيت XP-233B الجاهز 35×25 (3.5×2.5) زي Easy Store: دوران 0° من غير لف. في كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى ملصق واحد 35×25؛ اطبع ملصق اختبار واحد الأول من «تظبيط ملصق الباركود» — مش لازم تعدّل في الطابعة.'
   return `مش لازم تعدّل في الطابعة: ظبّط الملصق من «تظبيط ملصق الباركود» في مركز الطباعة — لو طالع لافف غيّر الدوران (90/270)، ولو مقصوص أو مزاح عدّل العرض والارتفاع والهوامش والإزاحة، واطبع ملصق اختبار واحد لحد ما يظبط، وبعدين احفظ الإعدادات. في كروم اختر الورق اللي الطابعة عارضاه (USER لو هو اللي ظاهر)، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى قد الملصق ${size.w}×${size.h} أو بالعكس لو الدوران 90/270.`
 }
 
@@ -342,13 +388,14 @@ export function barcodeBits(rawCode: string | null | undefined) {
   return { code, bits }
 }
 
-function barcodeSymbol(rawCode: string | null | undefined, id: string) {
+function barcodeSymbol(rawCode: string | null | undefined, id: string, showDigits = true) {
   const { code, bits } = barcodeBits(rawCode)
   if (!bits) return { id, viewBox: '0 0 100 45', content: `<text x="50" y="27" font-size="9" text-anchor="middle" font-family="Arial">بدون باركود صالح</text>` }
   // Keep the human-readable digits fully inside the viewBox: with the bars
   // ending at 38 and the text baseline at 44 of 45, the bottom of the digits
   // sat on the SVG edge and printed clipped on the XP-233B 50×30 roll.
   const rects = bits.split('').map((bit, i) => bit === '1' ? `<rect x="${i}" y="0" width="1" height="34" fill="#000"/>` : '').join('')
+  if (!showDigits) return { id, viewBox: `0 0 ${bits.length} 34`, content: rects }
   return {
     id,
     viewBox: `0 0 ${bits.length} 45`,
@@ -357,7 +404,7 @@ function barcodeSymbol(rawCode: string | null | undefined, id: string) {
 }
 
 export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: LabelSizeId, calibration?: Partial<LabelCalibration> | null, options?: { testPattern?: boolean }) {
-  const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[1]
+  const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[0]
   const printable = items
     .map(item => ({ ...item, copies: wholeLabelCopies(item.copies) }))
     .filter(item => item.copies > 0)
@@ -365,16 +412,29 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   // Define each distinct barcode once and <use> it for every copy. Printing the
   // whole stock (or a large purchase) therefore stays light instead of
   // repeating hundreds of SVG rectangles for every single label.
-  const symbols = printable.map((item, index) => barcodeSymbol(item.barcode, `barcode-${index}`))
+  const symbols = printable.map((item, index) => barcodeSymbol(item.barcode, `barcode-${index}`, size.id !== '35x25'))
   const defs = `<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><defs>${symbols.map(symbol => `<symbol id="${symbol.id}" viewBox="${symbol.viewBox}">${symbol.content}</symbol>`).join('')}</defs></svg>`
-  const labels = printable.flatMap((item, index) => Array.from({ length: item.copies }).map(() => `
-      <div class="label"><div class="label-inner">${options?.testPattern ? '<div class="test-frame"></div><div class="test-top">▲ أعلى الملصق</div>' : '' }
+  const easyStore = size.id === '35x25'
+  const labels = printable.flatMap((item, index) => Array.from({ length: item.copies }).map(() => {
+    const bars = `<div class="bars"><svg xmlns="http://www.w3.org/2000/svg" viewBox="${symbols[index].viewBox}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="باركود ${escapeHtml(normalizeBarcode(item.barcode))}"><use href="#${symbols[index].id}"/></svg></div>`
+    const frame = options?.testPattern ? '<div class="test-frame"></div><div class="test-top">▲ أعلى الملصق</div>' : ''
+    // Easy Store 3.5×2.5 design: barcode on top, code + price under
+    // it on one line, product name (with size) at the bottom.
+    if (easyStore) return `
+      <div class="label"><div class="label-inner">${frame}
+        ${bars}
+        <div class="code-price"><span class="code">${escapeHtml(normalizeBarcode(item.barcode) || item.sku)}</span><span class="price">${formatEGP(item.sellPrice)} ج.م</span></div>
+        <div class="name">${escapeHtml(item.productName)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
+      </div></div>`
+    return `
+      <div class="label"><div class="label-inner">${frame}
         <div class="name">${escapeHtml(item.productName)}</div>
         <div class="meta">${escapeHtml(item.size || 'مقاس عام')}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
-        <div class="bars"><svg xmlns="http://www.w3.org/2000/svg" viewBox="${symbols[index].viewBox}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="باركود ${escapeHtml(normalizeBarcode(item.barcode))}"><use href="#${symbols[index].id}"/></svg></div>
+        ${bars}
         <div class="price">${formatEGP(item.sellPrice)} ج.م</div>
         <div class="meta">${escapeHtml(item.sku)}</div>
-      </div></div>`)).join('')
+      </div></div>`
+  })).join('')
 
   if (size.id === 'a4') {
     return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:8mm;color:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.label{border:1px solid #ccc;border-radius:2mm;padding:3mm;text-align:center;break-inside:avoid}.name{font-weight:800;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:9px;color:#444}.bars{margin:2mm 4mm}.bars svg{width:100%;height:11mm;display:block;background:#fff}.price{font-weight:800;font-size:13px}@media screen and (max-width:640px){body{padding:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.label{min-width:0;padding:8px 6px}.bars{margin:6px 2px}}@media print{@page{size:A4;margin:5mm}body{padding:0}}</style></head><body>${defs}<div class="grid">${labels}</div></body></html>`
@@ -404,5 +464,5 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   const contentW = swapped ? cal.heightMm : cal.widthMm
   const contentH = swapped ? cal.widthMm : cal.heightMm
   const padding = `${mm(cal.marginYMm)}mm ${mm(cal.marginXMm)}mm`
-  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}.test-top{position:absolute;top:0.8mm;left:0;right:0;font-size:6px;font-weight:800}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}</style></head><body>${defs}${labels}</body></html>`
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}.test-top{position:absolute;top:0.8mm;left:0;right:0;font-size:6px;font-weight:800}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}.code-price{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;direction:ltr}.code{font-family:monospace;font-weight:700;font-size:${px(7)}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style></head><body>${defs}${labels}</body></html>`
 }

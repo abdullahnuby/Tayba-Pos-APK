@@ -21,6 +21,7 @@ type Props = {
   saving: boolean
   savedMessage: string
   onReset: () => void
+  onLabelSizeChange?: (size: LabelSizeId) => void
   onTestPrint: () => void
   sample: BarcodeLabelItem
 }
@@ -47,7 +48,7 @@ function Stepper({ label, value, min, max, step, unit, onChange }: {
   </div>
 }
 
-export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, profiles, activeProfile, onSelectProfile, onSave, saving, savedMessage, onReset, onTestPrint, sample }: Props) {
+export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, profiles, activeProfile, onSelectProfile, onSave, saving, savedMessage, onReset, onLabelSizeChange, onTestPrint, sample }: Props) {
   const [profileName, setProfileName] = useState(activeProfile)
   const [zoom, setZoom] = useState(1.6)
   const [printerName, setPrinterName] = useState('')
@@ -63,6 +64,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
   const fontPx = (base: number) => base * cal.fontScale * cal.contentScale * zoom * 1.35
 
   const applyPreset = (preset: LabelPrinterPreset, detectedName?: string) => {
+    if (preset.labelSize !== labelSize) onLabelSizeChange?.(preset.labelSize)
     onChange({ ...preset.calibration })
     setProfileName(preset.profileName)
     const name = detectedName || preset.name
@@ -80,6 +82,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
       if (preset) {
         setPrinterName(saved.name || preset.name)
         setDetectMsg(`طابعة محفوظة على الجهاز ده: ${saved.name || preset.name} — اتطبق بريسيتها.`)
+        if (preset.labelSize !== labelSize) onLabelSizeChange?.(preset.labelSize)
         onChange({ ...preset.calibration })
         setProfileName(preset.profileName)
       }
@@ -165,6 +168,21 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
                   padding: `${cal.marginYMm * scale}px ${cal.marginXMm * scale}px`,
                   boxSizing: 'border-box',
                 }}>
+                {labelSize === '35x25' ? <>
+                  {/* Easy Store 3.5×2.5: barcode, code + price, name */}
+                  <div style={{ margin: `${0.3 * scale}px ${1 * scale}px` }}>
+                    {bits
+                      ? <svg viewBox={`0 0 ${bits.length} 34`} preserveAspectRatio="none" shapeRendering="crispEdges" className="block w-full bg-white" style={{ height: cal.barcodeHeightMm * scale }} role="img" aria-label={`باركود ${code}`}>
+                          {bits.split('').map((b, i) => b === '1' ? <rect key={i} x={i} y={0} width={1} height={34} fill="#000" /> : null)}
+                        </svg>
+                      : <div style={{ fontSize: fontPx(7) }}>بدون باركود صالح</div>}
+                  </div>
+                  <div className="flex items-baseline justify-between" dir="ltr" style={{ gap: 2 * scale }}>
+                    <span className="truncate font-mono font-bold" style={{ fontSize: fontPx(7) }}>{code || sample.sku}</span>
+                    <span className="font-extrabold leading-tight" style={{ fontSize: fontPx(9.5) }}>{formatEGP(sample.sellPrice)} ج.م</span>
+                  </div>
+                  <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(8.5) }}>{sample.productName}{sample.size ? ` · ${sample.size}` : ''}{sample.color ? ` · ${sample.color}` : ''}</div>
+                </> : <>
                 <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(9) }}>{sample.productName}</div>
                 <div className="truncate leading-tight text-[#333]" style={{ fontSize: fontPx(7) }}>{sample.size || 'مقاس عام'}{sample.color ? ` · ${sample.color}` : ''}</div>
                 <div style={{ margin: `${0.3 * scale}px ${1.5 * scale}px` }}>
@@ -177,6 +195,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
                 </div>
                 <div className="font-extrabold leading-tight" style={{ fontSize: fontPx(10) }}>{formatEGP(sample.sellPrice)} ج.م</div>
                 <div className="truncate leading-tight text-[#333]" style={{ fontSize: fontPx(7) }}>{sample.sku}</div>
+                </>}
               </div>
             </div>
           </div>
@@ -247,7 +266,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
     <p className="text-[11px] font-bold leading-5 text-muted-foreground">
       ملصق الاختبار بيطبع بإطار و«▲ أعلى الملصق» عشان تعرف الاتجاه والقص من مرة واحدة.
       في نافذة كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل — من غير أي تعديل في الطابعة.
-      لو طلع مقلوب اختر بريسيت «لو طالع مقلوب»، ولو صغير كبّر «مقياس المحتوى كله».
+      الافتراضي XP-233B هو 35×25 (3.5×2.5) زي Easy Store من غير لف. لو طلع مقلوب اختر بريسيت «لو طالع مقلوب»، ولو صغير كبّر «مقياس المحتوى كله».
     </p>
   </div>
 }

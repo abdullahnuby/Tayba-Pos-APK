@@ -34,6 +34,7 @@ import {
   presetForPrinterName,
   rotateLabelCalibration,
   XP233B_50X30_PRESET,
+  XP233B_35X25_PRESET,
   validEAN13,
   validUPCA,
   wholeLabelCopies,
@@ -102,7 +103,7 @@ describe('barcode label quantities', () => {
       expect(html.match(/class="label"/g)).toHaveLength(3)
       // Content stays inside safe margins instead of touching the edges.
       // 50×30 gets wider margins: it printed too big on the XP-233B roll.
-      expect(html).toContain(size.id === '50x30' ? 'padding:1mm 2mm' : 'padding:1mm 2.5mm')
+      expect(html).toContain(size.id === '35x25' ? 'padding:2mm 3mm' : size.id === '50x30' ? 'padding:1mm 2mm' : 'padding:1mm 2.5mm')
       // The page box is anchored top-left (LTR) so a driver paper wider
       // than the label cannot push the label flush to the right edge and
       // crop it; the Arabic text inside the label stays RTL.
@@ -257,10 +258,42 @@ describe('XP-233B ready preset + printer detection', () => {
     expect(normalizeLabelCalibration({ contentScale: 9 }, '50x30').contentScale).toBe(1.8)
   })
   it('recognizes XP-233B by name and stays honest for unknown printers', () => {
-    expect(presetForPrinterName('Xprinter XP-233B', '50x30')?.id).toBe('xp233b-50x30-user')
+    expect(presetForPrinterName('Xprinter XP-233B', '50x30')?.id).toBe('xp233b-35x25-easystore')
+    expect(presetForPrinterName('Xprinter XP-233B', '35x25')?.labelSize).toBe('35x25')
     expect(presetForPrinterName('HP LaserJet', '50x30')).toBeNull()
     expect(presetForPrinterName('', '50x30')).toBeNull()
     expect(labelPrinterPresets('50x30')).toHaveLength(3)
     expect(labelPrinterPresets('38x25')).toHaveLength(0)
+    expect(labelPrinterPresets('35x25')[0]).toBe(XP233B_35X25_PRESET)
+  })
+})
+
+describe('XP-233B 35×25 Easy Store default', () => {
+  it('is the default calibration: 35×25 page, rotation 0, no split', () => {
+    expect(defaultLabelCalibration('35x25')).toMatchObject({ rotation: 0, widthMm: 35, heightMm: 25 })
+    const html = buildBarcodeLabelsHtml([item(1)], '35x25')
+    expect(html).toContain('@page{size:35mm 25mm;margin:0}')
+    expect(html).toContain('rotate(0deg) scale(1)')
+    expect(html.match(/class="label"/g)).toHaveLength(1)
+    expect(labelPrintHint('35x25')).toContain('35×25')
+    expect(labelPrintHint('35x25')).toContain('Easy Store')
+  })
+  it('uses the Easy Store design: barcode, then code + price, then name', () => {
+    const html = buildBarcodeLabelsHtml([item(1, { productName: 'بيجامة سحايل', barcode: '1003', sellPrice: 795, size: null, color: null })], '35x25')
+    const bars = html.indexOf('class="bars"')
+    const codePrice = html.indexOf('class="code-price"')
+    const name = html.indexOf('class="name"')
+    expect(bars).toBeGreaterThan(-1)
+    expect(codePrice).toBeGreaterThan(bars)
+    expect(name).toBeGreaterThan(codePrice)
+    expect(html).toContain('<span class="code">1003</span>')
+    expect(html).toContain('795')
+    expect(html).toContain('بيجامة سحايل')
+    // No duplicate digits inside the bars; code sits in the code+price line.
+    expect(html).not.toContain('y="42"')
+  })
+  it('migrates a saved 50×30 profile to the 35×25 preset', () => {
+    const raw = JSON.stringify({ active: 'XP-233B 50x30', profiles: { 'XP-233B 50x30': { rotation: 90, widthMm: 30, heightMm: 50 } } })
+    expect(activeLabelCalibration(raw, '35x25')).toMatchObject({ rotation: 0, widthMm: 35, heightMm: 25 })
   })
 })

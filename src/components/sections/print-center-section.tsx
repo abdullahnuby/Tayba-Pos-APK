@@ -31,7 +31,7 @@ export function PrintCenterSection() {
   const [saleId, setSaleId] = useState('')
   const [labelQty, setLabelQty] = useState(1)
   const [labelMode, setLabelMode] = useState<'fixed' | 'stock'>('fixed')
-  const [labelSize, setLabelSize] = useState<LabelSizeId>('50x30')
+  const [labelSize, setLabelSize] = useState<LabelSizeId>('35x25')
   const [search, setSearch] = useState('')
   const [reportFrom, setReportFrom] = useState(todayISO())
   const [reportTo, setReportTo] = useState(todayISO())
@@ -41,7 +41,7 @@ export function PrintCenterSection() {
   const queryClient = useQueryClient()
   const storeSettings = useQuery<any>({ queryKey: ['store-settings'], queryFn: async () => { const r = await fetch('/api/store-settings'); return r.ok ? r.json() : {} } })
   const [calibrationProfiles, setCalibrationProfiles] = useState<LabelCalibrationProfiles | null>(null)
-  const [calibration, setCalibration] = useState<LabelCalibration>(() => defaultLabelCalibration('50x30'))
+  const [calibration, setCalibration] = useState<LabelCalibration>(() => defaultLabelCalibration('35x25'))
   const [calibrationTouched, setCalibrationTouched] = useState(false)
   const [savingCalibration, setSavingCalibration] = useState(false)
   const [calibrationMessage, setCalibrationMessage] = useState('')
@@ -56,7 +56,10 @@ export function PrintCenterSection() {
   const [labelSizeTouched, setLabelSizeTouched] = useState(false)
   useEffect(() => {
     const preferred = storeSettings.data?.barcodeLabelSize
-    if (!labelSizeTouched && LABEL_SIZES.some(x => x.id === preferred)) setLabelSize(preferred as LabelSizeId)
+    // 35×25 is the XP-233B default now (Easy Store 3.5×2.5); a size
+    // saved during the failed 50×30 attempts must not override it.
+    // Picking 50×30 manually in the session still works.
+    if (!labelSizeTouched && preferred !== '50x30' && LABEL_SIZES.some(x => x.id === preferred)) setLabelSize(preferred as LabelSizeId)
   }, [storeSettings.data?.barcodeLabelSize, labelSizeTouched])
   const sales = useQuery<{ items: SaleList[]; total: number }>({ queryKey: ['print-sales'], queryFn: async () => { const { fetchAllPages } = await import('@/lib/pagination'); return fetchAllPages<SaleList>('/api/sales?status=completed', { pageSize: 500 }) } })
   const selectedSaleList = useMemo(() => sales.data?.items?.find(x => x.id === saleId) || sales.data?.items?.[0], [sales.data, saleId])
@@ -157,7 +160,8 @@ export function PrintCenterSection() {
           onSave={saveCalibration}
           saving={savingCalibration}
           savedMessage={calibrationMessage}
-          onReset={() => { setCalibration(defaultLabelCalibration(labelSize)); setCalibrationTouched(true); setCalibrationMessage('') }}
+          onLabelSizeChange={next => { setLabelSizeTouched(true); setLabelSize(next) }}
+          onReset={() => { setLabelSizeTouched(true); setLabelSize('35x25'); setCalibration(defaultLabelCalibration('35x25')); setCalibrationTouched(true); setCalibrationMessage('') }}
           onTestPrint={openTestLabelPreview}
           sample={calibrationSample}
         />
