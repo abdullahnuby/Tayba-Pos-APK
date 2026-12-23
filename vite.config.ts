@@ -33,6 +33,11 @@ function precachePlugin(): Plugin {
         if (chunk.isEntry) collect(name)
         if (/\.(css|woff2)$/.test(name)
           || /(^|\/)(app-shell|sales-section|login-section)-[^/]*\.js$/.test(name)) collect(name)
+        // The camera scanner dynamically imports @zxing/library: that chunk
+        // is not a static import of sales-section, so it was never
+        // precached and the first offline camera scan failed to load it.
+        const moduleIds = Object.keys(chunk.modules ?? {})
+        if (moduleIds.some((id: string) => id.includes('@zxing'))) collect(name)
       }
       const urls = [...wanted]
         .filter((name) => /\.(js|css|woff2)$/.test(name))

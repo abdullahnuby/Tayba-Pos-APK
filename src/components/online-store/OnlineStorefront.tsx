@@ -7,7 +7,8 @@ import {
 } from 'lucide-react'
 import { formatMoney } from '@/lib/format'
 import {
-  arabicIncludes, cartFingerprint, cartTotals, isDeliveryFeeUnknown, orderWhatsappText,
+  arabicIncludes, availabilityCap, cartFingerprint, cartTotals, clampCartLine,
+  isDeliveryFeeUnknown, orderWhatsappText,
   parseOnlineStoreSettings, reconcileCart, resolveOrderKey, validateCheckout, whatsappLink,
   type OnlineStoreSettings, type SavedOrderKey,
 } from '@/lib/online-store'
@@ -84,7 +85,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
     // keep their snapshot entry; the server re-checks stock/price at order.
     const known = saved.filter(l => byVariant.has(l.variantId))
     const unknown = saved.filter(l => !byVariant.has(l.variantId) && fallback[l.variantId])
-    const available = new Map([...byVariant.entries()].map(([id, x]) => [id, x.variant.inStock ? 30 : 0]))
+    const available = new Map([...byVariant.entries()].map(([id, x]) => [id, availabilityCap(x.variant.availability)]))
     const { lines, dropped, clamped } = reconcileCart(known, available)
     const nextCart: Record<string, CartEntry> = {}
     for (const line of lines) {
@@ -158,7 +159,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       const lines = Object.values(cart).map(l => ({ variantId: l.variant.id, quantity: l.quantity }))
       if (!lines.length) { localStorage.removeItem(cartStorageKey); return }
       const { website: _website, ...savedForm } = form
-      const fingerprint = cartFingerprint(lines, fulfillment, pickupBranchKey)
+      const fingerprint = cartFingerprint(lines, fulfillment, pickupBranchKey, form)
       const bound = resolveOrderKey(orderKey, fingerprint, () => crypto.randomUUID())
       if (bound.key !== orderKey.key || bound.fingerprint !== orderKey.fingerprint)
         setOrderKey(bound)
@@ -228,7 +229,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   const settings = data?.settings
   const totals = settings
     ? cartTotals(cartLines.map(l => ({ variantId: l.variant.id, quantity: l.quantity, unitPrice: l.variant.price })), fulfillment, settings)
-    : { subtotal: 0, deliveryFee: 0, total: 0 }
+    : { subtotal: 0, deliveryFee: 0, taxAmount: 0, total: 0 }
   const cartCount = cartLines.reduce((sum, l) => sum + l.quantity, 0)
   const deliveryFeeUnknown = settings
     ? isDeliveryFeeUnknown(totals.subtotal, fulfillment, settings) : false
@@ -239,7 +240,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
     if (!variant || !variant.inStock) return
     setCart(prev => {
       const current = prev[variant.id]
-      const quantity = Math.min(30, (current?.quantity ?? 0) + 1)
+      const quantity = Math.min(availabilityCap(variant.availability), (current?.quantity ?? 0) + 1)
       return { ...prev, [variant.id]: { product, variant, quantity } }
     })
   }
@@ -248,16 +249,17 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       const entry = prev[variantId]
       if (!entry) return prev
       if (quantity <= 0) { const next = { ...prev }; delete next[variantId]; return next }
-      return { ...prev, [variantId]: { ...entry, quantity: Math.min(30, quantity) } }
+      return { ...prev, [variantId]: { ...entry, quantity: Math.min(availabilityCap(entry.variant.availability), quantity) } }
     })
   }
 
   async function placeOrder() {
     if (!data || placing) return
     const lines = cartLines.map(l => ({ variantId: l.variant.id, quantity: l.quantity, unitPrice: l.variant.price }))
-    const invalid = validateCheckout({ ...form, fulfillment, lines }, data.settings)
+    const invalid = validateCheckout({ ...form, fulfillment, pickupBranchKey, lines }, data.settings)
     if (invalid) { setError(invalid); return }
     setPlacing(true); setError('')
+    let stockCorrected = false
     try {
       const r = await fetch(`/api/shop/${slug}/orders`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -268,11 +270,30 @@ export function OnlineStorefront({ slug }: { slug: string }) {
           city: form.city, address: form.address, notes: form.notes,
           items: lines.map(({ variantId, quantity }) => ({ variantId, quantity })),
           idempotencyKey: resolveOrderKey(orderKey,
-            cartFingerprint(lines, fulfillment, pickupBranchKey),
+            cartFingerprint(lines, fulfillment, pickupBranchKey, form),
             () => orderKey.key).key,
         }),
       })
       const j = await r.json().catch(() => null)
+      if (!r.ok && j?.code === 'INSUFFICIENT_STOCK' && j?.variantId) {
+        // Correct the cart to what is actually available (clamp/drop the
+        // line) so the next submit is not the same doomed quantity.
+        const corrected = clampCartLine(
+          cartLines.map(l => ({ variantId: l.variant.id, quantity: l.quantity })),
+          j.variantId, Number(j.available) || 0)
+        if (corrected.changed) {
+          setCart(prev => {
+            const next = { ...prev }
+            const line = corrected.lines.find(l => l.variantId === j.variantId)
+            if (!line) delete next[j.variantId]
+            else if (next[j.variantId]) next[j.variantId] = { ...next[j.variantId], quantity: line.quantity }
+            return next
+          })
+          setNotice('حدّثنا كمية الصنف في سلتك حسب المخزون المتاح — راجع السلة وأكّد الطلب تاني.')
+        }
+        stockCorrected = true
+        throw new Error(j?.error || 'المخزون لا يكفي')
+      }
       if (!r.ok || j?.status === 'cancelled' || j?.status === 'returned') {
         // Cancelled order under the same key: rotate so the next submit
         // is a genuinely new order, never a phantom success.
@@ -300,8 +321,10 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         placedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر إرسال الطلب')
-      // Stock moved under us: refresh + clamp the cart so retry can succeed.
-      await refreshCatalog()
+      // Stock moved under us: refresh + clamp the cart so retry can
+      // succeed — unless the INSUFFICIENT_STOCK correction above already
+      // clamped it (refreshing from the stale cart would undo that).
+      if (!stockCorrected) await refreshCatalog()
     } finally { setPlacing(false) }
   }
 
@@ -622,6 +645,9 @@ export function OnlineStorefront({ slug }: { slug: string }) {
 
                 <dl className="mt-4 space-y-1.5 rounded-[8px] bg-[#f3f4f6] p-4 text-sm font-bold">
                   <div className="flex justify-between"><dt className="text-[#6b7280]">المنتجات</dt><dd>{formatMoney(totals.subtotal)}</dd></div>
+                  {totals.taxAmount > 0 && (
+                    <div className="flex justify-between"><dt className="text-[#6b7280]">ضريبة القيمة المضافة{settings?.vatInclusive ? ' (شاملة الأسعار)' : ''}</dt><dd>{formatMoney(totals.taxAmount)}</dd></div>
+                  )}
                   <div className="flex justify-between"><dt className="text-[#6b7280]">التوصيل</dt><dd>{fulfillment === 'pickup' ? 'استلام من المحل' : totals.deliveryFee > 0 ? formatMoney(totals.deliveryFee) : deliveryFeeUnknown ? 'يُحسب عند التأكيد' : 'مجاني'}</dd></div>
                   <div className="flex justify-between border-t border-dashed border-[#e5e0d8] pt-2 text-base font-black"><dt>الإجمالي عند الاستلام</dt><dd>{formatMoney(totals.total)}{deliveryFeeUnknown ? ' + التوصيل' : ''}</dd></div>
                 </dl>

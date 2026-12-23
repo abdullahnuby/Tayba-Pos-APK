@@ -30,6 +30,15 @@ export const ONLINE_ORDER_NEXT: Record<OnlineOrderStatus, OnlineOrderStatus[]> =
   returned: [],
 }
 
+/** Next steps for one order: «طلع للتوصيل» (shipped) is delivery-only;
+ *  a pickup order goes ready -> delivered at the counter. */
+export function onlineOrderNextFor(
+  status: OnlineOrderStatus, fulfillment: 'delivery' | 'pickup',
+): OnlineOrderStatus[] {
+  const next = ONLINE_ORDER_NEXT[status] || []
+  return fulfillment === 'pickup' ? next.filter(n => n !== 'shipped') : next
+}
+
 export interface OnlineStoreSettings {
   enabled: boolean
   tagline: string
@@ -40,6 +49,10 @@ export interface OnlineStoreSettings {
   whatsapp: string
   image: string
   domain: string
+  // The shop's VAT rule: store orders are taxed like POS sales.
+  vatEnabled: boolean
+  vatRate: number
+  vatInclusive: boolean
 }
 
 export const DEFAULT_ONLINE_STORE_SETTINGS: OnlineStoreSettings = {
@@ -52,6 +65,9 @@ export const DEFAULT_ONLINE_STORE_SETTINGS: OnlineStoreSettings = {
   whatsapp: '',
   image: '',
   domain: '',
+  vatEnabled: false,
+  vatRate: 0,
+  vatInclusive: false,
 }
 
 const num = (v: unknown) => {
@@ -76,6 +92,9 @@ export function parseOnlineStoreSettings(raw: Record<string, unknown> | null | u
     whatsapp: String(s.onlineWhatsapp ?? s.whatsapp ?? '').trim(),
     image: String(s.onlineStoreImage ?? s.image ?? '').trim(),
     domain: String(s.onlineStoreDomain ?? s.domain ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0],
+    vatEnabled: bool(s.vatEnabled, false),
+    vatRate: (() => { const r = Number(s.vatRate); return Number.isFinite(r) && r > 0 && r <= 100 ? r : 0 })(),
+    vatInclusive: bool(s.vatInclusive, false),
   }
 }
 
@@ -111,7 +130,17 @@ export function isDeliveryFeeUnknown(
 export function cartTotals(lines: CartLine[], fulfillment: 'delivery' | 'pickup', settings: OnlineStoreSettings) {
   const subtotal = cartSubtotal(lines)
   const deliveryFee = deliveryFeeFor(subtotal, fulfillment, settings)
-  return { subtotal, deliveryFee, total: Math.round((subtotal + deliveryFee) * 100) / 100 }
+  // Same VAT rule as the server/POS: exclusive prices get tax added on
+  // top, inclusive prices already contain it (extracted for display).
+  const rate = settings.vatEnabled ? settings.vatRate : 0
+  const taxAmount = rate > 0 && subtotal > 0
+    ? Math.round((settings.vatInclusive
+        ? subtotal - subtotal / (1 + rate / 100)
+        : subtotal * rate / 100) * 100) / 100
+    : 0
+  const total = Math.round((subtotal + deliveryFee
+    + (settings.vatInclusive ? 0 : taxAmount)) * 100) / 100
+  return { subtotal, deliveryFee, taxAmount, total }
 }
 
 /** /shop/<slug> (and /store/<slug> alias) -> slug, else null. */
@@ -126,6 +155,7 @@ export interface CheckoutInput {
   fulfillment: 'delivery' | 'pickup'
   city?: string
   address?: string
+  pickupBranchKey?: string
   lines: CartLine[]
 }
 
@@ -145,6 +175,8 @@ export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSett
     if (!String(input.address ?? '').trim()) return 'اكتب عنوان التوصيل'
   } else if (!settings.pickupEnabled) {
     return 'الاستلام من المحل غير متاح حاليًا، اختر التوصيل'
+  } else if (input.pickupBranchKey !== undefined && !input.pickupBranchKey) {
+    return 'اختر فرع الاستلام من المحل'
   }
   return null
 }
@@ -196,6 +228,8 @@ export function orderWhatsappText(input: OrderWhatsappInput): string {
 /** Arabic-normalized search: ة/ه, ي/ى, hamza forms and diacritics match. */
 export function normalizeArabicSearch(raw: unknown): string {
   return String(raw ?? '')
+    .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+    .replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
     .replace(/[ً-ٰٟ]/g, '')
     .replace(/[إأآا]/g, 'ا')
     .replace(/ى/g, 'ي')
@@ -236,18 +270,56 @@ export function reconcileCart(
   return { lines, dropped, clamped }
 }
 
+/** Quantity cap implied by public availability (exact stock stays
+ *  internal): «low» means at most 3 left, so the cart never promises
+ *  more than that; the server still re-checks real stock at order. */
+export function availabilityCap(availability: 'in_stock' | 'low' | 'out' | undefined): number {
+  return availability === 'out' ? 0 : availability === 'low' ? 3 : 30
+}
+
+/** Correct one cart line to the server's available quantity after an
+ *  INSUFFICIENT_STOCK refusal: clamp it, or drop it when none is left,
+ *  so the retry can actually succeed instead of failing identically. */
+export function clampCartLine(
+  lines: SavedCartLine[], variantId: string, available: number,
+): { lines: SavedCartLine[]; changed: boolean } {
+  let changed = false
+  const next: SavedCartLine[] = []
+  for (const line of lines || []) {
+    if (line.variantId !== variantId) { next.push(line); continue }
+    const qty = Math.max(0, Math.trunc(Number(available) || 0))
+    if (qty !== line.quantity) changed = true
+    if (qty > 0) next.push({ variantId, quantity: qty })
+  }
+  return { lines: next, changed }
+}
+
 /** Stable fingerprint of the order-defining cart contents. The checkout
  *  idempotency key is bound to it: same cart after a reload/lost response
  *  reuses the key (server dedupes), a changed cart gets a fresh key. */
+export interface FingerprintCustomer {
+  name?: string; phone?: string; city?: string; address?: string; notes?: string
+}
 export function cartFingerprint(
   lines: SavedCartLine[], fulfillment: string, pickupBranchKey = '',
+  customer?: FingerprintCustomer,
 ): string {
   const sorted = [...(lines || [])]
     .filter(l => l && l.variantId && Number(l.quantity) > 0)
     .sort((a, b) => a.variantId.localeCompare(b.variantId))
     .map(l => `${l.variantId}:${Math.trunc(Number(l.quantity))}`)
     .join(',')
-  return `${fulfillment}|${pickupBranchKey}|${sorted}`
+  // Corrected customer data is a different order: without it in the
+  // fingerprint, fixing a wrong phone/address after a lost response
+  // reused the old key and the server returned the uncorrected order.
+  const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim()
+  const phone = clean(customer?.phone)
+    .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
+  const who = customer
+    ? [clean(customer.name), phone, clean(customer.city),
+       clean(customer.address), clean(customer.notes)].join('\u0001')
+    : ''
+  return `${fulfillment}|${pickupBranchKey}|${sorted}|${who}`
 }
 
 export interface SavedOrderKey { key: string; fingerprint: string }

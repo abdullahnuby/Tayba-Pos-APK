@@ -63,8 +63,10 @@ export function CheckoutDialog({ checkout, saveSalePending, setCheckout, subtota
   const needsCustomer = remainingCents > 0 && !selectedCustomer
   const canSubmit = !saveSalePending && !nonCashOver && !needsCustomer
 
+  // Send the cash actually tendered: the excess over the bill is the
+  // customer's change and must be recorded as such, not trimmed away.
   const payments: CheckoutPayment[] = [
-    { method: 'cash' as const, amount: fromCents(cashKeptCents) },
+    { method: 'cash' as const, amount: fromCents(cashCents) },
     { method: 'card' as const, amount: fromCents(cardCents) },
     { method: 'transfer' as const, amount: fromCents(transferCents) },
   ].filter(payment => payment.amount > 0)

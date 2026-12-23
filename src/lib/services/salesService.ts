@@ -10,7 +10,7 @@ import { checkLocalSalePrice } from '../pricing'
 import { resolveTargetSession } from './registerSessionResolver'
 
 export interface SalePaymentInput { method:'cash'|'card'|'transfer'; amount:number }
-export interface CompleteSaleInput { userId:string; registerSessionId:string; customerId?:string|null; cart:Array<CartLine & {lineTotal?:number; lineTotalCents?:number; unit?:string; factor?:number}>; discount:number; paid:number; paymentMethod:PaymentMethod; payments?:SalePaymentInput[]; notes?:string; managerApproved?:boolean; role?:'admin'|'manager'|'cashier'; status?:'completed'|'draft'; date?:string; idempotencyKey?:string }
+export interface CompleteSaleInput { userId:string; registerSessionId:string; customerId?:string|null; cart:Array<CartLine & {lineTotal?:number; lineTotalCents?:number; unit?:string; factor?:number}>; discount:number; paid:number; paymentMethod:PaymentMethod; payments?:SalePaymentInput[]; notes?:string; managerApproved?:boolean; role?:'admin'|'manager'|'cashier'; status?:'completed'|'draft'; date?:string; idempotencyKey?:string; resumeDraftId?:string }
 export interface CompletedSale { id:string; invoiceNo:string; total:number; taxAmount?:number; taxRate?:number; change:number; status:'completed'|'draft'; paid:number; paymentMethod:PaymentMethod; payments:SalePaymentInput[] }
 
 function roundMoney(value:number){ return Math.round((Number(value)||0)*100 + Number.EPSILON) / 100 }
@@ -85,7 +85,13 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
       if(amountCents>0)allocationCents.set(payment.method,(allocationCents.get(payment.method)||0)+amountCents)
     }
     tenderedCents=[...allocationCents.values()].reduce((sum,value)=>sum+value,0)
-    if(tenderedCents>totalCents)throw new Error('مجموع الدفعات أكبر من إجمالي الفاتورة — الباقي يرجع للعميل نقدًا ولا يُسجل دفعة')
+    // Split payment: cash may overpay, excess is the customer's change
+    // (recorded in sales.change, not as an allocation). Card/transfer
+    // may not exceed the bill.
+    const nonCashTenderedCents=(allocationCents.get('card')||0)+(allocationCents.get('transfer')||0)
+    if(nonCashTenderedCents>totalCents)throw new Error('البطاقة/التحويل أكبر من إجمالي الفاتورة — الزيادة لا تُسجل باقيًا')
+    const cashKeptCents=Math.max(0,Math.min(allocationCents.get('cash')||0,totalCents-nonCashTenderedCents))
+    if(cashKeptCents>0)allocationCents.set('cash',cashKeptCents); else allocationCents.delete('cash')
   }else if(input.paymentMethod!=='credit'){
     tenderedCents=Math.max(0,Math.round((Number(input.paid)||0)*100))
     if(input.paymentMethod!=='cash'&&tenderedCents>totalCents)throw new Error('البطاقة/التحويل أكبر من إجمالي الفاتورة — الزيادة لا تُسجل باقيًا وهميًا')
@@ -106,7 +112,13 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
   const saleId=uuid(), invoiceNo=nextDocumentNo(db,'SALE'), notes=`${input.notes??''}${input.idempotencyKey?` [idem:${input.idempotencyKey}]`:''}`.trim()||null
   run(db,`INSERT INTO sales(id,invoice_no,user_id,customer_id,register_session_id,date,subtotal,discount,tax_rate,tax_amount,tax_inclusive,total,paid,change,payment_method,status,notes,idempotency_key,created_role,manager_approved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[saleId,invoiceNo,input.userId,input.customerId??null,input.registerSessionId,input.date??new Date().toISOString(),subtotal,discount,taxRate,roundMoney(taxCents/100),taxInclusive&&taxRate>0?1:0,total,effectivePaid,change,primaryMethod,status,notes,input.idempotencyKey??null,input.role??'cashier',input.managerApproved?1:0])
   for(const payment of payments)run(db,'INSERT INTO sale_payments(id,sale_id,method,amount) VALUES(?,?,?,?)',[uuid(),saleId,payment.method,payment.amount])
-  for(const line of merged.values()){const v=variantCache.get(line.variantId)!; run(db,`INSERT INTO sale_items(id,sale_id,variant_id,quantity,unit_price,unit_cost,total) VALUES(?,?,?,?,?,?,?)`,[uuid(),saleId,line.variantId,line.quantity,line.price,v.cost_price,roundMoney((Number.isFinite(Number(line.lineTotalCents)) ? Number(line.lineTotalCents)/100 : (line.lineTotal != null ? Number(line.lineTotal) : line.price*line.quantity)))]); if(status==='completed') applyStockDelta(db,{variantId:line.variantId,quantityChange:-line.quantity,type:'SALE',referenceType:'sale',referenceId:saleId})}
+  for(const line of merged.values()){const v=variantCache.get(line.variantId)!; run(db,`INSERT INTO sale_items(id,sale_id,variant_id,quantity,unit_price,unit_cost,total,unit,unit_factor) VALUES(?,?,?,?,?,?,?,?,?)`,[uuid(),saleId,line.variantId,line.quantity,line.price,v.cost_price,roundMoney((Number.isFinite(Number(line.lineTotalCents)) ? Number(line.lineTotalCents)/100 : (line.lineTotal != null ? Number(line.lineTotal) : line.price*line.quantity))),String(line.unit||'piece'),Math.max(1,Math.trunc(Number(line.factor)||1))]); if(status==='completed') applyStockDelta(db,{variantId:line.variantId,quantityChange:-line.quantity,type:'SALE',referenceType:'sale',referenceId:saleId})}
+  if(input.resumeDraftId&&input.resumeDraftId!==saleId){
+   const draft=query<any>(db,"SELECT id,user_id FROM sales WHERE id=? AND status='draft'",[input.resumeDraftId])[0]
+   if(!draft)throw new Error('المسودة المستأنفة لم تعد متاحة')
+   if(input.role==='cashier'&&draft.user_id!==input.userId)throw new Error('المسودة المستأنفة تخص بائعًا آخر')
+   run(db,"UPDATE sales SET status='voided',void_reason=? WHERE id=?",[status==='draft'?'تم استئنافها وإعادة تعليقها':'تم استئنافها وإتمامها',input.resumeDraftId])
+  }
   if(status==='completed'){
    if(receivable>0&&input.customerId){run(db,"UPDATE customers SET balance=balance+?,updated_at=datetime('now') WHERE id=?",[receivable,input.customerId]);addCustomerDebit(db,input.customerId,receivable,'sale',saleId,'مستحق من الفاتورة')}
    const cashPaid=payments.find(payment=>payment.method==='cash')?.amount||0
@@ -122,6 +134,7 @@ export async function voidSale(input:{userId:string;saleId:string;reason:string}
  return withTransaction(db=>{
   const sale=query<any>(db,'SELECT * FROM sales WHERE id=?',[input.saleId])[0]
   if(!sale) throw new Error('الفاتورة غير موجودة')
+  if(sale.source==='online') throw new Error('دي فاتورة طلب متجر إلكتروني — الإلغاء والتعديل والمرتجع يتم من طلب المتجر نفسه عشان المخزون والفلوس ما يتضاعفوش')
   if(sale.status!=='completed') throw new Error('يمكن إلغاء الفواتير المكتملة فقط')
   if(query(db,'SELECT 1 FROM sale_returns WHERE sale_id=? AND status=\'completed\' LIMIT 1',[input.saleId]).length) throw new Error('لا يمكن إلغاء فاتورة لها مرتجعات مسجلة')
   const items=query<any>(db,'SELECT * FROM sale_items WHERE sale_id=?',[input.saleId])
@@ -154,6 +167,7 @@ export async function editSale(input:EditSaleInput) {
   return withTransaction(db => {
     const sale = query<any>(db, 'SELECT * FROM sales WHERE id=?', [input.saleId])[0]
     if (!sale) throw new Error('الفاتورة غير موجودة')
+    if (sale.source === 'online') throw new Error('دي فاتورة طلب متجر إلكتروني — الإلغاء والتعديل والمرتجع يتم من طلب المتجر نفسه عشان المخزون والفلوس ما يتضاعفوش')
     if (sale.status !== 'completed') throw new Error('يمكن تعديل الفواتير المكتملة فقط')
     if (query(db,'SELECT 1 FROM sale_returns WHERE sale_id=? AND status=\'completed\' LIMIT 1',[input.saleId]).length) throw new Error('لا يمكن تعديل فاتورة لها مرتجعات مسجلة')
 

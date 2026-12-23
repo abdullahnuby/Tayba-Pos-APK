@@ -20,10 +20,12 @@ import { toast } from 'sonner'
 import { openNumericPad } from '@/components/numeric-pad'
 import { BarcodeScannerDialog } from '@/components/sections/sales/BarcodeScannerDialog'
 import {
-  decrementCount, effectiveActuals, findVariantByCode, incrementCount,
+  decrementCount, effectiveActuals, findVariantsByCode, incrementCount,
   removeCount, stocktakeApprovalItems, summarizeStocktake, type CountMap,
 } from '@/lib/barcode-stocktake'
 import { normalizeBarcodeCode } from '@/lib/barcode-scan'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { getSelectedBranchId } from '@/components/sellable/use-branches'
 
 interface Variant { id:string; sku:string; barcode?:string|null; size:string|null; color:string|null; quantity:number; costPrice?:number; minQuantity?:number; product?:{name:string} }
 interface Category { id:string; name:string }
@@ -50,36 +52,50 @@ export function StockAdjustmentsSection() {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [readerCode, setReaderCode] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [pendingScanIds, setPendingScanIds] = useState<string[]>([])
   const [clearOpen, setClearOpen] = useState(false)
   const readerRef = useRef<HTMLInputElement>(null)
   const audioRef = useRef<AudioContext|null>(null)
-  const sessionLoadedRef = useRef(false)
+  const loadedSessionKeyRef = useRef('')
+  const [selectedBranchId, setSelectedBranchId] = useState(() => getSelectedBranchId())
+  useEffect(() => {
+    const on = (e: Event) => setSelectedBranchId((e as CustomEvent<string>).detail || '')
+    window.addEventListener('kayan-selected-branch-changed', on)
+    return () => window.removeEventListener('kayan-selected-branch-changed', on)
+  }, [])
 
   const { data, isLoading } = useQuery<{items:Product[];total:number}>({ queryKey:['products-stocktake'], queryFn: async () => { const { fetchAllPages } = await import('@/lib/pagination'); return fetchAllPages<Product>('/api/products', { pageSize: 500 }) } })
   const { data: categories = [] } = useQuery<Category[]>({ queryKey:['categories'], queryFn: async () => { const j = await (await fetch('/api/categories')).json().catch(() => []); return Array.isArray(j) ? j : (Array.isArray(j?.items) ? j.items : []) } })
-  // The count session is stored per branch so a count started in one branch
-  // can never be approved against another branch's stock.
+  // The count session is stored per EFFECTIVE branch — the branch picked
+  // in the header switcher (which scopes the stock API calls), falling
+  // back to the user's home branch — so a count started in one branch can
+  // never be approved against another branch's stock. Switching branch
+  // mid-session loads that branch's saved count instead of carrying the
+  // previous branch's counts over.
   const { data: me } = useQuery<{user?:{branch_id?:string; branchId?:string}}>({ queryKey:['auth-me-stocktake'], queryFn: async () => { const r = await fetch('/api/auth/me'); return r.ok ? r.json() : {} } })
-  const branchKey = me?.user?.branch_id || me?.user?.branchId || 'local'
-  const sessionKey = `${SESSION_KEY}:${branchKey}`
+  const branchKey = (/^[0-9a-f-]{36}$/i.test(selectedBranchId) ? selectedBranchId : '')
+    || me?.user?.branch_id || me?.user?.branchId || (me ? 'local' : '')
+  const sessionKey = branchKey ? `${SESSION_KEY}:${branchKey}` : ''
 
   useEffect(() => {
-    if (!me || sessionLoadedRef.current) return
-    sessionLoadedRef.current = true
+    if (!sessionKey || loadedSessionKeyRef.current === sessionKey) return
+    loadedSessionKeyRef.current = sessionKey
+    setActual({}); setScanHistory([]); setLastScanId(null); setPendingScanIds([])
     try {
       const raw = localStorage.getItem(sessionKey)
-      if (!raw) return
-      const saved = JSON.parse(raw) as { scanned?: CountMap; unknownCodes?: Record<string,number> }
-      if (saved.scanned && Object.keys(saved.scanned).length) {
-        setScanned(saved.scanned)
-        setUnknownCodes(saved.unknownCodes || {})
-        toast.success('رجعنا جلسة عدّ الباركود المحفوظة على الجهاز ده')
-      }
-    } catch { /* a broken saved session must not block the page */ }
-  }, [me, sessionKey])
+      const saved = raw ? JSON.parse(raw) as { scanned?: CountMap; unknownCodes?: Record<string,number> } : null
+      setScanned(saved?.scanned || {})
+      setUnknownCodes(saved?.unknownCodes || {})
+      if (saved?.scanned && Object.keys(saved.scanned).length)
+        toast.success('رجعنا جلسة عدّ الباركود المحفوظة لفرعك الحالي')
+    } catch {
+      setScanned({}); setUnknownCodes({})
+      /* a broken saved session must not block the page */
+    }
+  }, [sessionKey])
 
   useEffect(() => {
-    if (!sessionLoadedRef.current) return
+    if (!sessionKey || loadedSessionKeyRef.current !== sessionKey) return
     try {
       if (Object.keys(scanned).length || Object.keys(unknownCodes).length)
         localStorage.setItem(sessionKey, JSON.stringify({ scanned, unknownCodes, savedAt: new Date().toISOString() }))
@@ -139,10 +155,18 @@ export function StockAdjustmentsSection() {
     } catch { /* sound is feedback only */ }
   }
 
+  function countVariant(variantId: string) {
+    setScanned(x => incrementCount(x, variantId))
+    setScanHistory(x => [...x, variantId])
+    setLastScanId(variantId)
+    beep(true)
+  }
+
   function handleScan(rawCode: string): boolean {
     const code = normalizeBarcodeCode(rawCode)
     if (!code) return false
-    const found = findVariantByCode(variants, code)
+    const matches = findVariantsByCode(variants, code)
+    const found = matches[0]
     if (!found) {
       setUnknownCodes(x => ({ ...x, [code]: (x[code] || 0) + 1 }))
       beep(false)
@@ -150,10 +174,15 @@ export function StockAdjustmentsSection() {
       toast.error(`اتقرأ الباركود ${code} بس مش موجود في منتجات الفرع — ما اتعدّش`)
       return false
     }
-    setScanned(x => incrementCount(x, found.id))
-    setScanHistory(x => [...x, found.id])
-    setLastScanId(found.id)
-    beep(true)
+    if (matches.length > 1) {
+      // Shared factory barcode: never credit the first size — the counter
+      // picks the size/color of the piece in hand.
+      setPendingScanIds(matches.map(m => m.id))
+      setScannerOpen(false)
+      beep(true)
+      return true
+    }
+    countVariant(found.id)
     return true
   }
 
@@ -392,6 +421,30 @@ export function StockAdjustmentsSection() {
         </div>
       </CardContent>
     </Card>
+
+    <Dialog open={pendingScanIds.length > 1} onOpenChange={open => { if (!open) setPendingScanIds([]) }}>
+      <DialogContent className="w-[calc(100vw-1rem)] max-w-xl rounded-3xl p-4">
+        <DialogHeader>
+          <DialogTitle>اختيار المقاس/اللون اللي في إيدك</DialogTitle>
+          <DialogDescription>الباركود ده مشترك بين مقاسات/ألوان — القطعة هتتعدّ على اللي تختاره بس.</DialogDescription>
+        </DialogHeader>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {variants.filter(v => pendingScanIds.includes(v.id)).map(v => (
+            <button
+              key={v.id}
+              type="button"
+              onClick={() => { countVariant(v.id); setPendingScanIds([]) }}
+              className="min-h-28 rounded-3xl border p-4 text-right transition active:scale-[.98] hover:border-primary/60 hover:bg-primary/5"
+            >
+              <div className="font-black">{v.size || 'مقاس عام'}</div>
+              <div className="mt-1 text-sm text-muted-foreground">{v.color || 'لون عام'}</div>
+              <div className="mt-1 truncate text-xs text-muted-foreground">{v.productName} · {v.sku}</div>
+              <div className="mt-3 text-sm font-black text-primary">دفتري {v.quantity} · اتعدّ {scanned[v.id] || 0}</div>
+            </button>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <BarcodeScannerDialog
       open={scannerOpen}

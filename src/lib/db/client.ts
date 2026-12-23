@@ -267,6 +267,8 @@ export async function getDb(): Promise<SqlDatabase> {
   addColumn('sales', 'tax_inclusive', 'INTEGER NOT NULL DEFAULT 0')
   addColumn('sales', 'delivery_fee', 'REAL NOT NULL DEFAULT 0')
   addColumn('sales', 'source', "TEXT NOT NULL DEFAULT 'pos'")
+  addColumn('sale_items', 'unit', "TEXT NOT NULL DEFAULT 'piece'")
+  addColumn('sale_items', 'unit_factor', 'INTEGER NOT NULL DEFAULT 1')
   addColumn('expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'")
   addColumn('recurring_expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'")
   addColumn('owner_transactions', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'")

@@ -161,7 +161,9 @@ CREATE TABLE IF NOT EXISTS sale_items (
   quantity INTEGER NOT NULL CHECK (quantity > 0),
   unit_price REAL NOT NULL,
   unit_cost REAL NOT NULL,
-  total REAL NOT NULL
+  total REAL NOT NULL,
+  unit TEXT NOT NULL DEFAULT 'piece',
+  unit_factor INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
 

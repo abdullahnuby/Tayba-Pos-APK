@@ -1,7 +1,7 @@
 // Sales (POS invoices), sale returns, register sessions (shifts), and cash drawer movements.
 import { getDb, query, run } from '../../db/client'
 import { completeSale } from '../../services/salesService'
-import { returnSale } from '../../services/returnsService'
+import { returnSale, localLaterPayments, localPriorRefunds } from '../../services/returnsService'
 import { openSession, closeSession } from '../../repositories/registerSessions'
 import { addCashMovement } from '../../repositories/cashMovements'
 import { jsonResponse, body, verifyPin, serializeSaleById, pageParams, pageMeta, type RouteCtx } from '../shared'
@@ -46,13 +46,13 @@ if(p==='/register-sessions' && method==='GET'){const db=await getDb();const scop
   if(p==='/register-sessions' && method==='POST'){const b=await body(req);const db=await getDb();const pinErr=await checkOwnPin(db,user!.id,String(b.pin||''));if(pinErr)return pinErr;return jsonResponse(await openSession(user!.id,Number(b.openingFloat||0)),201)}
   if(p==='/register-sessions' && method==='PATCH'){const b=await body(req);const db=await getDb();const session=query<any>(db,'SELECT user_id FROM register_sessions WHERE id=?',[b.sessionId])[0];if(!session)return jsonResponse({error:'الوردية غير موجودة'},404);if(user!.role==='cashier'&&session.user_id!==user!.id)return jsonResponse({error:'لا تملك صلاحية هذه الوردية'},403);const pinErr=await checkOwnPin(db,user!.id,String(b.pin||''));if(pinErr)return pinErr;return jsonResponse(await closeSession(String(b.sessionId),Number(b.closingFloat||0)))}
   if(p==='/sales' && method==='POST'){const b=await body(req);let rs=b.registerSessionId; if(!rs){const db=await getDb();rs=query<any>(db,"SELECT id FROM register_sessions WHERE user_id=? AND status='open' ORDER BY opened_at DESC LIMIT 1",[user!.id])[0]?.id} if (b.managerApproved) { const db=await getDb(); const managerName=String(b.managerUsername||'').trim(); const managerPin=String(b.managerPin||''); const pinErr=await checkManagerPin(db,managerName,managerPin); if(pinErr)return pinErr }
-    const saved=await completeSale({userId:user!.id,registerSessionId:String(rs||''),customerId:b.customerId||null,cart:(b.items||[]).map((x:any)=>({variantId:x.variantId,name:x.name||'',sku:x.sku||'',price:Number(x.unitPrice ?? x.price ?? 0),quantity:Number(x.quantity||0),lineTotal:x.lineTotal == null ? undefined : Number(x.lineTotal),lineTotalCents:x.lineTotalCents == null ? undefined : Number(x.lineTotalCents),unit:x.unit||'piece',factor:Number(x.factor)||1})),discount:Number(b.discount||0),paid:Number(b.paid||0),paymentMethod:b.paymentMethod||'cash',payments:Array.isArray(b.payments)?b.payments.map((x:any)=>({method:x.method,amount:Number(x.amount||0)})):undefined,notes:b.notes,role:user!.role,managerApproved:!!b.managerApproved,status:b.status==='draft'?'draft':'completed',date:b.date,idempotencyKey:b.idempotencyKey || req.headers.get('Idempotency-Key') || undefined}); const saleDb=await getDb(); const fullSale=serializeSaleById(saleDb,saved.id,['admin','manager'].includes(user!.role)); if(!fullSale)return jsonResponse({error:'تم حفظ الفاتورة لكن تعذر تحميل تفاصيلها'},500); return jsonResponse(fullSale)}
+    const saved=await completeSale({userId:user!.id,registerSessionId:String(rs||''),customerId:b.customerId||null,cart:(b.items||[]).map((x:any)=>({variantId:x.variantId,name:x.name||'',sku:x.sku||'',price:Number(x.unitPrice ?? x.price ?? 0),quantity:Number(x.quantity||0),lineTotal:x.lineTotal == null ? undefined : Number(x.lineTotal),lineTotalCents:x.lineTotalCents == null ? undefined : Number(x.lineTotalCents),unit:x.unit||'piece',factor:Number(x.factor)||1})),discount:Number(b.discount||0),paid:Number(b.paid||0),paymentMethod:b.paymentMethod||'cash',payments:Array.isArray(b.payments)?b.payments.map((x:any)=>({method:x.method,amount:Number(x.amount||0)})):undefined,notes:b.notes,role:user!.role,managerApproved:!!b.managerApproved,status:b.status==='draft'?'draft':'completed',date:b.date,resumeDraftId:b.resumeDraftId||undefined,idempotencyKey:b.idempotencyKey || req.headers.get('Idempotency-Key') || undefined}); const saleDb=await getDb(); const fullSale=serializeSaleById(saleDb,saved.id,['admin','manager'].includes(user!.role)); if(!fullSale)return jsonResponse({error:'تم حفظ الفاتورة لكن تعذر تحميل تفاصيلها'},500); return jsonResponse(fullSale)}
   const salem=p.match(/^\/sales\/([^/]+)$/);if(salem&&method==='GET'){
     const db=await getDb()
     const s=query<any>(db,'SELECT * FROM sales WHERE id=?',[salem[1]])[0]
     if(!s)return jsonResponse({error:'not found'},404)
     if(user!.role==='cashier'&&s.user_id!==user!.id)return jsonResponse({error:'لا تملك صلاحية هذه الفاتورة'},403)
-    const items=query<any>(db,`SELECT i.id,i.sale_id,i.variant_id,i.quantity,i.unit_price,i.unit_cost,i.total,
+    const items=query<any>(db,`SELECT i.id,i.sale_id,i.variant_id,i.quantity,i.unit_price,i.unit_cost,i.total,i.unit,i.unit_factor,
       v.sku,v.size,v.color,p.name product_name
       FROM sale_items i
       JOIN product_variants v ON v.id=i.variant_id
@@ -62,6 +62,8 @@ if(p==='/register-sessions' && method==='GET'){const db=await getDb();const scop
         saleId:r.sale_id,
         variantId:r.variant_id,
         quantity:Number(r.quantity||0),
+        unit:r.unit||'piece',
+        factor:Number(r.unit_factor||1),
         unitPrice:Number(r.unit_price||0),
         unitCost:Number(r.unit_cost||0),
         total:Number(r.total||0),
@@ -99,7 +101,7 @@ if(p==='/register-sessions' && method==='GET'){const db=await getDb();const scop
         quantity: Number(r.quantity || 0),
       })
     }
-    return jsonResponse({...s,invoiceNo:s.invoice_no,paymentMethod:s.payment_method,subtotal:Number(s.subtotal||0),discount:Number(s.discount||0),total:Number(s.total||0),paid:Number(s.paid||0),payments,items,returns:[...returnsById.values()],customer:customer?{name:customer.name,phone:customer.phone||null,balance:Number(customer.balance||0)}:null})
+    return jsonResponse({...s,invoiceNo:s.invoice_no,paymentMethod:s.payment_method,subtotal:Number(s.subtotal||0),discount:Number(s.discount||0),total:Number(s.total||0),paid:Number(s.paid||0),payments,laterPayments:localLaterPayments(db,s),priorRefunds:localPriorRefunds(db,s.id),items,returns:[...returnsById.values()],customer:customer?{name:customer.name,phone:customer.phone||null,balance:Number(customer.balance||0)}:null})
   }
   if(p==='/sale-returns'&&method==='GET'){
     if(user!.role==='cashier')return jsonResponse({error:'الكاشير لا يملك صلاحية المرتجعات'},403)

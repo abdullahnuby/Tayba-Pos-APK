@@ -219,14 +219,12 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
 
     ;(async () => {
       try {
-        const {
-          BarcodeFormat,
-          BinaryBitmap,
-          DecodeHintType,
-          HybridBinarizer,
-          MultiFormatReader,
-          RGBLuminanceSource,
-        } = await import('@zxing/library')
+        // ZXing is precached for offline, but if its chunk still cannot
+        // load (old SW cache), native BarcodeDetector alone must keep
+        // scanning instead of the whole camera failing before it opens.
+        const NativeDetectorCtor = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor }).BarcodeDetector
+        const zxing = await import('@zxing/library').catch(() => null)
+        if (!zxing && !NativeDetectorCtor) throw new Error('barcode decoder unavailable')
         const stream = await openCameraStream()
         if (cancelled) {
           stream.getTracks().forEach(track => track.stop())
@@ -251,20 +249,20 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
           if (await applyAdvanced(track, { zoom: initial })) setZoom(initial)
         }
 
-        const formats = [
-          BarcodeFormat.EAN_13,
-          BarcodeFormat.UPC_A,
-          BarcodeFormat.EAN_8,
-          BarcodeFormat.UPC_E,
-          BarcodeFormat.CODE_128,
-          BarcodeFormat.CODE_39,
-          BarcodeFormat.ITF,
-        ]
         const makeReader = (tryHarder: boolean) => {
+          if (!zxing) return null
           const hints = new Map()
-          hints.set(DecodeHintType.POSSIBLE_FORMATS, formats)
-          if (tryHarder) hints.set(DecodeHintType.TRY_HARDER, true)
-          const reader = new MultiFormatReader()
+          hints.set(zxing.DecodeHintType.POSSIBLE_FORMATS, [
+            zxing.BarcodeFormat.EAN_13,
+            zxing.BarcodeFormat.UPC_A,
+            zxing.BarcodeFormat.EAN_8,
+            zxing.BarcodeFormat.UPC_E,
+            zxing.BarcodeFormat.CODE_128,
+            zxing.BarcodeFormat.CODE_39,
+            zxing.BarcodeFormat.ITF,
+          ])
+          if (tryHarder) hints.set(zxing.DecodeHintType.TRY_HARDER, true)
+          const reader = new zxing.MultiFormatReader()
           reader.setHints(hints)
           return reader
         }
@@ -275,8 +273,8 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
         const canvas = document.createElement('canvas')
         const context = canvas.getContext('2d', { willReadFrequently: true })
 
-        const tryDecode = (crop: ScanCrop, maxWidth: number, whiten: boolean, reader: InstanceType<typeof MultiFormatReader>) => {
-          if (!context) return
+        const tryDecode = (crop: ScanCrop, maxWidth: number, whiten: boolean, reader: ReturnType<typeof makeReader>) => {
+          if (!context || !zxing || !reader) return
           // Never upscale: a small crop decoded at native size is faster and
           // no less readable than the same pixels stretched to 960px.
           const targetWidth = Math.min(maxWidth, crop.width)
@@ -288,13 +286,13 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
           context.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, targetWidth, targetHeight)
           const image = context.getImageData(0, 0, targetWidth, targetHeight)
           const luminances = rgbaToLuminances(image.data, targetWidth, targetHeight, whiten)
-          const bitmap = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(luminances, targetWidth, targetHeight)))
+          const bitmap = new zxing.BinaryBitmap(new zxing.HybridBinarizer(new zxing.RGBLuminanceSource(luminances, targetWidth, targetHeight)))
           finish(reader.decode(bitmap).getText())
         }
 
         let attempt = 0
         const decodeFrame = () => {
-          if (cancelled) return
+          if (cancelled || !fastReader) return // native-only mode
           if (doneRef.current) {
             // Continuous mode: a scan just landed and is being shown.
             // Keep the loop alive so the next piece can be read without
@@ -342,7 +340,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
         // Native BarcodeDetector (Chrome/Android/desktop) decodes in
         // hardware-accelerated code and usually beats ZXing; Safari does not
         // expose it, so iPhone simply keeps the ZXing loop above.
-        const NativeDetector = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor }).BarcodeDetector
+        const NativeDetector = NativeDetectorCtor
         if (NativeDetector) {
           void (async () => {
             try {

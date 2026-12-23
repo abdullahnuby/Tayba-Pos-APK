@@ -48,10 +48,28 @@ export function getOfflineScope(): OfflineScope | null {
  * Pre-scoping legacy sales are claimed once by the first scoped login
  * (the device's existing shop); after that, unscoped entries quarantine.
  */
+const UUID_RE = /^[0-9a-f-]{36}$/i
+
+/** Branch the catalog cache must be scoped to: the manager's selected
+ *  branch (persisted across reopen), not the user's home branch. Scoping
+ *  to the home branch on reopen hid the selected branch's primed catalog
+ *  (scope mismatch) until the next online prime. Cashiers never select. */
+export function catalogScopeFor(scope: OfflineScope | null, selectedBranchId?: string | null): OfflineScope | null {
+  if (!scope) return null
+  let selected = selectedBranchId
+  if (selected === undefined) {
+    try { selected = localStorage.getItem('kayan-selected-branch-v1') || '' } catch { selected = '' }
+  }
+  if (scope.role !== 'cashier' && selected && UUID_RE.test(selected)) {
+    return { ...scope, branchId: selected }
+  }
+  return scope
+}
+
 export function setOfflineScope(scope: OfflineScope | null): void {
   currentScope = scope
   saleQueue.setScope(scope)
-  catalogCache.setScope(scope)
+  catalogCache.setScope(catalogScopeFor(scope))
   if (scope && (scope.organizationId || scope.userId)) {
     try {
       if (!localStorage.getItem(LEGACY_CLAIMED_KEY)) {
@@ -114,6 +132,8 @@ export function enqueueOfflineSale(input: OfflineSaleInput & { idempotencyKey: s
     const sameMeta =
       existing.payload.paymentMethod === (input.paymentMethod ?? 'cash') &&
       existing.payload.discount === (input.discount ?? 0) &&
+      (existing.payload.taxRate ?? null) === (input.taxRate ?? null) &&
+      Boolean(existing.payload.taxInclusive) === Boolean(input.taxInclusive) &&
       existing.payload.customerId === (input.customerId ?? null) &&
       existing.payload.shiftId === (input.shiftId ?? null) &&
       (existing.payload.branchId ?? null) === (input.branchId ?? null) &&
@@ -144,9 +164,24 @@ export async function primeCatalogCache(force = false): Promise<{ ok: boolean; p
     // silently stops at 1000 products makes the rest unsellable offline.
     const { fetchAllPages } = await import('../../lib/pagination')
     const { items } = await fetchAllPages<any>(`/api/products?x=1${branchParam}`, { pageSize: 500 })
+    // VAT terms ride with the catalog: an offline/emergency sale must
+    // charge and queue the same tax the server applies at sync.
+    let tax: { rate: number; inclusive: boolean } | null = null
+    try {
+      const settingsRes = await fetch('/api/store-settings')
+      if (settingsRes.ok) {
+        const settings = await settingsRes.json()
+        const enabled = String(settings?.vatEnabled) === 'true'
+        tax = {
+          rate: enabled ? Math.max(0, Math.min(100, Number(settings?.vatRate) || 0)) : 0,
+          inclusive: String(settings?.vatInclusive) === 'true',
+        }
+      }
+    } catch { /* keep previous terms below */ }
+    if (!tax) tax = catalogCache.load({ allowStale: true })?.tax ?? null
     const scope = currentScope ? { ...currentScope, branchId: branchId || currentScope.branchId || null } : null
     catalogCache.setScope(scope)
-    const { snapshot } = catalogCache.save(items, scope)
+    const { snapshot } = catalogCache.save(items, scope, tax)
     notify()
     return { ok: true, productCount: snapshot.productCount, variantCount: snapshot.variantCount }
   } catch (e) {
@@ -196,6 +231,15 @@ export function installOfflineRuntime(): () => void {
     void syncNow()
   }
   window.addEventListener('online', onOnline)
+  // Manager switched branch: re-scope the catalog immediately (the old
+  // branch's snapshot must not serve) and prime the new branch while online.
+  const onBranchChanged = (event: Event) => {
+    const id = (event as CustomEvent<string>).detail || ''
+    catalogCache.setScope(catalogScopeFor(currentScope, id))
+    notify()
+    if (navigator.onLine) void primeCatalogCache()
+  }
+  window.addEventListener('kayan-selected-branch-changed', onBranchChanged)
   // Background: prime when stale + attempt sync of anything due.
   const kick = window.setTimeout(() => {
     void primeCatalogCache()
@@ -208,6 +252,7 @@ export function installOfflineRuntime(): () => void {
     installed = false
     uninstallErrors()
     window.removeEventListener('online', onOnline)
+    window.removeEventListener('kayan-selected-branch-changed', onBranchChanged)
     window.clearTimeout(kick)
     window.clearInterval(interval)
   }

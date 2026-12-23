@@ -76,4 +76,40 @@ describe('local parties security', () => {
       .marketing_consent).toBe(0)
     expect((await call('GET', '/suppliers', cashier)).status).toBe(403)
   })
+
+  it('name search returns only matches for cashier and manager', async () => {
+    const { db } = await seedBasics()
+    for (const [name, phone] of [['سارة أحمد', '01001110001'], ['منى خالد', '01001110002'], ['هبة سامي', '01001110003']]) {
+      run(db, 'INSERT INTO customers(id,name,phone,phone_normalized) VALUES(?,?,?,?)',
+        [uuid(), name, phone, phone])
+    }
+    const cashierFound = await call('GET', `/customers?q=${encodeURIComponent('سارة')}`, cashier)
+    expect(cashierFound.data.map((c: any) => c.name)).toEqual(['سارة أحمد'])
+    const managerFound = await call('GET', `/customers?q=${encodeURIComponent('منى')}`, manager)
+    expect(managerFound.data.map((c: any) => c.name)).toEqual(['منى خالد'])
+    const wild = await call('GET', '/customers?q=%25%25', cashier)
+    expect(wild.data).toEqual([])
+  })
+
+  it('customer-asked groups Arabic variants; cashier sees no phones', async () => {
+    await seedBasics()
+    await call('POST', '/customer-requests', cashier,
+      { query: 'بيجامة قطيفة', size: 'XL', customerName: 'سارة', customerPhone: '01001234567' })
+    await call('POST', '/customer-requests', cashier,
+      { query: 'بيجامه قطيفه', size: 'xl', customerName: 'منى', customerPhone: '01009998877' })
+    await call('POST', '/customer-requests', cashier,
+      { query: 'شراب أطفال ٨', customerPhone: '01007776655' })
+    await call('POST', '/customer-requests', cashier,
+      { query: 'شراب اطفال 8', customerPhone: '01007776655' })
+    const mgr = await call('GET', '/customer-requests', manager)
+    expect(mgr.data.items).toHaveLength(2)
+    const group = mgr.data.items.find((i: any) => i.requests === 2 && i.customers.length === 2)
+    expect(group).toBeTruthy()
+    expect(group.customers.map((c: any) => c.phone).sort())
+      .toEqual(['01001234567', '01009998877'])
+    const cashierView = await call('GET', '/customer-requests', cashier)
+    expect(cashierView.data.items).toHaveLength(2)
+    for (const item of cashierView.data.items) expect(item.customers).toEqual([])
+    expect(JSON.stringify(cashierView.data)).not.toContain('01001234567')
+  })
 })

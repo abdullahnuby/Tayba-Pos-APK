@@ -138,7 +138,9 @@ export function checkoutQueueBlocker(
     ? money(allocations.filter(payment => payment.method !== 'cash')
         .reduce((sum, payment) => sum + money(payment.amount), 0))
     : (paymentMethod === 'card' || paymentMethod === 'transfer') ? paidTotal : 0
-  if (nonCash > total || (allocations && paidTotal > total)) {
+  // Cash may overpay in a split payment too — the excess is the
+  // customer's change, recorded at sync. Only card/transfer are capped.
+  if (nonCash > total) {
     return 'المدفوع بالبطاقة/التحويل أكبر من الإجمالي — صحّح المبلغ قبل الحفظ'
   }
   if (paidTotal < total && !payload.customerId) {
@@ -164,9 +166,14 @@ export function offlineInputFromCheckout(
       quantity: i.quantity,
       unitPrice: i.unitPrice,
       ...(i.factor && i.factor > 1 ? { factor: i.factor } : {}),
+      ...(typeof i.unit === 'string' && i.unit ? { unit: i.unit } : {}),
     })),
     discount: money(payload.discount),
-    ...(payload.taxRate ? { taxRate: payload.taxRate, taxInclusive: Boolean(payload.taxInclusive) } : {}),
+    // Keep an explicit 0: no-VAT terms the customer paid under must not
+    // turn into "unknown" and get shop VAT added at sync.
+    ...(payload.taxRate != null && Number.isFinite(Number(payload.taxRate))
+      ? { taxRate: Math.max(0, Math.min(100, Number(payload.taxRate))), taxInclusive: Boolean(payload.taxInclusive) }
+      : {}),
     note: 'بيع نقطة بيع — اتحفظ أوفلاين بعد فشل الشبكة',
   }
 }

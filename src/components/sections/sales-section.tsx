@@ -64,6 +64,7 @@ import { getSelectedBranchId } from '@/components/sellable/use-branches'
 import { stableIdempotencyKey } from '@/lib/idempotency'
 import { catalogCache, enqueueOfflineSale, getOfflineScope } from '@/components/sellable/offline-runtime'
 import { loadOfflineShift, saveOfflineShift } from '@/lib/offline/session'
+import { cartDraftKey, loadCartDraft, saveCartDraft } from '@/lib/offline/cart-draft'
 
 function normalizePaymentMethod(value: string | null | undefined, fallback: PaymentMethod): PaymentMethod {
   return value === 'cash' || value === 'card' || value === 'transfer' || value === 'credit' ? value : fallback
@@ -130,7 +131,48 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
    */
   const [pendingSalePayload, setPendingSalePayload] = useState<Record<string, unknown> | null>(null)
   const [resumedDraftId, setResumedDraftId] = useState<string | null>(null)
-  const [cartIdemKey, setCartIdemKey] = useState(() => crypto.randomUUID())
+  const [cartIdemKey, setCartIdemKey] = useState<string>(() => crypto.randomUUID())
+
+  // Cart draft survives navigation/refresh, scoped to org+user+branch so
+  // a shared device never hands one cashier's cart to the next.
+  const [selectedBranchId, setSelectedBranchIdState] = useState(() => getSelectedBranchId())
+  useEffect(() => {
+    const onBranch = (event: Event) => setSelectedBranchIdState((event as CustomEvent<string>).detail || '')
+    window.addEventListener('kayan-selected-branch-changed', onBranch)
+    return () => window.removeEventListener('kayan-selected-branch-changed', onBranch)
+  }, [])
+  const draftScope = {
+    organizationId: user.organizationId ?? user.organization_id ?? null,
+    userId: user.id,
+    branchId: (user.role !== 'cashier' && selectedBranchId)
+      || user.branchId || user.branch_id || null,
+  }
+  const draftScopeKey = cartDraftKey(draftScope)
+  const skipNextCartSaveRef = useRef(true)
+  useEffect(() => {
+    const draft = loadCartDraft(draftScope)
+    skipNextCartSaveRef.current = true
+    setCart(draft?.cart ?? [])
+    setDiscount(draft?.discount ?? 0)
+    setCustomerId(draft?.customerId ?? '')
+    setPickedCustomer(draft?.pickedCustomer
+      ? { id: draft.pickedCustomer.id, name: draft.pickedCustomer.name, phone: draft.pickedCustomer.phone ?? null }
+      : null)
+    setResumedDraftId(draft?.resumedDraftId ?? null)
+    setCartIdemKey(draft?.cartIdemKey || crypto.randomUUID())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftScopeKey])
+  useEffect(() => {
+    if (skipNextCartSaveRef.current) { skipNextCartSaveRef.current = false; return }
+    saveCartDraft(draftScope, {
+      cart, discount, customerId,
+      pickedCustomer: pickedCustomer
+        ? { id: pickedCustomer.id, name: pickedCustomer.name, phone: pickedCustomer.phone ?? null }
+        : null,
+      cartIdemKey, resumedDraftId,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftScopeKey, cart, discount, customerId, pickedCustomer, cartIdemKey, resumedDraftId])
 
 
   interface OpenShift {
@@ -209,7 +251,14 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           category: p.categoryId ? { id: p.categoryId, name: p.categoryName || '' } : null,
           variants: p.variants.map(v => ({
             id: v.id, sku: v.sku, barcode: v.barcode, size: v.size, color: v.color,
-            sellPrice: v.sellPrice, quantity: v.quantity,
+            // Cache stores per-piece price; POS prices by sale unit.
+            sellPrice: v.sellPrice * (v.saleUnitFactor || 1),
+            saleUnit: v.saleUnit ?? null,
+            saleUnitFactor: v.saleUnitFactor || 1,
+            quarterDozenPrice: v.quarterDozenPrice ?? null,
+            halfDozenPrice: v.halfDozenPrice ?? null,
+            dozenPrice: v.dozenPrice ?? null,
+            quantity: v.quantity,
             product: { id: p.id, name: p.name },
           })),
         }))
@@ -238,7 +287,25 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
   const deviceSettings = useQuery<Record<string, string>>({
     queryKey: ['device-settings'],
-    queryFn: async () => (await fetch('/api/store-settings')).json(),
+    queryFn: async () => {
+      try {
+        const r = await fetch('/api/store-settings')
+        if (!r.ok) throw new Error('settings')
+        return await r.json()
+      } catch {
+        // Offline: VAT terms primed with the catalog cache, so the total
+        // shown/charged offline matches what sync applies later.
+        const tax = catalogCache.load({ allowStale: true })?.tax
+        if (tax) {
+          return {
+            vatEnabled: tax.rate > 0 ? 'true' : 'false',
+            vatRate: String(tax.rate),
+            vatInclusive: String(tax.inclusive),
+          }
+        }
+        return {}
+      }
+    },
     staleTime: 60000,
   })
 
@@ -688,8 +755,10 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       customerId: customerId || undefined,
       date: status === 'completed' && historical && user.role !== 'cashier' ? saleDate : undefined,
       discount: roundMoney(discount),
-      taxRate: vatRate || undefined,
-      taxInclusive: vatInclusive || undefined,
+      // Explicit even when 0: queued offline, "absent" meant sync fell
+      // back to shop VAT and added it over the paid total.
+      taxRate: vatRate,
+      taxInclusive: vatInclusive,
       paid: safePaid,
       payments: allocations,
       paymentMethod: status === 'draft' ? 'cash' : (primary || 'credit'),
@@ -707,7 +776,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         lineTotalCents: Math.max(0, Math.round(i.price * i.quantity * 100)),
         lineTotal: roundMoney(i.price * i.quantity),
       })),
-      resumeDraftId: status === 'completed' ? (resumedDraftId || undefined) : undefined,
+      resumeDraftId: resumedDraftId || undefined,
     }
     // Same cart + same payload retries with the same key (no duplicate
     // invoice after a network failure); editing the cart changes the key.
@@ -731,25 +800,47 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       const next: CartItem[] = (j.items || []).map((item: any) => {
         const variantId = item.variant_id || item.variantId
         const v = products.flatMap(p => p.variants).find(x => x.id === variantId)
-
+        // A held dozen resumes as a dozen: quantity in packs and the exact
+        // pack price from the stored line total — never 12 pieces repriced
+        // at the piece price.
+        let factor = Math.max(1, Math.trunc(Number(item.factor ?? item.unit_factor) || 1))
+        const pieces = Number(item.quantity || 0)
+        // Drafts held before unit/factor were stored: infer the pack from
+        // an exact pack-price line total so they resume at the pack price.
+        if (factor === 1 && v && pieces > 1) {
+          const pack = ([[12, v.dozenPrice], [6, v.halfDozenPrice], [3, v.quarterDozenPrice]] as const)
+            .find(([f, price]) => price && pieces % f === 0
+              && Math.abs(Number(item.total) - Number(price) * (pieces / f)) < 0.01
+              && Math.abs(Number(price) - Number(v.sellPrice) * f) > 0.01)
+          if (pack) factor = pack[0]
+        }
+        const packs = factor > 1 && pieces % factor === 0 ? pieces / factor : pieces
+        const lineTotal = Number(item.total)
+        const packPrice = Number.isFinite(lineTotal) && packs > 0
+          ? Math.round((lineTotal / packs) * 100) / 100
+          : Number(item.unit_price ?? item.unitPrice ?? v?.sellPrice ?? 0) * factor
+        const unit = item.unit && item.unit !== 'piece' ? item.unit
+          : factor === 12 ? 'dozen' : factor === 6 ? 'half_dozen'
+            : factor === 3 ? 'quarter_dozen' : (item.unit || 'piece')
         return {
           variantId,
           name: item.product_name || item.variant?.product?.name || v?.product?.name || 'صنف',
           sku: item.sku || v?.sku || '',
           size: item.size ?? v?.size ?? null,
           color: item.color ?? v?.color ?? null,
-          price: Number(item.unit_price ?? item.unitPrice ?? v?.sellPrice ?? 0),
-          quantity: Number(item.quantity || 0),
+          price: packPrice,
+          quantity: packs,
           max: Number(v?.quantity ?? 0),
-          unit: item.unit || 'piece',
-          factor: Number(item.factor) || 1,
+          unit,
+          factor,
+          packLabel: factor === 12 ? 'دستة' : factor === 6 ? 'نصف دستة' : factor === 3 ? 'ربع دستة' : undefined,
         }
       })
 
       setCart(next)
       setResumedDraftId(s.id)
       setCartIdemKey(crypto.randomUUID())
-      setCustomerId(j.customer_id || '')
+      setCustomerId(j.customerId || j.customer_id || '')
       setDiscount(Number(j.discount || 0))
       setPaymentMethod('cash')
       setPaid(0)
@@ -799,8 +890,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     const nonCashCents = payments.filter(payment => payment.method !== 'cash')
       .reduce((sum, payment) => sum + moneyCents(payment.amount), 0)
     if (nonCashCents > totalCents) return toast.error('البطاقة/التحويل أكبر من إجمالي الفاتورة')
-    if (paidCents > totalCents) return toast.error('المستلم أكبر من إجمالي الفاتورة — الباقي يرجع للعميل نقدًا')
-    if (paidCents < totalCents && !customerId) {
+    const keptCents = Math.min(paidCents, totalCents)
+    if (keptCents < totalCents && !customerId) {
       return toast.error('الدفع الجزئي/الآجل يحتاج اختيار عميل عشان المتبقي يتسجل عليه')
     }
 

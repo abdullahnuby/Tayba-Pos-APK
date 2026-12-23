@@ -165,8 +165,10 @@ describe('accounts package', () => {
   it('14: delivered online order becomes a sale + treasury cash without double stock deduction', async () => {
     const before = await call('GET', '/api/products?q=AC-001')
     const qtyBefore = before.data.items[0].variants[0].quantity
+    const shop = await call('GET', '/api/shop/accounts-test', undefined, false)
     const order = await call('POST', '/api/shop/accounts-test/orders', {
       customerName: 'عميلة', customerPhone: '01001234567', fulfillment: 'pickup',
+      pickupBranchKey: shop.data.branches[0].key,
       items: [{ variantId, quantity: 2 }], idempotencyKey: 'acc-order-1',
     }, false)
     expect(order.status).toBe(201)

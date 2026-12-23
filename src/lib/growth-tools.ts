@@ -213,11 +213,16 @@ export function previewCatalog(
   rows: CatalogDraftRow[],
   existing: ExistingVariantRef[],
 ): CatalogPreviewRow[] {
-  const existingBarcodes = new Set(existing.map(e => String(e.barcode || '').trim()).filter(Boolean))
+  const existingByBarcode = new Map<string, ExistingVariantRef[]>()
+  for (const e of existing) {
+    const bc = String(e.barcode || '').trim()
+    if (bc) existingByBarcode.set(bc, [...(existingByBarcode.get(bc) || []), e])
+  }
   const existingSkus = new Set(existing.map(e => String(e.sku || '').trim().toLowerCase()).filter(Boolean))
   const existingKeys = new Set(existing.map(e =>
     `${normKey(e.productName)}|${normKey(e.size || '')}|${normKey(e.color || '')}`))
   const seenInFile = new Map<string, number>()
+  const barcodeProductInFile = new Map<string, string>()
 
   return rows.map(row => {
     const issues: string[] = []
@@ -239,8 +244,15 @@ export function previewCatalog(
     if (!row.barcode.trim() && !row.sku.trim()) issues.push('هيتولد باركود داخلي تلقائيًا')
 
     const key = `${normKey(row.productName)}|${normKey(row.size)}|${normKey(row.color)}`
+    // Shared factory barcode: a new size/color of the same product is not
+    // a duplicate; the same size/color, or another product, is.
+    const barcodeDup = row.barcode.trim() !== '' &&
+      (existingByBarcode.get(row.barcode.trim()) || []).some(e =>
+        normKey(e.productName) !== normKey(row.productName) ||
+        (normKey(e.size || '') === normKey(row.size) &&
+          normKey(e.color || '') === normKey(row.color)))
     const dupExisting =
-      (row.barcode.trim() !== '' && existingBarcodes.has(row.barcode.trim())) ||
+      barcodeDup ||
       (row.sku.trim() !== '' && existingSkus.has(row.sku.trim().toLowerCase())) ||
       (row.productName.trim() !== '' && existingKeys.has(key))
     if (dupExisting) issues.push('موجود أصلًا في المحل — هيتخطى عشان ما يتكررش')
@@ -249,9 +261,13 @@ export function previewCatalog(
     if (row.productName.trim() && seen > 0) block('مكرر داخل الملف نفسه')
     seenInFile.set(key, seen + 1)
     if (row.barcode.trim()) {
-      const bcKey = `bc:${row.barcode.trim()}`
-      if ((seenInFile.get(bcKey) || 0) > 0) block('باركود مكرر داخل الملف')
-      seenInFile.set(bcKey, (seenInFile.get(bcKey) || 0) + 1)
+      // Same code on sizes/colors of the same product is the shared
+      // factory barcode case; on a different product it is a conflict.
+      const bc = row.barcode.trim()
+      const bcProduct = barcodeProductInFile.get(bc)
+      if (bcProduct !== undefined && bcProduct !== normKey(row.productName))
+        block('الباركود مستخدم لمنتج مختلف داخل الملف')
+      if (bcProduct === undefined) barcodeProductInFile.set(bc, normKey(row.productName))
     }
 
     return { ...row, issues, blocking, duplicateOfExisting: dupExisting }

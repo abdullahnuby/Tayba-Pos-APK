@@ -83,6 +83,8 @@ export function serializeSaleById(db:Database, saleId:string, includeCost=true){
       id:r.id,
       variantId:r.variant_id,
       quantity:Number(r.quantity||0),
+      unit:r.unit||'piece',
+      factor:Number(r.unit_factor||1),
       unitPrice:Number(r.unit_price||0),
       ...(includeCost?{unitCost:Number(r.unit_cost||0)}:{}),
       total:Number(r.total||0),

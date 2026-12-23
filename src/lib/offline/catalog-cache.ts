@@ -23,8 +23,16 @@ export interface CachedVariant {
   barcode: string | null
   size: string | null
   color: string | null
-  /** Sell price snapshot at fetch time (EGP). */
+  /** Per-piece sell price snapshot at fetch time (EGP). */
   sellPrice: number
+  /** Sale unit the shop prices by (e.g. 'dozen'); sellPrice stays per piece. */
+  saleUnit?: string | null
+  saleUnitFactor?: number
+  /** Pack prices (quarter/half/dozen). Dropping them made the unit picker
+   *  vanish offline and dozen lines price as pieces x12. */
+  quarterDozenPrice?: number | null
+  halfDozenPrice?: number | null
+  dozenPrice?: number | null
   /** Last known stock at fetch time; may be stale while offline. */
   quantity: number
 }
@@ -37,8 +45,19 @@ export interface CachedProduct {
   variants: CachedVariant[]
 }
 
+export interface CatalogTaxTerms {
+  /** VAT rate % the customer was charged with; 0 = no VAT. */
+  rate: number
+  inclusive: boolean
+}
+
 export interface CatalogSnapshot {
   version: 1
+  /** Shop VAT terms at prime time, so an offline/emergency sale charges
+   *  (and queues) the same tax the server would apply at sync instead of
+   *  having VAT added on top of the total the customer already paid.
+   *  Absent on snapshots primed before this field existed. */
+  tax?: CatalogTaxTerms | null
   /** Shop/user/branch this catalog belongs to; absent on legacy snapshots. */
   scope?: OfflineScope | null
   fetchedAt: string
@@ -64,8 +83,16 @@ export interface CatalogProductInput {
     color?: string | null
     sell_price?: number
     sellPrice?: number
+    saleUnit?: string | null
+    sale_unit?: string | null
     saleUnitFactor?: number
     sale_unit_factor?: number
+    quarterDozenPrice?: number | null
+    quarter_dozen_price?: number | null
+    halfDozenPrice?: number | null
+    half_dozen_price?: number | null
+    dozenPrice?: number | null
+    dozen_price?: number | null
     quantity?: number
     // cost_price may be present on input; it is never copied to the cache.
     [key: string]: unknown
@@ -104,6 +131,7 @@ export class CatalogCache {
   save(
     products: CatalogProductInput[],
     scope?: OfflineScope | null,
+    tax?: CatalogTaxTerms | null,
   ): { snapshot: CatalogSnapshot; dropped: number } {
     let dropped = 0
     const seenVariants = new Set<string>()
@@ -125,6 +153,10 @@ export class CatalogCache {
           continue
         }
         seenVariants.add(v.id)
+        const packPrice = (value: unknown) => {
+          const n = Number(value)
+          return Number.isFinite(n) && n > 0 ? n : null
+        }
         variants.push({
           id: String(v.id),
           sku: String(v.sku ?? ''),
@@ -132,6 +164,11 @@ export class CatalogCache {
           size: v.size ? String(v.size) : null,
           color: v.color ? String(v.color) : null,
           sellPrice,
+          saleUnit: v.saleUnit ?? v.sale_unit ?? null,
+          saleUnitFactor: factor,
+          quarterDozenPrice: packPrice(v.quarterDozenPrice ?? v.quarter_dozen_price),
+          halfDozenPrice: packPrice(v.halfDozenPrice ?? v.half_dozen_price),
+          dozenPrice: packPrice(v.dozenPrice ?? v.dozen_price),
           quantity: Number.isFinite(Number(v.quantity)) ? Number(v.quantity) : 0,
         })
       }
@@ -147,6 +184,9 @@ export class CatalogCache {
     const fetchedAtMs = this.now()
     const snapshot: CatalogSnapshot = {
       version: 1,
+      tax: tax && Number.isFinite(Number(tax.rate))
+        ? { rate: Math.max(0, Math.min(100, Number(tax.rate))), inclusive: Boolean(tax.inclusive) }
+        : null,
       scope: scope ?? this.scope,
       fetchedAt: new Date(fetchedAtMs).toISOString(),
       expiresAt: new Date(fetchedAtMs + this.ttlMs).toISOString(),

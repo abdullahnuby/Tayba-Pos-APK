@@ -123,7 +123,7 @@ export function SalesInvoicesSection() {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'edit',
-          date: editDate ? new Date(editDate).toISOString() : undefined,
+          date: editDate || undefined,
           discount: editDiscount,
           items: editItems.map(i => ({ variantId: i.variantId, quantity: i.quantity, price: i.price })),
         }),

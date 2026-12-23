@@ -71,7 +71,7 @@ export async function completePurchase(input:CompletePurchaseInput){
       const baseUnitCost = fromCents(toCents((itemTotal - discountAmount) / l.quantity))
       run(db,`INSERT INTO purchase_items(id,purchase_id,variant_id,quantity,unit_cost,gross_unit_cost,discount_amount,total,entered_quantity,unit,unit_factor) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,[uuid(),id,l.variantId,l.quantity,baseUnitCost,grossUnitCost,discountAmount,itemTotal,enteredQuantity,l.unit??'piece',factor])
       applyStockDelta(db,{variantId:l.variantId,quantityChange:l.quantity,type:'PURCHASE',referenceType:'purchase',referenceId:id})
-      const old=query<{quantity:number;cost_price:number}>(db,'SELECT quantity,cost_price FROM product_variants WHERE id=?',[l.variantId])[0]!; const oldQty=Math.max(0,old.quantity-l.quantity); const newQty=old.quantity; const weighted=(newQty>0?((oldQty*old.cost_price)+(l.quantity*baseUnitCost))/newQty:baseUnitCost); run(db,"UPDATE product_variants SET cost_price=?,updated_at=datetime('now') WHERE id=?",[weighted,l.variantId])
+      const old=query<{quantity:number;cost_price:number}>(db,'SELECT quantity,cost_price FROM product_variants WHERE id=?',[l.variantId])[0]!; const priorQty=old.quantity-l.quantity; const newQty=old.quantity; const weighted=(priorQty>0?((priorQty*old.cost_price)+(l.quantity*baseUnitCost))/newQty:baseUnitCost); run(db,"UPDATE product_variants SET cost_price=?,updated_at=datetime('now') WHERE id=?",[weighted,l.variantId])
     }
     const due=fromCents(totalCents-paidCents)
     if(due>0){run(db,"UPDATE suppliers SET balance=balance+?,updated_at=datetime('now') WHERE id=?",[due,input.supplierId]);addSupplierCredit(db,input.supplierId,due,'purchase',id,'مستحق للمورد')}
@@ -87,6 +87,12 @@ export async function voidPurchase(input:{userId:string;purchaseId:string;reason
  return withTransaction(db=>{
   const purchase=query<any>(db,'SELECT * FROM purchases WHERE id=?',[input.purchaseId])[0]
   if(!purchase||purchase.status==='voided') throw new Error('الفاتورة غير موجودة أو ملغاة')
+  if(purchase.status==='draft'){ // reorder draft never moved stock/money
+    run(db,"UPDATE purchases SET status='voided',paid=0,notes=COALESCE(notes || ' | ','') || ? WHERE id=?",[input.reason||'إلغاء مسودة',input.purchaseId])
+    run(db,'INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)',[uuid(),input.userId,'VOID','purchase_draft',input.purchaseId,JSON.stringify({status:'voided',draft:true,reason:input.reason})])
+    enqueueSync(db,{entityType:'purchase',entityId:input.purchaseId,operation:'void',payload:mapEntity(db,'purchase',input.purchaseId)})
+    return {ok:true,id:input.purchaseId,status:'voided',draft:true}
+  }
   if(query(db,"SELECT 1 FROM purchase_returns WHERE purchase_id=? AND status='completed' LIMIT 1",[input.purchaseId]).length) throw new Error('لا يمكن إلغاء فاتورة لها مرتجعات شراء مسجلة')
   const items=query<any>(db,'SELECT * FROM purchase_items WHERE purchase_id=?',[input.purchaseId])
   for(const item of items){ const stock=query<any>(db,'SELECT quantity FROM product_variants WHERE id=?',[item.variant_id])[0]; if(!stock || Number(stock.quantity)<Number(item.quantity)) throw new Error('لا يمكن إلغاء الشراء: المخزون الحالي أقل من الكمية التي ستُسحب'); applyStockDelta(db,{variantId:item.variant_id,quantityChange:-item.quantity,type:'PURCHASE_RETURN',referenceType:'purchase_void',referenceId:input.purchaseId}); reverseAverageCost(db,item.variant_id,Number(item.quantity),Number(item.unit_cost)) }

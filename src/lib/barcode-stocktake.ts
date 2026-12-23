@@ -1,4 +1,4 @@
-import { findByBarcodeCode } from './barcode-scan'
+import { findAllByBarcodeCode, findByBarcodeCode } from './barcode-scan'
 
 /**
  * Barcode stocktake counting.
@@ -20,6 +20,15 @@ export interface CountableVariant {
 /** Find the variant a scanned/typed code belongs to (exact barcode, exact SKU, then UPC/EAN form). */
 export function findVariantByCode<T extends CountableVariant>(variants: T[], rawCode: string): T | null {
   return findByBarcodeCode(variants, rawCode, v => v.barcode, v => v.sku)
+}
+
+/**
+ * Every variant carrying a scanned code. A shared factory barcode returns
+ * all its sizes/colors so the counter picks the piece in hand — counting
+ * the first match silently credited the wrong size.
+ */
+export function findVariantsByCode<T extends CountableVariant>(variants: T[], rawCode: string): T[] {
+  return findAllByBarcodeCode(variants, rawCode, v => v.barcode, v => v.sku)
 }
 
 /** One scan = one more piece counted. */

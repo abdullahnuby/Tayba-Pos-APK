@@ -3,6 +3,7 @@ import {
   decrementCount,
   effectiveActuals,
   findVariantByCode,
+  findVariantsByCode,
   incrementCount,
   removeCount,
   setCount,
@@ -24,6 +25,16 @@ describe('barcode stocktake counting', () => {
     expect(findVariantByCode(variants, '012345678905')).toBeNull()
     const upc = [{ id: 'u', sku: 'U-1', barcode: '012345678905', quantity: 1 }]
     expect(findVariantByCode(upc, '0012345678905')?.id).toBe('u')
+  })
+
+  it('shared factory barcode returns every size, never just the first', () => {
+    const shared = [
+      { id: 'l', sku: 'A-L', barcode: '6221234567890', quantity: 5 },
+      { id: 'xl', sku: 'A-XL', barcode: '6221234567890', quantity: 3 },
+      { id: 'm', sku: 'B-M', barcode: '999', quantity: 1 },
+    ]
+    expect(findVariantsByCode(shared, '6221234567890').map(v => v.id)).toEqual(['l', 'xl'])
+    expect(findVariantsByCode(shared, '999').map(v => v.id)).toEqual(['m'])
   })
 
   it('returns null for an unknown code instead of guessing', () => {

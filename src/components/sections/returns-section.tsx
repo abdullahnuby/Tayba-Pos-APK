@@ -127,10 +127,13 @@ export function ReturnsSection() {
         paid: Number(selectedSale.paid ?? (selectedSale.paymentMethod === 'credit' ? 0 : selectedSale.total)),
         paymentMethod: selectedSale.paymentMethod || 'cash',
         payments: selectedSale.payments || [],
+        laterPayments: (selectedSale as any).laterPayments || [],
+        priorRefunds: (selectedSale as any).priorRefunds || [],
         lines: selectedSale.items.map((it) => ({ id: it.id, quantity: it.quantity, total: it.total, alreadyReturned: already.get(it.id) || 0 })),
         requested: Object.fromEntries(returnItems.filter((i) => i.quantity > 0).map((i) => [i.saleItemId, i.quantity])),
       })
-      // Credit beyond the current balance comes back as cash (server rule).
+      // Credit portion is capped at this invoice's remaining debt by
+      // priceSaleReturn; the balance cap mirrors the server guard.
       let portions = result.portions.map((portion) => ({ method: portion.method, amount: portion.amount }))
       const credit = portions.find((portion) => portion.method === 'credit')?.amount || 0
       if (credit > 0) {

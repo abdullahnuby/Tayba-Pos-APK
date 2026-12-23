@@ -63,6 +63,23 @@ describe('catalog builder', () => {
     expect(catalogImportPayload(preview, true)).toHaveLength(1)
   })
 
+  it('shared factory barcode across sizes of one product is not blocked', () => {
+    const drafts = catalogRowsFromSheet([
+      { 'الصنف': 'بيجامة', 'التصنيف': 'حريمي', 'المقاس': 'L', 'الباركود': '6221234567890', 'الكمية': 5, 'التكلفة': 100, 'سعر البيع': 150 },
+      { 'الصنف': 'بيجامة', 'التصنيف': 'حريمي', 'المقاس': 'XL', 'الباركود': '6221234567890', 'الكمية': 4, 'التكلفة': 100, 'سعر البيع': 150 },
+      { 'الصنف': 'عباية', 'التصنيف': 'حريمي', 'المقاس': 'M', 'الباركود': '6221234567890', 'الكمية': 2, 'التكلفة': 200, 'سعر البيع': 300 },
+    ])
+    const preview = previewCatalog(drafts, [
+      { productName: 'بيجامة', size: 'M', color: '', sku: 'A-M', barcode: '6221234567890' },
+    ])
+    // New sizes sharing the code import fine (not duplicates of the M).
+    expect(preview[0].blocking).toBe(false)
+    expect(preview[0].duplicateOfExisting).toBe(false)
+    expect(preview[1].blocking).toBe(false)
+    // Same code on a different product is still a conflict.
+    expect(preview[2].blocking).toBe(true)
+  })
+
   it('suggests shelf prices rounded up to 5 EGP', () => {
     expect(suggestSellPrice(180, 40)).toBe(255)
     expect(suggestSellPrice(0, 40)).toBe(0)

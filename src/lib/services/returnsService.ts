@@ -10,6 +10,57 @@ import { resolveTargetSession } from './registerSessionResolver'
 import { priceSaleReturn, type RefundMethod, type RefundPortion } from '../return-pricing'
 
 export interface SaleReturnLine { saleItemId:string; variantId:string; quantity:number }
+
+/**
+ * Later settlements allocated to this invoice. The local DB records
+ * customer payments without an allocation table, so allocate exactly
+ * like the server does at payment time: a payment naming a sale settles
+ * it first, the rest fills open invoices oldest-first (only invoices
+ * that already existed when the payment landed). A credit invoice the
+ * customer has since settled therefore refunds in cash instead of
+ * swallowing another invoice's remaining debt.
+ */
+export function localLaterPayments(db:Database,sale:any):Array<{method:'cash'|'card'|'transfer';amount:number}>{
+  if(!sale?.customer_id)return []
+  const round=(v:number)=>Math.round(v*100)/100
+  const sales=query<any>(db,`SELECT s.id,s.total,s.paid,s.created_at,
+      COALESCE((SELECT SUM(sr.total) FROM sale_returns sr WHERE sr.sale_id=s.id AND sr.status='completed'),0) returned
+    FROM sales s WHERE s.customer_id=? AND s.status='completed'
+    ORDER BY s.created_at,s.rowid`,[sale.customer_id])
+  const room=new Map<string,number>(sales.map((r:any)=>[r.id,Math.max(0,round(Number(r.total)-Number(r.paid||0)-Number(r.returned||0)))]))
+  const allocated=new Map<string,Map<string,number>>()
+  const take=(saleId:string,method:string,amount:number)=>{
+    const use=Math.min(amount,room.get(saleId)||0)
+    if(use<=0)return 0
+    room.set(saleId,round((room.get(saleId)||0)-use))
+    const byMethod=allocated.get(saleId)||new Map<string,number>()
+    byMethod.set(method,round((byMethod.get(method)||0)+use))
+    allocated.set(saleId,byMethod)
+    return use
+  }
+  const payments=query<any>(db,`SELECT amount,method,sale_id,COALESCE(created_at,date) at
+    FROM customer_payments WHERE customer_id=? ORDER BY COALESCE(created_at,date),rowid`,[sale.customer_id])
+  for(const payment of payments){
+    let remaining=round(Number(payment.amount)||0)
+    const method=['cash','card','transfer'].includes(payment.method)?payment.method:'cash'
+    if(payment.sale_id&&room.has(payment.sale_id))remaining=round(remaining-take(payment.sale_id,method,remaining))
+    for(const inv of sales){
+      if(remaining<=0)break
+      if(String(inv.created_at)>String(payment.at))continue
+      remaining=round(remaining-take(inv.id,method,remaining))
+    }
+  }
+  return [...(allocated.get(sale.id)||new Map<string,number>()).entries()]
+    .map(([method,amount])=>({method:method as 'cash'|'card'|'transfer',amount}))
+    .filter(p=>p.amount>0)
+}
+
+export function localPriorRefunds(db:Database,saleId:string){
+  return query<any>(db,`SELECT rr.method,COALESCE(SUM(rr.amount),0) amount
+    FROM sale_return_refunds rr JOIN sale_returns sr ON sr.id=rr.sale_return_id
+    WHERE sr.sale_id=? AND sr.status='completed' GROUP BY rr.method`,[saleId])
+    .map(r=>({method:r.method,amount:Number(r.amount)}))
+}
 export interface PurchaseReturnLine { variantId:string; quantity:number; purchaseItemId?:string }
 function nextNo(db:Database,type:'SALE_RETURN'|'PURCHASE_RETURN'){const d=new Date();const key=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;const row=query<{current_value:number}>(db,'SELECT current_value FROM document_sequences WHERE document_type=? AND date_key=?',[type,key])[0];const n=(row?.current_value??0)+1;run(db,`INSERT INTO document_sequences(document_type,date_key,current_value) VALUES(?,?,?) ON CONFLICT(document_type,date_key) DO UPDATE SET current_value=excluded.current_value`,[type,key,n]);return `${key}${String(n).padStart(4,'0')}`}
 
@@ -43,6 +94,7 @@ export async function returnSale(input:{
     }
   }
   const sale=query<any>(db,'SELECT * FROM sales WHERE id=?',[input.saleId])[0]
+  if(sale?.source==='online')throw new Error('دي فاتورة طلب متجر إلكتروني — الإلغاء والتعديل والمرتجع يتم من طلب المتجر نفسه عشان المخزون والفلوس ما يتضاعفوش')
   if(!sale||sale.status!=='completed')throw new Error('الفاتورة غير صالحة للمرتجع')
   if(input.role==='cashier'&&sale.user_id!==input.userId)throw new Error('الكاشير يرجّع فواتيره فقط — مرتجع فاتورة بائع آخر يحتاج مديرًا')
   const customerId=input.customerId??sale.customer_id??null
@@ -73,14 +125,15 @@ export async function returnSale(input:{
   const priced=priceSaleReturn({
     subtotal:Number(sale.subtotal),discount:Number(sale.discount),total:Number(sale.total),
     paid:Number(sale.paid),paymentMethod:sale.payment_method,payments,
+    laterPayments:localLaterPayments(db,sale),priorRefunds:localPriorRefunds(db,input.saleId),
     lines:saleItems.map((row:any)=>({id:row.id,quantity:Number(row.quantity),total:Number(row.total),alreadyReturned:priorQty.get(row.id)||0})),
     requested:Object.fromEntries([...requested.values()].map(l=>[l.saleItemId,l.quantity])),
   })
   if(priced.totalCents<=0)throw new Error('قيمة المرتجع صفر')
 
-  // If the customer already paid down the balance after this sale, the
-  // credit portion cannot push the balance negative: the excess is money
-  // actually owed back, refunded in cash from the drawer.
+  // The credit portion is capped at what this invoice still owes (later
+  // settlements refund by their own method); this balance cap is only a
+  // guard against inconsistent legacy balances.
   let portions:Array<{method:RefundPortion['method'];amount:number}>=priced.portions.map(p=>({method:p.method,amount:p.amount}))
   const creditPortion=portions.find(p=>p.method==='credit')?.amount||0
   let creditApplied=0

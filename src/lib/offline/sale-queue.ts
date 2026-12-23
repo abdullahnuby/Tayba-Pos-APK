@@ -45,6 +45,8 @@ export interface OfflineSaleItem {
    * without it a dozen line would look like a price change. Omitted = 1.
    */
   factor?: number
+  /** Sold unit name (dozen/half_dozen/...) kept with the factor. */
+  unit?: string
 }
 
 export interface OfflineSalePayload {
@@ -176,6 +178,7 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
       quantity,
       unitPrice: roundMoney(unitPrice),
       ...(factor > 1 ? { factor } : {}),
+      ...(typeof item.unit === 'string' && item.unit ? { unit: item.unit } : {}),
     }
   })
   if (items.length === 0) throw new Error('Offline sale has no items')
@@ -193,7 +196,12 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
       : {}),
     items,
     discount,
-    ...(input.taxRate ? { taxRate: input.taxRate, taxInclusive: Boolean(input.taxInclusive) } : {}),
+    // Explicit taxRate: 0 must survive: it is the terms the customer paid
+    // under. Dropping it made the sync endpoint fall back to current shop
+    // VAT and add tax on top of an already-paid total.
+    ...(input.taxRate != null && Number.isFinite(Number(input.taxRate))
+      ? { taxRate: Math.max(0, Math.min(100, Number(input.taxRate))), taxInclusive: Boolean(input.taxInclusive) }
+      : {}),
     total: roundMoney(Math.max(0, subtotal - discount)
       + (input.taxRate && !input.taxInclusive
         ? Math.round(Math.max(0, subtotal - discount) * input.taxRate) / 100 : 0)),

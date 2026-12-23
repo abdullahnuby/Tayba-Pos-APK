@@ -77,6 +77,46 @@ describe('priceSaleReturn', () => {
     expect(second.portions).toEqual(first.portions)
   })
 
+  it('a credit sale settled later refunds by the settlement method, not off other debt', () => {
+    const priced = priceSaleReturn({
+      subtotal: 1000, discount: 0, total: 1000, paid: 0, paymentMethod: 'credit',
+      laterPayments: [{ method: 'cash', amount: 1000 }],
+      priorRefunds: [],
+      lines: [{ id: 'a', quantity: 10, total: 1000 }],
+      requested: { a: 10 },
+    })
+    expect(priced.portions).toEqual([{ method: 'cash', amountCents: 100000, amount: 1000 }])
+    expect(priced.refundMethod).toBe('cash')
+  })
+
+  it('partial later settlement splits between collected cash and remaining balance', () => {
+    const priced = priceSaleReturn({
+      subtotal: 1000, discount: 0, total: 1000, paid: 0, paymentMethod: 'credit',
+      laterPayments: [{ method: 'card', amount: 400 }],
+      priorRefunds: [],
+      lines: [{ id: 'a', quantity: 10, total: 1000 }],
+      requested: { a: 10 },
+    })
+    expect(priced.portions).toEqual([
+      { method: 'card', amountCents: 40000, amount: 400 },
+      { method: 'credit', amountCents: 60000, amount: 600 },
+    ])
+  })
+
+  it('settlement between partial returns: second return refunds cash, portions sum to total', () => {
+    // Return 1 took 100 off the balance, customer then settled the other
+    // 900 in cash; returning 100 more must refund 100 cash (not 180/credit).
+    const priced = priceSaleReturn({
+      subtotal: 1000, discount: 0, total: 1000, paid: 0, paymentMethod: 'credit',
+      laterPayments: [{ method: 'cash', amount: 900 }],
+      priorRefunds: [{ method: 'credit', amount: 100 }],
+      lines: [{ id: 'a', quantity: 10, total: 1000, alreadyReturned: 1 }],
+      requested: { a: 1 },
+    })
+    expect(priced.total).toBe(100)
+    expect(priced.portions).toEqual([{ method: 'cash', amountCents: 10000, amount: 100 }])
+  })
+
   it('a credit sale refunds only against the balance', () => {
     const priced = priceSaleReturn({
       subtotal: 400, discount: 0, total: 400, paid: 0, paymentMethod: 'credit',

@@ -54,7 +54,21 @@ export function OfflineQueuePanel() {
 
   const refresh = () => setQueue(saleQueue.list())
   const results = useMemo(() => (query.trim().length >= 2 ? catalogCache.search(query, 20) : []), [query, status.catalog?.ageMs])
-  const total = lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0)
+  const subtotal = lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0)
+  // VAT terms primed with the catalog. The customer pays this total; the
+  // queued sale carries the same terms so sync does not add VAT on top.
+  // A pre-tax-terms snapshot (tax absent) queues explicit 0 — the total
+  // shown/taken here — instead of "unknown", which sync taxed by fallback.
+  const tax = useMemo(
+    () => catalogCache.load({ allowStale: true })?.tax ?? { rate: 0, inclusive: false },
+    [status.catalog?.ageMs],
+  )
+  const taxAmount = tax.rate > 0
+    ? (tax.inclusive
+      ? Math.round((subtotal - subtotal / (1 + tax.rate / 100)) * 100) / 100
+      : Math.round(subtotal * tax.rate) / 100)
+    : 0
+  const total = tax.inclusive ? subtotal : Math.round((subtotal + taxAmount) * 100) / 100
 
   async function prime() {
     setBusy('prime')
@@ -91,6 +105,9 @@ export function OfflineQueuePanel() {
       const { deduped } = enqueueOfflineSale({
         idempotencyKey: draftKey,
         paymentMethod: payment,
+        paid: total,
+        taxRate: tax.rate,
+        taxInclusive: tax.inclusive,
         items: lines.map(l => ({ variantId: l.variantId, quantity: l.quantity, unitPrice: l.unitPrice })),
       })
       toast.success(deduped ? 'الفاتورة دي موجودة أصلًا في الطابور بنفس المفتاح — ما اتكررتش' : 'اتحفظت الفاتورة في طابور الأوفلاين — معلقة مزامنة، مش نجاح نهائي')
@@ -201,7 +218,7 @@ export function OfflineQueuePanel() {
                 <option value="card">فيزا</option>
                 <option value="transfer">تحويل / إنستا باي / محفظة</option>
               </select>
-              <span className="text-sm font-black">الإجمالي {total.toLocaleString('ar-EG')} ج</span>
+              <span className="text-sm font-black">الإجمالي {total.toLocaleString('ar-EG')} ج{tax.rate > 0 ? ` (شامل ضريبة ${tax.rate}%${tax.inclusive ? ' ضمن السعر' : ''}: ${taxAmount.toLocaleString('ar-EG')} ج)` : ''}</span>
               <Button className="ms-auto h-11 rounded-xl font-black" onClick={enqueue}>حفظ في طابور الأوفلاين</Button>
             </div>
           </div>

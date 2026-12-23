@@ -65,6 +65,37 @@ describe('completePurchase', () => {
   })
 })
 
+describe('negative stock + draft (scenario2)', () => {
+  it('purchase after negative stock sets cost to purchase cost, not inflated', async () => {
+    const { db, variantId, userId } = await seedBasics()
+    const supplierId = await makeSupplier(db)
+    run(db, 'UPDATE product_variants SET quantity=-5, cost_price=40 WHERE id=?', [variantId])
+    await completePurchase({
+      userId, supplierId,
+      lines: [{ variantId, quantity: 10, unitCost: 100 }],
+      paid: 0, paymentMethod: 'credit',
+    })
+    const variant = query<any>(db, 'SELECT quantity, cost_price FROM product_variants WHERE id=?', [variantId])[0]
+    expect(variant.quantity).toBe(5)
+    expect(variant.cost_price).toBe(100)
+  })
+
+  it('cancelling a reorder draft pulls no stock', async () => {
+    const { db, variantId, userId } = await seedBasics()
+    const supplierId = await makeSupplier(db)
+    const draftId = uuid()
+    run(db, `INSERT INTO purchases(id,invoice_no,supplier_id,subtotal,total,paid,status)
+      VALUES(?,?,?,200,200,0,'draft')`, [draftId, 'DRAFT-1', supplierId])
+    run(db, 'INSERT INTO purchase_items(id,purchase_id,variant_id,quantity,unit_cost,total) VALUES(?,?,?,?,20,200)',
+      [uuid(), draftId, variantId, 10])
+    const before = query<any>(db, 'SELECT quantity FROM product_variants WHERE id=?', [variantId])[0].quantity
+    await voidPurchase({ userId, purchaseId: draftId, reason: 'إلغاء مسودة' })
+    const after = query<any>(db, 'SELECT quantity FROM product_variants WHERE id=?', [variantId])[0].quantity
+    expect(after).toBe(before)
+    expect(query<any>(db, 'SELECT status FROM purchases WHERE id=?', [draftId])[0].status).toBe('voided')
+  })
+})
+
 describe('voidPurchase', () => {
   it('reverses stock and supplier balance', async () => {
     const { db, variantId, userId } = await seedBasics()

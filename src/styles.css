@@ -2721,3 +2721,21 @@ input[type="checkbox"]::after, input[type="radio"]::after {
     max-height: calc(100dvh - 77px - env(safe-area-inset-bottom)) !important;
   }
 }
+
+/* Tablet (768-1023px) had the same empty strip: main reserves 88px for
+   the bottom nav, but the cashier shell hides that nav, so 88px of
+   nothing sat under the invoice. Cashier POS fills the viewport;
+   manager POS stops exactly at the taller tablet bottom nav
+   (64px item + 16px padding + 1px border + safe area). */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .cashier-app-shell main { padding-bottom: 0 !important; }
+  .cashier-app-shell .cashier-pos {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+  }
+  .pos-embedded-shell main { padding-bottom: 0 !important; }
+  .pos-embedded-shell .cashier-pos {
+    height: calc(100dvh - 81px - env(safe-area-inset-bottom)) !important;
+    max-height: calc(100dvh - 81px - env(safe-area-inset-bottom)) !important;
+  }
+}

@@ -180,22 +180,35 @@ export interface DriveBackupFile { id: string; name: string; size: number | null
 
 export async function listBackupFiles(accessToken: string, folderId: string): Promise<DriveBackupFile[]> {
   const q = encodeURIComponent(
-    `'${folderId}' in parents and trashed = false and name contains 'kayan-backup-'`)
-  const data = await googleJson(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,size,createdTime)&orderBy=createdTime desc&pageSize=100`,
-    { headers: { Authorization: `Bearer ${accessToken}` } })
-  return (data.files || []).map((f: any) => ({
-    id: f.id, name: f.name, size: f.size == null ? null : Number(f.size),
-    createdTime: f.createdTime || null,
-  }))
+    `'${folderId.replace(/['\\]/g, '')}' in parents and trashed = false and name contains 'kayan-backup-'`)
+  // Page through ALL backups: a single pageSize=100 page hid every older
+  // backup from the restore list (oldest unrestorable) and from prune
+  // (files past 100 never trashed). Cap pages as a runaway guard only.
+  const out: DriveBackupFile[] = []
+  let pageToken = ''
+  for (let page = 0; page < 100; page++) {
+    const data = await googleJson(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=nextPageToken,files(id,name,size,createdTime)&orderBy=createdTime desc&pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } })
+    for (const f of data.files || []) out.push({
+      id: f.id, name: f.name, size: f.size == null ? null : Number(f.size),
+      createdTime: f.createdTime || null,
+    })
+    pageToken = String(data.nextPageToken || '')
+    if (!pageToken) break
+  }
+  return out
 }
 
 /** Keep the newest N backups in the folder; trash older KAYAN backups. */
 export async function pruneBackupFiles(
-  accessToken: string, folderId: string, keep: number,
+  accessToken: string, folderId: string, keep: number, excludeFileId?: string,
 ): Promise<number> {
   const files = await listBackupFiles(accessToken, folderId)
-  const stale = files.slice(Math.max(1, keep))
+  // Never trash the file a restore is about to read: the pre-restore
+  // safety backup triggers prune, and the oldest backup (the usual
+  // restore target) is exactly the first prune candidate.
+  const stale = files.slice(Math.max(1, keep)).filter(f => f.id !== excludeFileId)
   let trashed = 0
   for (const file of stale) {
     const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}`, {
@@ -333,9 +346,9 @@ const COLUMN_SPECS: Record<BackupTable, string> = {
   purchases: 'id:uuid! branch_id:uuid! invoice_no:text! supplier_id:uuid! user_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! status:text! notes:text idempotency_key:text created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric register_session_id:uuid organization_id:uuid! due_date:date supplier_invoice_no:text returned_amount:numeric!',
   purchase_items: 'id:uuid! purchase_id:uuid! variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric! entered_quantity:numeric unit:text unit_factor:integer gross_unit_cost:numeric discount_amount:numeric!',
   sales: 'id:uuid! branch_id:uuid! invoice_no:text! user_id:uuid customer_id:uuid register_session_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! change_amount:numeric! payment_method:text! status:text! void_reason:text notes:text idempotency_key:text manager_approved:boolean! created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric created_role:text organization_id:uuid! online_order_id:uuid source:text! delivery_fee:numeric! tax_inclusive:boolean!',
-  sale_items: 'id:uuid! sale_id:uuid! variant_id:uuid! quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric!',
+  sale_items: 'id:uuid! sale_id:uuid! variant_id:uuid! quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric! unit:text unit_factor:integer',
   sale_payments: 'id:uuid! organization_id:uuid branch_id:uuid sale_id:uuid! method:text! amount:numeric! created_at:timestamptz!',
-  online_orders: 'id:uuid! organization_id:uuid! branch_id:uuid customer_id:uuid order_no:text! status:text! fulfillment:text! payment_method:text! customer_name:text! customer_phone:text! customer_phone_normalized:text city:text address:text notes:text subtotal:numeric! delivery_fee:numeric! total:numeric! stock_reserved:boolean! idempotency_key:text created_at:timestamptz! updated_at:timestamptz! delivered_at:timestamptz sale_id:uuid pickup_branch_id:uuid reservation_expires_at:timestamptz order_ip_hash:text cancel_reason:text returned_at:timestamptz',
+  online_orders: 'id:uuid! organization_id:uuid! branch_id:uuid customer_id:uuid order_no:text! status:text! fulfillment:text! payment_method:text! customer_name:text! customer_phone:text! customer_phone_normalized:text city:text address:text notes:text subtotal:numeric! delivery_fee:numeric! total:numeric! stock_reserved:boolean! idempotency_key:text created_at:timestamptz! updated_at:timestamptz! delivered_at:timestamptz sale_id:uuid pickup_branch_id:uuid reservation_expires_at:timestamptz order_ip_hash:text cancel_reason:text returned_at:timestamptz tax_rate:numeric tax_amount:numeric tax_inclusive:boolean',
   online_order_items: 'id:uuid! order_id:uuid! variant_id:uuid! product_name:text! size:text color:text quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric!',
   online_order_allocations: 'id:uuid! order_id:uuid! order_item_id:uuid! branch_id:uuid! variant_id:uuid! quantity:integer!',
   offline_sale_sync: 'organization_id:uuid! device_id:text! idempotency_key:text! payload_hash:text branch_id:uuid sale_id:uuid! applied_by:uuid created_at:timestamptz!',
@@ -745,6 +758,15 @@ function normalizeExportRow(table: BackupTable, row: any, organizationId: string
   return out
 }
 
+// Migration 0017 columns, ensured here too: a backup taken/restored
+// before any store order triggered the app-side ensure must still
+// round-trip the tax snapshot columns instead of failing on insert.
+async function ensureOnlineOrderTaxColumns(db: Db): Promise<void> {
+  await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_rate numeric')
+  await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_amount numeric NOT NULL DEFAULT 0')
+  await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_inclusive boolean NOT NULL DEFAULT false')
+}
+
 async function exportShopDataTx(db: Db, organizationId: string) {
   const org = (await db.query(
     'SELECT id, name, slug, shop_code, status, created_at FROM organizations WHERE id = $1', [organizationId]))[0]
@@ -772,6 +794,7 @@ async function exportShopDataTx(db: Db, organizationId: string) {
 }
 
 export async function exportShopData(db: Db, organizationId: string) {
+  await ensureOnlineOrderTaxColumns(db)
   // One repeatable-read snapshot: a sale landing mid-export cannot leave
   // the backup with a header but no items (or the reverse).
   return db.tx(async (tx) => {
@@ -901,6 +924,7 @@ export async function restoreShopBackup(
   signed: boolean; legacyUnsigned: boolean; safetySnapshotId: string
 }> {
   const verified = verifyShopBackup(backup, organizationId, opts)
+  await ensureOnlineOrderTaxColumns(db)
   try {
     return await db.tx(async (tx) => {
       // Serialize against concurrent writes to this shop's data (and other
@@ -1066,7 +1090,7 @@ export async function driveAccessToken(db: Db, config: DriveConfig, organization
   return { conn, accessToken, folderId }
 }
 
-export async function runDriveBackup(db: Db, config: DriveConfig, organizationId: string, kind: 'manual' | 'scheduled') {
+export async function runDriveBackup(db: Db, config: DriveConfig, organizationId: string, kind: 'manual' | 'scheduled', opts: { pruneExcludeFileId?: string } = {}) {
   const conn = (await db.query('SELECT * FROM drive_connections WHERE organization_id = $1', [organizationId]))[0]
   if (!conn) throw new Error('درايف المحل غير مربوط')
   const record = (await db.query(
@@ -1082,7 +1106,7 @@ export async function runDriveBackup(db: Db, config: DriveConfig, organizationId
     const { content, rawBytes } = buildBackupContent(backup)
     const file = await uploadBackupFile(accessToken, folderId, fileName, content)
     const keep = Math.max(1, Math.trunc(Number(process.env.DRIVE_BACKUP_RETENTION) || 14))
-    const pruned = await pruneBackupFiles(accessToken, folderId, keep).catch(() => 0)
+    const pruned = await pruneBackupFiles(accessToken, folderId, keep, opts.pruneExcludeFileId).catch(() => 0)
     await db.query(
       `UPDATE backup_records SET status = 'completed', storage_key = $2, size_bytes = $3,
          checksum = $4, completed_at = now(), updated_at = now() WHERE id = $1`,

@@ -3,6 +3,7 @@ import {
   cartTotals, deliveryFeeFor, isDeliveryFeeUnknown, parseOnlineStoreSettings, shopSlugFromPath,
   validateCheckout, whatsappLink, orderWhatsappText, ONLINE_ORDER_NEXT,
   arabicIncludes, reconcileCart, cartFingerprint, resolveOrderKey,
+  availabilityCap, clampCartLine, onlineOrderNextFor,
 } from '../online-store'
 
 describe('online store settings', () => {
@@ -43,7 +44,7 @@ describe('cart totals and delivery fee', () => {
   const settings = parseOnlineStoreSettings({ onlineDeliveryFee: '50', onlineFreeDeliveryAbove: '1000' })
   const lines = [{ variantId: 'a', quantity: 2, unitPrice: 350 }]
   it('adds the delivery fee under the free threshold', () => {
-    expect(cartTotals(lines, 'delivery', settings)).toEqual({ subtotal: 700, deliveryFee: 50, total: 750 })
+    expect(cartTotals(lines, 'delivery', settings)).toEqual({ subtotal: 700, deliveryFee: 50, taxAmount: 0, total: 750 })
   })
   it('unset fee is calculated on confirmation, not free', () => {
     const unset = parseOnlineStoreSettings({})
@@ -169,5 +170,64 @@ describe('checkout order key bound to cart', () => {
     expect(resolveOrderKey(saved, changed, () => 'new-key').key).toBe('new-key')
     expect(resolveOrderKey(null, fp, () => 'new-key')).toEqual({ key: 'new-key', fingerprint: fp })
     expect(cartFingerprint(lines, 'pickup', 'branch-key')).not.toBe(fp)
+  })
+})
+
+describe('scenario2 store fixes', () => {
+  it('cart totals apply VAT like the server (exclusive added, inclusive extracted)', () => {
+    const lines = [{ variantId: 'a', quantity: 2, unitPrice: 100 }]
+    const exclusive = parseOnlineStoreSettings({
+      onlineDeliveryFee: '50', vatEnabled: true, vatRate: 14, vatInclusive: false,
+    })
+    expect(cartTotals(lines, 'delivery', exclusive))
+      .toEqual({ subtotal: 200, deliveryFee: 50, taxAmount: 28, total: 278 })
+    const inclusive = parseOnlineStoreSettings({
+      vatEnabled: 'true', vatRate: '14', vatInclusive: 'true',
+    })
+    expect(cartTotals([{ variantId: 'a', quantity: 1, unitPrice: 100 }], 'pickup', inclusive))
+      .toEqual({ subtotal: 100, deliveryFee: 0, taxAmount: 12.28, total: 100 })
+  })
+  it('fingerprint includes corrected customer data', () => {
+    const lines = [{ variantId: 'a', quantity: 1 }]
+    const before = cartFingerprint(lines, 'delivery', '', {
+      name: 'سارة', phone: '01001234567', city: 'الأقصر', address: 'شارع أ',
+    })
+    const correctedPhone = cartFingerprint(lines, 'delivery', '', {
+      name: 'سارة', phone: '01009998877', city: 'الأقصر', address: 'شارع أ',
+    })
+    const correctedAddress = cartFingerprint(lines, 'delivery', '', {
+      name: 'سارة', phone: '01001234567', city: 'الأقصر', address: 'شارع ب',
+    })
+    const same = cartFingerprint(lines, 'delivery', '', {
+      name: ' سارة ', phone: '0100 123 4567', city: 'الأقصر', address: 'شارع أ',
+    })
+    expect(correctedPhone).not.toBe(before)
+    expect(correctedAddress).not.toBe(before)
+    expect(same).toBe(before)
+    const saved = { key: 'old-key', fingerprint: before }
+    expect(resolveOrderKey(saved, correctedPhone, () => 'new-key').key).toBe('new-key')
+  })
+  it('cart quantity is capped by availability and corrected on stock failure', () => {
+    expect(availabilityCap('out')).toBe(0)
+    expect(availabilityCap('low')).toBe(3)
+    expect(availabilityCap('in_stock')).toBe(30)
+    const lines = [{ variantId: 'a', quantity: 5 }, { variantId: 'b', quantity: 1 }]
+    expect(clampCartLine(lines, 'a', 2)).toEqual({
+      lines: [{ variantId: 'a', quantity: 2 }, { variantId: 'b', quantity: 1 }],
+      changed: true,
+    })
+    expect(clampCartLine(lines, 'a', 0).lines).toEqual([{ variantId: 'b', quantity: 1 }])
+    expect(clampCartLine(lines, 'b', 1).changed).toBe(false)
+  })
+  it('pickup orders never ship and need a branch', () => {
+    expect(onlineOrderNextFor('ready', 'pickup')).toEqual(['delivered', 'cancelled'])
+    expect(onlineOrderNextFor('ready', 'delivery')).toContain('shipped')
+    const settings = parseOnlineStoreSettings({})
+    const base = {
+      name: 'سارة', phone: '01001234567', fulfillment: 'pickup' as const,
+      lines: [{ variantId: 'a', quantity: 1, unitPrice: 100 }],
+    }
+    expect(validateCheckout({ ...base, pickupBranchKey: '' }, settings)).toContain('فرع الاستلام')
+    expect(validateCheckout({ ...base, pickupBranchKey: 'branch-key' }, settings)).toBeNull()
   })
 })

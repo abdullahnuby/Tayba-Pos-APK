@@ -54,6 +54,13 @@ const cents = (value: unknown) => Math.round((Number(value) || 0) * 100)
  *   sale refunds half to the original method and half off the balance.
  *   Portions are computed cumulatively against earlier returns so repeated
  *   partial returns cannot over-refund a method.
+ * - Later customer payments allocated to THIS invoice (`laterPayments`)
+ *   count as collected money by their own method: a credit invoice the
+ *   customer has since settled refunds in cash/card, and only the part
+ *   still owed on this invoice comes off the balance — a return must never
+ *   swallow the debt of a different invoice. `priorRefunds` (the actual
+ *   portions earlier returns paid out) anchors the cumulative math when a
+ *   settlement landed between two partial returns.
  */
 export function priceSaleReturn(input: {
   subtotal: number
@@ -62,6 +69,8 @@ export function priceSaleReturn(input: {
   paid: number
   paymentMethod: string
   payments?: SalePaymentAllocation[] | null
+  laterPayments?: SalePaymentAllocation[] | null
+  priorRefunds?: Array<{ method: SalePaymentMethod; amount: number }> | null
   lines: ReturnPricingLine[]
   requested: Record<string, number>
 }): PricedSaleReturn {
@@ -128,21 +137,29 @@ export function priceSaleReturn(input: {
   // remainder as credit. A legacy single-method sale derives its bucket
   // from paid; a credit sale has no paid bucket at all.
   const buckets: Array<{ method: SalePaymentMethod; weightCents: number }> = []
+  const addToBucket = (method: SalePaymentMethod, amountCents: number) => {
+    if (amountCents <= 0) return
+    const existing = buckets.find(bucket => bucket.method === method)
+    if (existing) existing.weightCents += amountCents
+    else buckets.push({ method, weightCents: amountCents })
+  }
   const allocations = (input.payments || []).filter(
     payment => payment && ['cash', 'card', 'transfer'].includes(payment.method) && cents(payment.amount) > 0,
   )
   if (allocations.length) {
-    for (const payment of allocations) {
-      const existing = buckets.find(bucket => bucket.method === payment.method)
-      if (existing) existing.weightCents += cents(payment.amount)
-      else buckets.push({ method: payment.method, weightCents: cents(payment.amount) })
-    }
+    for (const payment of allocations) addToBucket(payment.method, cents(payment.amount))
   } else if (input.paymentMethod !== 'credit') {
     const method = (['cash', 'card', 'transfer'].includes(input.paymentMethod)
       ? input.paymentMethod
       : 'cash') as SalePaymentMethod
     const paidCents = Math.min(saleTotalCents, Math.max(0, cents(input.paid)))
-    if (paidCents > 0) buckets.push({ method, weightCents: paidCents })
+    addToBucket(method, paidCents)
+  }
+  // Settlements collected after the sale, allocated to this invoice: they
+  // shrink the credit bucket below and refund by the method they arrived in.
+  for (const payment of input.laterPayments || []) {
+    if (payment && ['cash', 'card', 'transfer'].includes(payment.method))
+      addToBucket(payment.method, cents(payment.amount))
   }
   const allocatedCents = buckets.reduce((sum, bucket) => sum + bucket.weightCents, 0)
   const unpaidCents = Math.max(0, saleTotalCents - allocatedCents)
@@ -164,13 +181,46 @@ export function priceSaleReturn(input: {
     return portions
   }
 
+  // Desired split: cumulative under today's collected/owed mix (keeps
+  // repeated partial returns summing exactly). But earlier returns may
+  // have paid out under a different mix — e.g. a credit portion before
+  // the customer settled the rest in cash. Each method is therefore
+  // capped at what is actually left to refund through it: collected
+  // methods at collected-minus-already-refunded, credit at the balance
+  // still owed on THIS invoice. Overflow moves to methods with room
+  // (collected first), so a settled invoice refunds cash instead of
+  // swallowing another invoice's debt.
   const before = cumulativePortions(priorNetCents)
   const after = cumulativePortions(priorNetCents + totalCents)
+  const priorByMethod = new Map<SalePaymentMethod, number>()
+  if (input.priorRefunds) {
+    for (const refund of input.priorRefunds)
+      priorByMethod.set(refund.method,
+        (priorByMethod.get(refund.method) || 0) + Math.max(0, cents(refund.amount)))
+  } else {
+    buckets.forEach((bucket, index) =>
+      priorByMethod.set(bucket.method, (priorByMethod.get(bucket.method) || 0) + before[index]))
+  }
+  const caps = buckets.map(bucket =>
+    Math.max(0, bucket.weightCents - (priorByMethod.get(bucket.method) || 0)))
+  const amounts = buckets.map((bucket, index) =>
+    Math.min(caps[index], Math.max(0, after[index] - before[index])))
+  let overflow = totalCents - amounts.reduce((sum, amount) => sum + amount, 0)
+  const fillOrder = buckets
+    .map((bucket, index) => index)
+    .sort((a, b) => Number(buckets[a].method === 'credit') - Number(buckets[b].method === 'credit'))
+  for (const index of fillOrder) {
+    if (overflow <= 0) break
+    const room = caps[index] - amounts[index]
+    const take = Math.min(room, overflow)
+    if (take > 0) { amounts[index] += take; overflow -= take }
+  }
+  if (overflow > 0 && amounts.length) amounts[fillOrder[0]] += overflow
   const portions: RefundPortion[] = buckets
     .map((bucket, index) => ({
       method: bucket.method,
-      amountCents: Math.max(0, after[index] - before[index]),
-      amount: Math.max(0, after[index] - before[index]) / 100,
+      amountCents: amounts[index],
+      amount: amounts[index] / 100,
     }))
     .filter(portion => portion.amountCents > 0)
 

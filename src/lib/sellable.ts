@@ -66,6 +66,7 @@ export function validateTransferDraft(input: {
   if (input.fromBranchId && input.fromBranchId === input.toBranchId) errors.push('الفرع المرسل والمستقبل لا يمكن أن يكونا نفس الفرع')
   if (!input.productLabel.trim()) errors.push('اختر الصنف')
   if (!Number.isFinite(input.quantity) || input.quantity <= 0) errors.push('الكمية يجب أن تكون أكبر من صفر')
+  else if (!Number.isInteger(input.quantity)) errors.push('كمية التحويل لازم تكون عددًا صحيحًا من القطع')
   if (input.availableQuantity != null && Number.isFinite(input.quantity) && input.quantity > input.availableQuantity)
     errors.push(`الكمية أكبر من المتاح في فرعك الحالي (${input.availableQuantity})`)
   return errors

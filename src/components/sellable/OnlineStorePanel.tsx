@@ -9,7 +9,7 @@ import { LoadMore } from '@/components/load-more'
 import { Input } from '@/components/ui/input'
 import { formatMoney } from '@/lib/format'
 import {
-  ONLINE_ORDER_NEXT, ONLINE_ORDER_STATUS_LABELS, parseOnlineStoreSettings,
+  onlineOrderNextFor, ONLINE_ORDER_STATUS_LABELS, parseOnlineStoreSettings,
   type OnlineOrderStatus,
 } from '@/lib/online-store'
 import { cn } from '@/lib/utils'
@@ -21,6 +21,7 @@ interface OnlineOrder {
   id: string; orderNo: string; status: OnlineOrderStatus; fulfillment: 'delivery' | 'pickup'
   customerName: string; customerPhone: string; city: string | null; address: string | null
   notes: string | null; subtotal: number; deliveryFee: number; total: number
+  taxAmount?: number; taxInclusive?: boolean
   branchName: string | null; createdAt: string; deliveredAt?: string | null; updatedAt?: string
   saleId?: string | null; saleInvoiceNo?: string | null
   pickupBranchName?: string | null; reservationExpiresAt?: string | null
@@ -392,6 +393,9 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                         <span className="shrink-0 whitespace-nowrap">{formatMoney(item.total)}</span>
                       </li>
                     ))}
+                    {(order.taxAmount ?? 0) > 0 && (
+                      <li className="flex justify-between gap-2 text-muted-foreground"><span>ضريبة القيمة المضافة{order.taxInclusive ? ' (شاملة الأسعار)' : ''}</span><span className="shrink-0 whitespace-nowrap">{formatMoney(order.taxAmount!)}</span></li>
+                    )}
                     {order.deliveryFee > 0 && (
                       <li className="flex justify-between gap-2 text-muted-foreground"><span>التوصيل</span><span className="shrink-0 whitespace-nowrap">{formatMoney(order.deliveryFee)}</span></li>
                     )}
@@ -457,9 +461,9 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                       مرتجع{order.returnedAt ? ` — ${new Date(order.returnedAt).toLocaleString('ar-EG', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''} · المخزون رجع والفاتورة اتلغت
                     </p>
                   )}
-                  {ONLINE_ORDER_NEXT[order.status].length > 0 && (
+                  {onlineOrderNextFor(order.status, order.fulfillment).length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {ONLINE_ORDER_NEXT[order.status].map(next => (
+                      {onlineOrderNextFor(order.status, order.fulfillment).map(next => (
                         <Button key={next} type="button" disabled={setOrderStatus.isPending}
                           variant={next === 'cancelled' || next === 'returned' ? 'outline' : 'default'}
                           className={cn('h-9 rounded-2xl text-xs font-black',

@@ -216,7 +216,7 @@ export function NumericPadProvider() {
 
   return (
    <div
-  data-slot="numeric-pad-root" className="fixed inset-0 z-[2147483647] flex items-end justify-center bg-black/55 p-3 sm:items-center"
+  data-slot="numeric-pad-root" className="fixed inset-0 z-[2147483647] flex items-end justify-center overflow-x-hidden bg-black/55 p-3 sm:items-center"
   style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))', overscrollBehavior: 'none', touchAction: 'none', WebkitUserSelect: 'none', pointerEvents: 'auto' }}
   role="presentation"
   onPointerDown={(event) => {
@@ -230,16 +230,16 @@ export function NumericPadProvider() {
   onClick={(event) => event.stopPropagation()}
 >
       <div
-        className="w-full max-w-[520px] overflow-hidden rounded-[2rem] border bg-background shadow-2xl"
+        className="w-full min-w-0 max-w-[min(520px,100%)] overflow-hidden rounded-[2rem] border bg-background shadow-2xl"
         style={{ touchAction: 'manipulation', WebkitUserSelect: 'none' }}
         role="dialog"
         aria-modal="true"
         aria-label={title}
       >
-        <div className="flex items-center justify-between border-b px-5 py-4">
-          <div>
+        <div className="flex items-center justify-between gap-3 border-b px-5 py-4">
+          <div className="min-w-0">
             <p className="text-xs font-semibold text-muted-foreground">لوحة أرقام</p>
-            <h2 className="text-lg font-black">{title}</h2>
+            <h2 className="break-words text-lg font-black">{title}</h2>
           </div>
           <button type="button" onPointerDown={(e) => { e.preventDefault(); close() }} className="flex size-12 items-center justify-center rounded-2xl border bg-muted/40 active:scale-95" aria-label="إغلاق">
             <X className="size-5" />
@@ -248,7 +248,7 @@ export function NumericPadProvider() {
 
         <div className="px-5 pt-5">
           <div className="flex min-h-20 items-center justify-center rounded-3xl border-2 border-primary/20 bg-primary/[.03] px-4 text-center">
-            <span dir="ltr" className={`font-black tracking-[0.18em] ${request.password ? 'text-3xl' : 'text-4xl'}`}>{display}</span>
+            <span dir="ltr" className={`max-w-full break-all font-black tracking-[0.18em] ${request.password ? 'text-3xl' : 'text-4xl'}`}>{display}</span>
           </div>
           {!canConfirm && draft !== '' && <p className="mt-2 text-center text-xs font-semibold text-destructive">القيمة خارج النطاق المسموح</p>}
           {request.max != null && <p className="mt-2 text-center text-[11px] text-muted-foreground">الحد الأقصى: {String(request.max)}</p>}
@@ -263,7 +263,7 @@ export function NumericPadProvider() {
                 event.preventDefault()
                 press(key)
               }}
-              className="flex h-16 items-center justify-center rounded-2xl border bg-card text-2xl font-black shadow-sm active:scale-[.97] sm:h-[72px] sm:text-3xl"
+              className="flex h-16 min-w-0 items-center justify-center rounded-2xl border bg-card px-0 text-2xl font-black shadow-sm active:scale-[.97] sm:h-[72px] sm:text-3xl"
               style={{ touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent' }}
               aria-label={key === '⌫' ? 'حذف رقم' : key}
             >

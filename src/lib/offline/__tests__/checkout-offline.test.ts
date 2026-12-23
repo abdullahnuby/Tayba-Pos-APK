@@ -137,7 +137,7 @@ describe('attemptCheckout: network failure queues with the same key', () => {
         items: [{ variantId: 'v1', quantity: 12, unitPrice: 283.33, unit: 'dozen', factor: 12 }],
       }),
     )
-    expect(input.items).toEqual([{ variantId: 'v1', quantity: 12, unitPrice: 283.33, factor: 12 }])
+    expect(input.items).toEqual([{ variantId: 'v1', quantity: 12, unitPrice: 283.33, factor: 12, unit: 'dozen' }])
     const { queue, enqueue } = harness()
     const out = await attemptCheckout(
       payload({ paid: 3400, items: [{ variantId: 'v1', quantity: 12, unitPrice: 283.33, factor: 12 }] }),

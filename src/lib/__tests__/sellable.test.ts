@@ -21,6 +21,10 @@ describe('validateTransferDraft', () => {
   it('rejects quantity above available stock', () => {
     expect(validateTransferDraft({ fromBranchId: 'a', toBranchId: 'b', productLabel: 'بيجامة', quantity: 5, availableQuantity: 3 })).toHaveLength(1)
   })
+  it('rejects a fractional transfer quantity instead of truncating it', () => {
+    const errors = validateTransferDraft({ fromBranchId: 'a', toBranchId: 'b', productLabel: 'بيجامة', quantity: 1.5, availableQuantity: 3 })
+    expect(errors.join(' ')).toMatch(/عددًا صحيحًا/)
+  })
   it('accepts a valid draft', () => {
     expect(validateTransferDraft({ fromBranchId: 'a', toBranchId: 'b', productLabel: 'بيجامة', quantity: 2, availableQuantity: 3 })).toEqual([])
   })

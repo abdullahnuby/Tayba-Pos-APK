@@ -140,7 +140,7 @@ export function BranchesPanel({ role }: { role: string }) {
     if (serverMode && /^[0-9a-f-]{36}$/i.test(fromBranchId) && /^[0-9a-f-]{36}$/i.test(toId) && picked) {
       setTransferBusy(true)
       try {
-        const data = await executeTransfer(fromBranchId, toId, [{ variantId: picked.variantId, quantity: Math.trunc(Number(qty)) }], transferKey)
+        const data = await executeTransfer(fromBranchId, toId, [{ variantId: picked.variantId, quantity: Number(qty) }], transferKey)
         toast.success(data.duplicate ? 'التحويل ده اتنفذ قبل كده بنفس المفتاح — ما اتكررش' : 'اتنفذ التحويل واتخصم من فرع واتضاف للتاني')
         setTransferKey(`transfer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
         setPicked(null); setProductQuery('')
