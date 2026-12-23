@@ -4,7 +4,7 @@
 // shop's data only is uploaded to a "KAYAN" folder in their Drive.
 // Refresh tokens are AES-256-GCM encrypted with a server env key and
 // isolated per organization. The platform-wide backup is separate.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import type { Db } from './db.js'
 
@@ -218,12 +218,23 @@ export async function downloadBackupFile(
   if (meta.trashed) throw new Error('ملف النسخة في المهملات')
   if (!String(meta.name || '').startsWith('kayan-backup-') && !String(meta.name || '').startsWith('kayan-'))
     throw new Error('الملف المختار ليس نسخة كيان')
+  const { maxBytes } = backupLimits()
+  if (meta.size != null && Number(meta.size) > maxBytes)
+    throw new RestoreError('حجم ملف النسخة أكبر من الحد المسموح — الاستعادة مرفوضة', 413)
   const res = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
     { headers: auth })
   if (!res.ok) throw new Error(`تعذر تنزيل النسخة من درايف (Google API ${res.status})`)
   const raw = Buffer.from(await res.arrayBuffer())
-  const text = (raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw).toString('utf8')
+  if (raw.length > maxBytes)
+    throw new RestoreError('حجم ملف النسخة أكبر من الحد المسموح — الاستعادة مرفوضة', 413)
+  let text: string
+  try {
+    text = (raw[0] === 0x1f && raw[1] === 0x8b
+      ? gunzipSync(raw, { maxOutputLength: maxBytes + 1 }) : raw).toString('utf8')
+  } catch { throw new RestoreError('ملف النسخة تالف أو أكبر من الحد المسموح بعد فك الضغط — الاستعادة مرفوضة', 413) }
+  if (Buffer.byteLength(text, 'utf8') > maxBytes)
+    throw new RestoreError('حجم النسخة أكبر من الحد المسموح — الاستعادة مرفوضة', 413)
   let backup: any
   try { backup = JSON.parse(text) } catch { throw new Error('ملف النسخة ليس JSON صالحًا') }
   return { name: meta.name, backup }
@@ -236,27 +247,482 @@ export async function revokeToken(token: string): Promise<void> {
   }).catch(() => null)
 }
 
-// ---- shop data export (this shop only) ------------------------------------
-const EXCLUDE_TABLES = new Set(['sessions', 'drive_connections', 'drive_oauth_states',
-  'audit_logs', 'error_logs', 'backup_records', 'login_attempts'])
-const CHILD_TABLES: Array<[string, string]> = [
-  ['sale_items', 'SELECT si.* FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE s.organization_id = $1'],
-  ['purchase_items', 'SELECT pi.* FROM purchase_items pi JOIN purchases p ON p.id = pi.purchase_id WHERE p.organization_id = $1'],
-  ['sale_return_items', 'SELECT ri.* FROM sale_return_items ri JOIN sale_returns r ON r.id = ri.sale_return_id WHERE r.organization_id = $1'],
-  ['purchase_return_items', 'SELECT ri.* FROM purchase_return_items ri JOIN purchase_returns r ON r.id = ri.purchase_return_id WHERE r.organization_id = $1'],
-  ['stock_transfer_items', 'SELECT ti.* FROM stock_transfer_items ti JOIN stock_transfers t ON t.id = ti.transfer_id WHERE t.organization_id = $1'],
-  ['online_order_items', 'SELECT oi.* FROM online_order_items oi JOIN online_orders o ON o.id = oi.order_id WHERE o.organization_id = $1'],
-  ['online_order_allocations', 'SELECT oa.* FROM online_order_allocations oa JOIN online_orders o ON o.id = oa.order_id WHERE o.organization_id = $1'],
-  ['branch_inventory', 'SELECT bi.* FROM branch_inventory bi JOIN branches b ON b.id = bi.branch_id WHERE b.organization_id = $1'],
-  ['document_sequences', 'SELECT ds.* FROM document_sequences ds JOIN branches b ON b.id = ds.branch_id WHERE b.organization_id = $1'],
-]
-function stripSecrets(table: string, rows: any[]): any[] {
-  if (table !== 'users') return rows
-  return rows.map(({ pin_hash, password_hash, ...rest }: any) => rest)
+// ---- shop data export / restore (this shop only) --------------------------
+// SECURITY CONTRACT (2026-12-23 restore hardening):
+// - Explicit table AND column allowlists below. Subscriptions, subscription
+//   payments, sessions, Drive credentials, organizations, users/access,
+//   onboarding, audit/error/backup records, login attempts and external
+//   ETA/hardware job queues are never exported or restored, so a backup can
+//   never move a subscription, a login, a Drive token or another shop's row.
+// - New backups are version 2 and HMAC-SHA256 signed with a server key.
+//   Unsigned version-1 backups are legacy: only a platform_admin may restore
+//   one, and even then only allowlisted tables are applied (known legacy
+//   extra tables are stripped, never written) after the same ownership/FK
+//   checks. A shop admin restoring an unsigned file is refused.
+// - Every row's organization_id must already be this shop (never silently
+//   rewritten from another shop), every FK must resolve inside the backup
+//   (or to a current user of this shop), and any id that already exists
+//   under another shop is rejected before anything is deleted.
+// - Restore is one transaction: lock, validate against the DB, write a
+//   signed safety snapshot of the current state, delete children in explicit
+//   FK order, insert parents first (sales<->online_orders cycle in two
+//   phases), commit. Any failure rolls the whole thing back.
+export class RestoreError extends Error {
+  constructor(message: string, public status = 400) { super(message) }
+}
+
+export function backupLimits() {
+  const int = (raw: string | undefined, fallback: number, min: number, max: number) => {
+    const n = Math.trunc(Number(raw))
+    return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, n)) : fallback
+  }
+  return {
+    maxBytes: int(process.env.BACKUP_MAX_BYTES, 64 * 1024 * 1024, 1024, 256 * 1024 * 1024),
+    maxRows: int(process.env.BACKUP_MAX_ROWS, 300_000, 1, 2_000_000),
+    maxRowsPerTable: int(process.env.BACKUP_MAX_ROWS_PER_TABLE, 150_000, 1, 1_000_000),
+  }
+}
+
+// Insert order: parents before children. Delete order is the exact reverse.
+// branches are upserted (never deleted: users/sessions point at them) and
+// sales.online_order_id is back-filled after online_orders exist.
+export const BACKUP_TABLES = [
+  'branches', 'categories', 'brands', 'settings', 'online_order_sequences',
+  'customers', 'suppliers', 'products', 'product_variants', 'branch_inventory',
+  'document_sequences', 'register_sessions', 'recurring_expenses',
+  'stock_transfers', 'stock_transfer_items', 'purchases', 'purchase_items',
+  'sales', 'sale_items', 'sale_payments', 'online_orders', 'online_order_items',
+  'online_order_allocations', 'offline_sale_sync', 'sale_returns',
+  'sale_return_items', 'sale_return_refunds', 'purchase_returns',
+  'purchase_return_items', 'customer_payments', 'supplier_payments',
+  'supplier_payment_allocations', 'customer_payment_allocations',
+  'customer_ledger', 'supplier_ledger',
+  'cash_ledger', 'stock_movements', 'expenses', 'budgets',
+  'owner_transactions', 'customer_requests',
+] as const
+export type BackupTable = typeof BACKUP_TABLES[number]
+const BACKUP_TABLE_SET = new Set<string>(BACKUP_TABLES)
+// Known non-restorable tables. In a legacy v1 file these are stripped and
+// ignored; in a signed v2 file their presence means tampering -> reject.
+const FORBIDDEN_TABLES = new Set([
+  'organizations', 'subscription_plans', 'subscriptions', 'payment_transactions',
+  'sessions', 'drive_connections', 'drive_oauth_states', 'users', 'user_branches',
+  'organization_onboarding', 'audit_logs', 'error_logs', 'backup_records',
+  'backup_snapshots', 'login_attempts', 'eta_documents', 'hardware_jobs',
+])
+
+// Column allowlist with types: name:type(! = NOT NULL). A future migration
+// adding a column must extend this list deliberately; unknown columns in a
+// backup are rejected instead of being written blindly.
+const COLUMN_SPECS: Record<BackupTable, string> = {
+  branches: 'id:uuid! code:text! name:text! address:text phone:text active:boolean! created_at:timestamptz! organization_id:uuid!',
+  categories: 'id:uuid! name:text! created_at:timestamptz! organization_id:uuid!',
+  brands: 'id:uuid! name:text! created_at:timestamptz! organization_id:uuid!',
+  settings: 'key:text! value:text! organization_id:uuid!',
+  online_order_sequences: 'organization_id:uuid! date_key:date! current_value:integer!',
+  customers: 'id:uuid! name:text! phone:text address:text notes:text balance:numeric! loyalty_points:integer! created_at:timestamptz! updated_at:timestamptz! phone_normalized:text marketing_consent:boolean! consent_at:timestamptz consent_source:text source:text organization_id:uuid!',
+  suppliers: 'id:uuid! name:text! phone:text address:text notes:text balance:numeric! created_at:timestamptz! updated_at:timestamptz! organization_id:uuid!',
+  products: 'id:uuid! name:text! description:text category_id:uuid! brand_id:uuid gender:text season:text material:text image:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid! online_visible:boolean!',
+  product_variants: 'id:uuid! product_id:uuid! sku:text! barcode:text size:text color:text material:text cost_price:numeric! sell_price:numeric! min_quantity:integer! base_unit:text! purchase_unit:text! purchase_unit_factor:integer! sale_unit:text! sale_unit_factor:integer! quarter_dozen_price:numeric half_dozen_price:numeric dozen_price:numeric created_at:timestamptz! updated_at:timestamptz! reorder_qty:integer! organization_id:uuid!',
+  branch_inventory: 'branch_id:uuid! variant_id:uuid! quantity:integer! updated_at:timestamptz! first_stocked_at:timestamptz',
+  document_sequences: 'branch_id:uuid! document_type:text! date_key:text! current_value:integer!',
+  register_sessions: 'id:uuid! branch_id:uuid! user_id:uuid! opened_at:timestamptz! closed_at:timestamptz opening_float:numeric! closing_float:numeric expected_cash:numeric difference:numeric status:text! notes:text cash_sales:numeric card_sales:numeric transfer_sales:numeric organization_id:uuid!',
+  recurring_expenses: 'id:uuid! branch_id:uuid name:text! category:text! amount:numeric! frequency:text! day_of_month:integer start_date:text end_date:text active:boolean! note:text last_generated_period:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid payment_method:text!',
+  stock_transfers: 'id:uuid! organization_id:uuid! from_branch_id:uuid! to_branch_id:uuid! status:text! notes:text idempotency_key:text created_by:uuid created_at:timestamptz! completed_at:timestamptz',
+  stock_transfer_items: 'id:uuid! transfer_id:uuid! variant_id:uuid! quantity:integer!',
+  purchases: 'id:uuid! branch_id:uuid! invoice_no:text! supplier_id:uuid! user_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! status:text! notes:text idempotency_key:text created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric register_session_id:uuid organization_id:uuid! due_date:date supplier_invoice_no:text returned_amount:numeric!',
+  purchase_items: 'id:uuid! purchase_id:uuid! variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric! entered_quantity:numeric unit:text unit_factor:integer gross_unit_cost:numeric discount_amount:numeric!',
+  sales: 'id:uuid! branch_id:uuid! invoice_no:text! user_id:uuid customer_id:uuid register_session_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! change_amount:numeric! payment_method:text! status:text! void_reason:text notes:text idempotency_key:text manager_approved:boolean! created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric created_role:text organization_id:uuid! online_order_id:uuid source:text! delivery_fee:numeric! tax_inclusive:boolean!',
+  sale_items: 'id:uuid! sale_id:uuid! variant_id:uuid! quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric!',
+  sale_payments: 'id:uuid! organization_id:uuid branch_id:uuid sale_id:uuid! method:text! amount:numeric! created_at:timestamptz!',
+  online_orders: 'id:uuid! organization_id:uuid! branch_id:uuid customer_id:uuid order_no:text! status:text! fulfillment:text! payment_method:text! customer_name:text! customer_phone:text! customer_phone_normalized:text city:text address:text notes:text subtotal:numeric! delivery_fee:numeric! total:numeric! stock_reserved:boolean! idempotency_key:text created_at:timestamptz! updated_at:timestamptz! delivered_at:timestamptz sale_id:uuid pickup_branch_id:uuid reservation_expires_at:timestamptz order_ip_hash:text cancel_reason:text returned_at:timestamptz',
+  online_order_items: 'id:uuid! order_id:uuid! variant_id:uuid! product_name:text! size:text color:text quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric!',
+  online_order_allocations: 'id:uuid! order_id:uuid! order_item_id:uuid! branch_id:uuid! variant_id:uuid! quantity:integer!',
+  offline_sale_sync: 'organization_id:uuid! device_id:text! idempotency_key:text! payload_hash:text branch_id:uuid sale_id:uuid! applied_by:uuid created_at:timestamptz!',
+  sale_returns: 'id:uuid! branch_id:uuid! return_no:text! sale_id:uuid! customer_id:uuid user_id:uuid register_session_id:uuid total:numeric! reason:text notes:text refund_method:text! status:text! idempotency_key:text created_at:timestamptz! legacy_date:text subtotal:numeric manager_approved:boolean! organization_id:uuid!',
+  sale_return_items: 'id:uuid! sale_return_id:uuid! sale_item_id:uuid variant_id:uuid! quantity:integer! unit_price:numeric! total:numeric!',
+  sale_return_refunds: 'id:uuid! organization_id:uuid branch_id:uuid sale_return_id:uuid! method:text! amount:numeric! created_at:timestamptz!',
+  purchase_returns: 'id:uuid! branch_id:uuid return_no:text! purchase_id:uuid! supplier_id:uuid legacy_date:text total:numeric! reason:text notes:text status:text! idempotency_key:text created_at:timestamptz! organization_id:uuid tax_amount:numeric! refund_method:text! refund_amount:numeric! user_id:uuid register_session_id:uuid',
+  purchase_return_items: 'id:uuid! purchase_return_id:uuid! purchase_item_id:uuid variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric!',
+  customer_payments: 'id:uuid! branch_id:uuid customer_id:uuid! user_id:uuid register_session_id:uuid amount:numeric! method:text! notes:text idempotency_key:text created_at:timestamptz! sale_id:uuid sale_return_id:uuid legacy_date:text organization_id:uuid status:text! reversed_at:timestamptz reversal_reason:text',
+  supplier_payments: 'id:uuid! branch_id:uuid supplier_id:uuid! user_id:uuid amount:numeric! method:text! notes:text idempotency_key:text created_at:timestamptz! purchase_id:uuid purchase_return_id:uuid legacy_date:text organization_id:uuid status:text! reversed_at:timestamptz reversal_reason:text register_session_id:uuid',
+  supplier_payment_allocations: 'id:uuid! organization_id:uuid supplier_payment_id:uuid! purchase_id:uuid! amount:numeric! created_at:timestamptz!',
+  customer_payment_allocations: 'id:uuid! organization_id:uuid customer_payment_id:uuid! sale_id:uuid! amount:numeric! created_at:timestamptz!',
+  customer_ledger: 'id:uuid! customer_id:uuid! entry_type:text! reference_type:text reference_id:uuid debit:numeric! credit:numeric! note:text created_at:timestamptz! organization_id:uuid',
+  supplier_ledger: 'id:uuid! supplier_id:uuid! entry_type:text! reference_type:text reference_id:uuid debit:numeric! credit:numeric! note:text created_at:timestamptz! organization_id:uuid',
+  cash_ledger: 'id:uuid! branch_id:uuid register_session_id:uuid user_id:uuid entry_type:text! reference_type:text reference_id:uuid amount_in:numeric! amount_out:numeric! note:text idempotency_key:text created_at:timestamptz! organization_id:uuid account:text!',
+  stock_movements: 'id:uuid! branch_id:uuid! variant_id:uuid! type:text! quantity:integer! reference_type:text reference_id:uuid user_id:uuid created_at:timestamptz! organization_id:uuid!',
+  expenses: 'id:uuid! branch_id:uuid category:text! amount:numeric! note:text user_id:uuid register_session_id:uuid created_at:timestamptz! legacy_date:text expense_type:text recurring_expense_id:uuid period_month:text organization_id:uuid payment_method:text!',
+  budgets: 'id:uuid! branch_id:uuid period_month:text! category:text! planned_amount:numeric! note:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid',
+  owner_transactions: 'id:uuid! branch_id:uuid type:text! amount:numeric! legacy_date:text note:text user_id:uuid created_at:timestamptz! organization_id:uuid payment_method:text!',
+  customer_requests: 'id:uuid! branch_id:uuid! user_id:uuid customer_id:uuid query:text! size:text color:text bought_alternative:boolean! status:text! created_at:timestamptz! updated_at:timestamptz! organization_id:uuid customer_name:text customer_phone:text closed_at:timestamptz closed_by:uuid',
+}
+interface ColumnSpec { name: string; type: string; notNull: boolean }
+const COLUMNS = new Map<BackupTable, ColumnSpec[]>(
+  BACKUP_TABLES.map((t) => [t, COLUMN_SPECS[t].split(' ').map((part) => {
+    const [name, rawType] = part.split(':')
+    return { name, type: rawType.replace(/!$/, ''), notNull: rawType.endsWith('!') }
+  })]))
+const COLUMN_SET = new Map<BackupTable, Set<string>>(
+  BACKUP_TABLES.map((t) => [t, new Set(COLUMNS.get(t)!.map((c) => c.name))]))
+const PRIMARY_KEYS: Partial<Record<BackupTable, string[]>> = {
+  settings: ['organization_id', 'key'],
+  online_order_sequences: ['organization_id', 'date_key'],
+  branch_inventory: ['branch_id', 'variant_id'],
+  document_sequences: ['branch_id', 'document_type', 'date_key'],
+  offline_sale_sync: ['organization_id', 'device_id', 'idempotency_key'],
+}
+const primaryKeyOf = (t: BackupTable) => PRIMARY_KEYS[t] ?? ['id']
+
+// FK map: column -> parent table. Parents 'users'/'organizations' are
+// preserved identity, validated against the DB; every other parent must be
+// present inside the backup itself.
+const FOREIGN_KEYS: Partial<Record<BackupTable, Array<[string, string]>>> = {
+  branches: [['organization_id', 'organizations']],
+  categories: [['organization_id', 'organizations']],
+  brands: [['organization_id', 'organizations']],
+  settings: [['organization_id', 'organizations']],
+  online_order_sequences: [['organization_id', 'organizations']],
+  customers: [['organization_id', 'organizations']],
+  suppliers: [['organization_id', 'organizations']],
+  products: [['brand_id', 'brands'], ['category_id', 'categories'], ['organization_id', 'organizations']],
+  product_variants: [['organization_id', 'organizations'], ['product_id', 'products']],
+  branch_inventory: [['branch_id', 'branches'], ['variant_id', 'product_variants']],
+  document_sequences: [['branch_id', 'branches']],
+  register_sessions: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users']],
+  recurring_expenses: [['branch_id', 'branches'], ['organization_id', 'organizations']],
+  stock_transfers: [['created_by', 'users'], ['from_branch_id', 'branches'], ['organization_id', 'organizations'], ['to_branch_id', 'branches']],
+  stock_transfer_items: [['transfer_id', 'stock_transfers'], ['variant_id', 'product_variants']],
+  purchases: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['supplier_id', 'suppliers'], ['user_id', 'users']],
+  purchase_items: [['purchase_id', 'purchases'], ['variant_id', 'product_variants']],
+  sales: [['branch_id', 'branches'], ['customer_id', 'customers'], ['online_order_id', 'online_orders'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['user_id', 'users']],
+  sale_items: [['sale_id', 'sales'], ['variant_id', 'product_variants']],
+  sale_payments: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['sale_id', 'sales']],
+  online_orders: [['branch_id', 'branches'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['pickup_branch_id', 'branches'], ['sale_id', 'sales']],
+  online_order_items: [['order_id', 'online_orders'], ['variant_id', 'product_variants']],
+  online_order_allocations: [['branch_id', 'branches'], ['order_id', 'online_orders'], ['order_item_id', 'online_order_items'], ['variant_id', 'product_variants']],
+  offline_sale_sync: [['applied_by', 'users'], ['branch_id', 'branches'], ['organization_id', 'organizations'], ['sale_id', 'sales']],
+  sale_returns: [['branch_id', 'branches'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['sale_id', 'sales'], ['user_id', 'users']],
+  sale_return_items: [['sale_item_id', 'sale_items'], ['sale_return_id', 'sale_returns'], ['variant_id', 'product_variants']],
+  sale_return_refunds: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['sale_return_id', 'sale_returns']],
+  purchase_returns: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['purchase_id', 'purchases'], ['register_session_id', 'register_sessions'], ['supplier_id', 'suppliers'], ['user_id', 'users']],
+  purchase_return_items: [['purchase_item_id', 'purchase_items'], ['purchase_return_id', 'purchase_returns'], ['variant_id', 'product_variants']],
+  customer_payments: [['branch_id', 'branches'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['sale_id', 'sales'], ['sale_return_id', 'sale_returns'], ['user_id', 'users']],
+  supplier_payments: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['purchase_id', 'purchases'], ['purchase_return_id', 'purchase_returns'], ['register_session_id', 'register_sessions'], ['supplier_id', 'suppliers'], ['user_id', 'users']],
+  supplier_payment_allocations: [['organization_id', 'organizations'], ['purchase_id', 'purchases'], ['supplier_payment_id', 'supplier_payments']],
+  customer_payment_allocations: [['customer_payment_id', 'customer_payments'], ['organization_id', 'organizations'], ['sale_id', 'sales']],
+  customer_ledger: [['customer_id', 'customers'], ['organization_id', 'organizations']],
+  supplier_ledger: [['organization_id', 'organizations'], ['supplier_id', 'suppliers']],
+  cash_ledger: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['user_id', 'users']],
+  stock_movements: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users'], ['variant_id', 'product_variants']],
+  expenses: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['recurring_expense_id', 'recurring_expenses'], ['register_session_id', 'register_sessions'], ['user_id', 'users']],
+  budgets: [['branch_id', 'branches'], ['organization_id', 'organizations']],
+  owner_transactions: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users']],
+  customer_requests: [['branch_id', 'branches'], ['closed_by', 'users'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['user_id', 'users']],
+}
+// Child tables without organization_id: ownership comes from the parent row.
+const CHILD_PARENT: Partial<Record<BackupTable, [string, BackupTable]>> = {
+  branch_inventory: ['branch_id', 'branches'],
+  document_sequences: ['branch_id', 'branches'],
+  sale_items: ['sale_id', 'sales'],
+  purchase_items: ['purchase_id', 'purchases'],
+  sale_return_items: ['sale_return_id', 'sale_returns'],
+  purchase_return_items: ['purchase_return_id', 'purchase_returns'],
+  stock_transfer_items: ['transfer_id', 'stock_transfers'],
+  online_order_items: ['order_id', 'online_orders'],
+  online_order_allocations: ['order_id', 'online_orders'],
+}
+const SETTINGS_KEYS = new Set(['storeName', 'currency', 'storeAddress', 'storePhone',
+  'taxNumber', 'vatEnabled', 'vatRate', 'vatInclusive', 'invoicePrefix', 'purchasePrefix',
+  'returnPrefix', 'loyaltyRate', 'receiptFooter', 'gs1CompanyPrefix', 'storeTemplate',
+  'sizePresets', 'barcodeLabelSize', 'onlineStoreEnabled', 'onlineStoreTagline',
+  'onlineDeliveryFee', 'onlineFreeDeliveryAbove', 'onlineDeliveryEnabled',
+  'onlinePickupEnabled', 'onlineWhatsapp', 'onlineStoreImage', 'onlineStoreDomain'])
+// Polymorphic reference_id targets (no DB FK). Unknown/dangling pointers are
+// nulled on restore; a pointer at another shop's row is rejected (DB check).
+const REFERENCE_TARGETS: Record<string, BackupTable> = {
+  sale: 'sales', sale_edit: 'sales', offline_sync: 'sales',
+  purchase: 'purchases', purchase_draft: 'purchases',
+  sale_return: 'sale_returns', purchase_return: 'purchase_returns',
+  purchase_return_refund: 'purchase_returns',
+  online_order: 'online_orders', online_order_delivery_fee: 'online_orders',
+  online_order_sale_recorded: 'online_orders', online_order_status: 'online_orders',
+  stock_transfer: 'stock_transfers', expense: 'expenses',
+  owner_transaction: 'owner_transactions',
+  customer_payment: 'customer_payments', customer_payments: 'customer_payments',
+  supplier_payment: 'supplier_payments', supplier_payments: 'supplier_payments',
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isPlainObject = (v: any) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+
+function stableStringify(value: any): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`
+}
+
+// Signing key: BACKUP_SIGNING_KEY (>=32 chars) preferred; otherwise derive
+// from the already-stable DRIVE_TOKEN_ENCRYPTION_KEY with domain separation
+// so Drive backups are signed without new setup. BACKUP_SIGNING_KEY_PREVIOUS
+// keeps old backups verifiable across a rotation. No key = fail closed.
+function signingKeys(): { current: Buffer; previous: Buffer | null } {
+  const raw = process.env.BACKUP_SIGNING_KEY || ''
+  const prevRaw = process.env.BACKUP_SIGNING_KEY_PREVIOUS || ''
+  const parse = (s: string) => (s.length >= 32 ? Buffer.from(s, 'utf8') : null)
+  let current = parse(raw)
+  if (!current) {
+    const driveRaw = process.env.DRIVE_TOKEN_ENCRYPTION_KEY || ''
+    let driveKey: Buffer | null = null
+    try {
+      driveKey = /^[0-9a-f]{64}$/i.test(driveRaw) ? Buffer.from(driveRaw, 'hex') : Buffer.from(driveRaw, 'base64')
+      if (driveKey.length !== 32) driveKey = null
+    } catch { driveKey = null }
+    if (driveKey) current = createHmac('sha256', driveKey).update('kayan-backup-signing-v1').digest()
+  }
+  if (!current)
+    throw new RestoreError('مفتاح توقيع النسخ الاحتياطية غير مهيأ على السيرفر (BACKUP_SIGNING_KEY) — النسخ والاستعادة متوقفان لحماية البيانات', 503)
+  return { current, previous: parse(prevRaw) }
+}
+const keyIdOf = (key: Buffer) => createHash('sha256').update(key).digest('hex').slice(0, 16)
+function signBackup(unsigned: any): any {
+  const { current } = signingKeys()
+  const value = createHmac('sha256', current).update(stableStringify(unsigned)).digest('hex')
+  return { ...unsigned, signature: { alg: 'HMAC-SHA256', keyId: keyIdOf(current), value } }
+}
+function signatureValid(backup: any): boolean {
+  const sig = backup?.signature
+  if (!isPlainObject(sig) || sig.alg !== 'HMAC-SHA256' || typeof sig.value !== 'string') return false
+  const { signature: _ignored, ...unsigned } = backup
+  const payload = stableStringify(unsigned)
+  const given = Buffer.from(sig.value, 'hex')
+  for (const key of [signingKeys().current, signingKeys().previous]) {
+    if (!key) continue
+    const expected = createHmac('sha256', key).update(payload).digest()
+    if (given.length === expected.length && timingSafeEqual(given, expected)) return true
+  }
+  return false
+}
+
+function validateValue(table: BackupTable, col: ColumnSpec, value: any): void {
+  const bad = () => { throw new RestoreError(`قيمة غير صالحة في ${table}.${col.name} — النسخة مرفوضة`) }
+  if (value === null || value === undefined) { if (col.notNull) bad(); return }
+  switch (col.type) {
+    case 'uuid': if (typeof value !== 'string' || !UUID_RE.test(value)) bad(); break
+    case 'text': {
+      if (typeof value !== 'string') bad()
+      const cap = table === 'products' && col.name === 'image' ? 2_100_000 : 250_000
+      if (value.length > cap) bad()
+      break
+    }
+    case 'boolean': if (typeof value !== 'boolean') bad(); break
+    case 'integer':
+      if (!Number.isInteger(value) || Math.abs(value) > 2_147_483_647) bad(); break
+    case 'numeric':
+      if (typeof value === 'number') { if (!Number.isFinite(value)) bad() }
+      else if (typeof value !== 'string' || !/^-?\d+(\.\d+)?$/.test(value)) bad()
+      break
+    case 'date':
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)
+        || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) bad()
+      break
+    case 'timestamptz':
+      if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) bad(); break
+    default: bad()
+  }
+}
+
+/** Structural validation shared by export (self-check) and restore. */
+function validateBackupTables(
+  tables: Record<string, any[]>, organizationId: string, opts: { exactColumns: boolean },
+): { totalRows: number; idsByTable: Map<BackupTable, Set<string>> } {
+  const limits = backupLimits()
+  let totalRows = 0
+  const idsByTable = new Map<BackupTable, Set<string>>()
+  for (const table of BACKUP_TABLES) {
+    const rows = tables[table]
+    if (!Array.isArray(rows)) throw new RestoreError(`جدول ${table} ناقص من النسخة — النسخة جزئية ومرفوضة`)
+    if (rows.length > limits.maxRowsPerTable)
+      throw new RestoreError(`جدول ${table} أكبر من حد الصفوف المسموح — النسخة مرفوضة`, 413)
+    totalRows += rows.length
+    if (totalRows > limits.maxRows)
+      throw new RestoreError('النسخة أكبر من حد الصفوف المسموح — النسخة مرفوضة', 413)
+    const pk = primaryKeyOf(table)
+    const seenPk = new Set<string>()
+    const ids = new Set<string>()
+    for (const row of rows) {
+      if (!isPlainObject(row)) throw new RestoreError(`صف تالف في جدول ${table} — النسخة مرفوضة`)
+      for (const key of Object.keys(row)) {
+        if (!COLUMN_SET.get(table)!.has(key))
+          throw new RestoreError(`عمود غير مسموح ${table}.${key} — النسخة مرفوضة`)
+      }
+      if (opts.exactColumns) {
+        for (const col of COLUMNS.get(table)!) {
+          if (!(col.name in row))
+            throw new RestoreError(`عمود ${table}.${col.name} ناقص — النسخة جزئية ومرفوضة`)
+        }
+      }
+      for (const col of COLUMNS.get(table)!) {
+        if (col.name in row) validateValue(table, col, row[col.name])
+      }
+      const pkValue = pk.map((c) => String(row[c] ?? '')).join('|')
+      if (pk.some((c) => row[c] === null || row[c] === undefined || row[c] === ''))
+        throw new RestoreError(`صف من غير معرّف في جدول ${table} — النسخة مرفوضة`)
+      if (seenPk.has(pkValue)) throw new RestoreError(`معرّف مكرر في جدول ${table} — النسخة مرفوضة`)
+      seenPk.add(pkValue)
+      if (typeof row.id === 'string') ids.add(row.id)
+      // organization_id is never rewritten from another shop: it must
+      // already be this shop (legacy nullable columns may be null and are
+      // then proven by their parent FK below).
+      if ('organization_id' in row && row.organization_id !== null
+        && row.organization_id !== organizationId)
+        throw new RestoreError(`صف في جدول ${table} يخص محلًا آخر — الاستعادة مرفوضة`)
+      if (table === 'settings' && !SETTINGS_KEYS.has(row.key))
+        throw new RestoreError(`إعداد غير مسموح في النسخة (${String(row.key).slice(0, 40)}) — النسخة مرفوضة`)
+      if (table === 'branches' && (!String(row.code || '').trim() || !String(row.name || '').trim()))
+        throw new RestoreError('فرع من غير كود أو اسم في النسخة — النسخة مرفوضة')
+    }
+    idsByTable.set(table, ids)
+  }
+  if (totalRows === 0 || tables.branches.length === 0)
+    throw new RestoreError('النسخة فاضية أو من غير فروع — الاستعادة مرفوضة')
+  // FK resolution inside the backup (users/organizations checked vs DB).
+  for (const table of BACKUP_TABLES) {
+    for (const row of tables[table]) {
+      for (const [col, parent] of FOREIGN_KEYS[table] ?? []) {
+        const value = row[col]
+        if (value === null || value === undefined) continue
+        if (parent === 'organizations') {
+          if (value !== organizationId)
+            throw new RestoreError(`صف في جدول ${table} يخص محلًا آخر — الاستعادة مرفوضة`)
+        } else if (parent !== 'users') {
+          if (!idsByTable.get(parent as BackupTable)?.has(value))
+            throw new RestoreError(`مرجع ${table}.${col} مش موجود داخل النسخة — النسخة جزئية أو تخص محلًا آخر ومرفوضة`)
+        }
+      }
+    }
+  }
+  return { totalRows, idsByTable }
+}
+
+export interface RestoreOptions {
+  platformAdmin?: boolean
+  createdBy?: string | null
+  source?: 'upload' | 'drive'
+}
+export interface VerifiedBackup {
+  signed: boolean
+  legacyUnsigned: boolean
+  tables: Record<BackupTable, any[]>
+  totalRows: number
+  idsByTable: Map<BackupTable, Set<string>>
+}
+
+export function verifyShopBackup(
+  backup: any, organizationId: string, opts: RestoreOptions = {},
+): VerifiedBackup {
+  if (!isPlainObject(backup) || backup.format !== 'kayan-shop-backup'
+    || ![1, 2].includes(backup.version))
+    throw new RestoreError('صيغة النسخة غير مدعومة')
+  if (!isPlainObject(backup.organization) || backup.organization.id !== organizationId)
+    throw new RestoreError('النسخة دي لمحل تاني — الاستعادة مرفوضة')
+  if (!isPlainObject(backup.tables)) throw new RestoreError('النسخة من غير جداول')
+  if (typeof backup.exportedAt !== 'string' || Number.isNaN(Date.parse(backup.exportedAt)))
+    throw new RestoreError('تاريخ النسخة غير صالح — النسخة مرفوضة')
+  const limits = backupLimits()
+  const tableNames = Object.keys(backup.tables)
+  for (const name of tableNames) {
+    if (!BACKUP_TABLE_SET.has(name) && !FORBIDDEN_TABLES.has(name))
+      throw new RestoreError(`جدول غير معروف في النسخة (${name.slice(0, 40)}) — النسخة مرفوضة`)
+    if (!Array.isArray(backup.tables[name]))
+      throw new RestoreError(`جدول ${name} في النسخة تالف`)
+  }
+  // Cheap caps first: never checksum/HMAC an unbounded crafted payload.
+  let declaredRows = 0
+  for (const name of tableNames) {
+    if (backup.tables[name].length > limits.maxRowsPerTable)
+      throw new RestoreError(`جدول ${name} أكبر من حد الصفوف المسموح — النسخة مرفوضة`, 413)
+    declaredRows += backup.tables[name].length
+    if (declaredRows > limits.maxRows + 100_000)
+      throw new RestoreError('النسخة أكبر من حد الصفوف المسموح — النسخة مرفوضة', 413)
+    if (BACKUP_TABLE_SET.has(name)) {
+      for (const row of backup.tables[name]) {
+        if (!isPlainObject(row)) throw new RestoreError(`صف تالف في جدول ${name} — النسخة مرفوضة`)
+        for (const value of Object.values(row)) {
+          if (value !== null && typeof value === 'object')
+            throw new RestoreError(`قيمة غير صالحة في جدول ${name} — النسخة مرفوضة`)
+        }
+      }
+    }
+  }
+  const signed = backup.version === 2
+  if (signed) {
+    const extra = tableNames.filter((t) => !BACKUP_TABLE_SET.has(t))
+    if (extra.length)
+      throw new RestoreError(`النسخة فيها جداول غير مسموحة (${extra.join(', ')}) — الاستعادة مرفوضة`)
+    if (!signatureValid(backup))
+      throw new RestoreError('توقيع النسخة (HMAC) غير صحيح — الملف متعدل أو من سيرفر تاني والاستعادة مرفوضة')
+    const checksum = createHash('sha256').update(stableStringify(backup.tables)).digest('hex')
+    if (checksum !== backup.checksum)
+      throw new RestoreError('بصمة النسخة (checksum) غير مطابقة — الملف تالف أو متعدل')
+  } else {
+    // Legacy unsigned: platform_admin only, checksum over the original
+    // tables (including stripped ones) exactly as the old exporter made it.
+    if (!opts.platformAdmin)
+      throw new RestoreError('دي نسخة قديمة غير موقعة — استعادتها لأدمن المنصة فقط، أو اعمل نسخة جديدة موقعة من البرنامج', 403)
+    const checksum = createHash('sha256').update(JSON.stringify(backup.tables)).digest('hex')
+    if (checksum !== backup.checksum)
+      throw new RestoreError('بصمة النسخة (checksum) غير مطابقة — الملف تالف أو متعدل')
+  }
+  const tables = {} as Record<BackupTable, any[]>
+  for (const table of BACKUP_TABLES) {
+    if (!(table in backup.tables))
+      throw new RestoreError(`جدول ${table} ناقص من النسخة — النسخة جزئية ومرفوضة`)
+    tables[table] = backup.tables[table]
+  }
+  if (!isPlainObject(backup.counts))
+    throw new RestoreError('النسخة من غير عدّادات جداول — النسخة جزئية ومرفوضة')
+  for (const table of BACKUP_TABLES) {
+    if (backup.counts[table] !== tables[table].length)
+      throw new RestoreError(`عدد صفوف ${table} في النسخة لا يطابق المسجل — النسخة مرفوضة`)
+  }
+  const { totalRows, idsByTable } = validateBackupTables(tables, organizationId,
+    { exactColumns: signed })
+  const bytes = Buffer.byteLength(JSON.stringify(backup), 'utf8')
+  if (bytes > limits.maxBytes)
+    throw new RestoreError('حجم النسخة أكبر من الحد المسموح — الاستعادة مرفوضة', 413)
+  return { signed, legacyUnsigned: !signed, tables, totalRows, idsByTable }
+}
+
+// Ownership predicate for export/delete: rows of this shop, plus legacy
+// rows whose organization_id is still NULL but whose parent belongs to
+// this shop (pre-multi-tenant leftovers). Rows of another shop never match.
+const ORG_PARENTS = new Set(['branches', 'categories', 'brands', 'customers',
+  'suppliers', 'products', 'product_variants', 'register_sessions',
+  'recurring_expenses', 'stock_transfers', 'purchases', 'sales', 'online_orders',
+  'sale_returns', 'purchase_returns', 'customer_payments', 'supplier_payments', 'users'])
+function ownRowPredicate(table: BackupTable): string {
+  const child = CHILD_PARENT[table]
+  if (child) {
+    const [col, parent] = child
+    return `EXISTS (SELECT 1 FROM "${parent}" p WHERE p.id = t."${col}" AND p.organization_id = $1)`
+  }
+  const clauses = ['t.organization_id = $1']
+  if (!COLUMN_SET.get(table)!.has('organization_id')) return clauses[0]
+  const parentClauses = (FOREIGN_KEYS[table] ?? [])
+    .filter(([, parent]) => ORG_PARENTS.has(parent))
+    .map(([col, parent]) =>
+      `EXISTS (SELECT 1 FROM "${parent}" p WHERE p.id = t."${col}" AND p.organization_id = $1)`)
+  if (parentClauses.length)
+    clauses.push(`(t.organization_id IS NULL AND (${parentClauses.join(' OR ')}))`)
+  return `(${clauses.join(' OR ')})`
 }
 
 const EXPORT_PAGE = 1000
-async function exportRows(db: Db, sql: string, organizationId: string): Promise<any[]> {
+async function exportRows(db: Db, table: BackupTable, organizationId: string): Promise<any[]> {
+  const order = primaryKeyOf(table).map((c) => `t."${c}"`).join(', ')
+  const sql = `SELECT t.* FROM "${table}" t WHERE ${ownRowPredicate(table)} ORDER BY ${order}`
   const rows: any[] = []
   for (let offset = 0; ; offset += EXPORT_PAGE) {
     const page = await db.query(`${sql} LIMIT ${EXPORT_PAGE} OFFSET ${offset}`, [organizationId])
@@ -265,29 +731,53 @@ async function exportRows(db: Db, sql: string, organizationId: string): Promise<
   }
 }
 
-export async function exportShopData(db: Db, organizationId: string) {
+function normalizeExportRow(table: BackupTable, row: any, organizationId: string): any {
+  const out: Record<string, any> = {}
+  for (const col of COLUMNS.get(table)!) {
+    let value = row[col.name]
+    if (value instanceof Date)
+      value = col.type === 'date' ? value.toISOString().slice(0, 10) : value.toISOString()
+    if (col.name === 'organization_id' && value === null) value = organizationId
+    if (value !== null && typeof value === 'object')
+      throw new Error(`قيمة غير متوقعة في ${table}.${col.name} أثناء النسخ`)
+    out[col.name] = value === undefined ? null : value
+  }
+  return out
+}
+
+async function exportShopDataTx(db: Db, organizationId: string) {
   const org = (await db.query(
     'SELECT id, name, slug, shop_code, status, created_at FROM organizations WHERE id = $1', [organizationId]))[0]
   if (!org) throw new Error('المحل غير موجود')
-  const orgTables = await db.query(
-    `SELECT table_name FROM information_schema.columns
-     WHERE table_schema = 'public' AND column_name = 'organization_id' ORDER BY table_name`)
-  const tables: Record<string, any[]> = {}
-  for (const { table_name } of orgTables) {
-    if (EXCLUDE_TABLES.has(table_name)) continue
-    tables[table_name] = stripSecrets(table_name,
-      await exportRows(db, `SELECT * FROM "${table_name}" WHERE organization_id = $1`, organizationId))
+  const tables = {} as Record<BackupTable, any[]>
+  for (const table of BACKUP_TABLES) {
+    tables[table] = (await exportRows(db, table, organizationId))
+      .map((row) => normalizeExportRow(table, row, organizationId))
   }
-  for (const [table, sql] of CHILD_TABLES) {
-    try { tables[table] = await exportRows(db, sql, organizationId) } catch { /* table absent in older schema */ }
-  }
-  const counts = Object.fromEntries(Object.entries(tables).map(([t, rows]) => [t, rows.length]))
-  const checksum = createHash('sha256').update(JSON.stringify(tables)).digest('hex')
-  return {
-    format: 'kayan-shop-backup', version: 1, exportedAt: new Date().toISOString(),
+  // Never produce a backup that restore would refuse (cross-shop FK left
+  // in the data, duplicate ids, forbidden settings key, ...).
+  const { totalRows } = validateBackupTables(tables, organizationId, { exactColumns: true })
+  const counts = Object.fromEntries(BACKUP_TABLES.map((t) => [t, tables[t].length]))
+  const checksum = createHash('sha256').update(stableStringify(tables)).digest('hex')
+  const backup = signBackup({
+    format: 'kayan-shop-backup', version: 2, exportedAt: new Date().toISOString(),
     organization: { id: org.id, name: org.name, slug: org.slug, shopCode: org.shop_code },
     counts, checksum, tables,
-  }
+  })
+  const limits = backupLimits()
+  if (totalRows > limits.maxRows
+    || Buffer.byteLength(JSON.stringify(backup), 'utf8') > limits.maxBytes)
+    throw new RestoreError('بيانات المحل أكبر من حد النسخة القابلة للاستعادة — ارفع BACKUP_MAX_BYTES/BACKUP_MAX_ROWS على السيرفر قبل النسخ', 413)
+  return backup
+}
+
+export async function exportShopData(db: Db, organizationId: string) {
+  // One repeatable-read snapshot: a sale landing mid-export cannot leave
+  // the backup with a header but no items (or the reverse).
+  return db.tx(async (tx) => {
+    await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    return exportShopDataTx(tx, organizationId)
+  })
 }
 
 /** Chunked serialization + gzip: no single giant string / multipart copy. */
@@ -306,138 +796,267 @@ export function buildBackupContent(backup: any): { content: Buffer; rawBytes: nu
   return { content: gzipSync(raw, { level: 6 }), rawBytes: raw.length }
 }
 
-export class RestoreError extends Error {}
-export function verifyShopBackup(backup: any, organizationId: string): void {
-  if (!backup || backup.format !== 'kayan-shop-backup' || backup.version !== 1)
-    throw new RestoreError('صيغة النسخة غير مدعومة')
-  if (backup.organization?.id !== organizationId)
-    throw new RestoreError('النسخة دي لمحل تاني — الاستعادة مرفوضة')
-  if (!backup.tables || typeof backup.tables !== 'object')
-    throw new RestoreError('النسخة من غير جداول')
-  for (const [table, rows] of Object.entries<any>(backup.tables)) {
-    if (!Array.isArray(rows)) throw new RestoreError(`جدول ${table} في النسخة تالف`)
-    if (backup.counts && backup.counts[table] !== rows.length)
-      throw new RestoreError(`عدد صفوف ${table} في النسخة لا يطابق المسجل`)
+async function assertNoForeignIds(
+  tx: Db, organizationId: string, verified: VerifiedBackup,
+): Promise<{ ownUserIds: Set<string>; danglingReferenceIds: Set<string> }> {
+  // Any backup id that already exists under another shop (or unowned with
+  // no parent in this shop) is rejected — restore must never steal a row.
+  for (const table of BACKUP_TABLES) {
+    const ids = [...verified.idsByTable.get(table)!]
+    if (!ids.length) continue
+    const child = CHILD_PARENT[table]
+    const ownerExpr = child
+      ? `(SELECT p.organization_id FROM "${child[1]}" p WHERE p.id = t."${child[0]}")`
+      : `COALESCE(t.organization_id${(FOREIGN_KEYS[table] ?? [])
+          .filter(([, parent]) => ORG_PARENTS.has(parent))
+          .map(([col, parent]) => `, (SELECT p.organization_id FROM "${parent}" p WHERE p.id = t."${col}")`)
+          .join('')})`
+    const existing = await tx.query(
+      `SELECT t.id, ${ownerExpr} AS owner FROM "${table}" t WHERE t.id = ANY($1::uuid[])`, [ids])
+    for (const row of existing) {
+      if (row.owner !== organizationId)
+        throw new RestoreError(`معرّف في جدول ${table} موجود عند محل تاني — الاستعادة مرفوضة`)
+    }
   }
-  const checksum = createHash('sha256').update(JSON.stringify(backup.tables)).digest('hex')
-  if (checksum !== backup.checksum)
-    throw new RestoreError('بصمة النسخة (checksum) غير مطابقة — الملف تالف أو متعدل')
-}
-
-// Tables whose identity/credentials are preserved across a restore:
-// users keep their PINs/passwords (backups strip them), branches are
-// upserted (users point at them). Everything else is replaced wholesale
-// inside one transaction — a failed restore changes nothing.
-const PRESERVE_TABLES = new Set(['users', 'branches'])
-const CHILD_DELETE_SQL: Record<string, string> = {
-  branch_inventory: `DELETE FROM branch_inventory bi USING branches b
-    WHERE bi.branch_id = b.id AND b.organization_id = $1`,
-  document_sequences: `DELETE FROM document_sequences ds USING branches b
-    WHERE ds.branch_id = b.id AND b.organization_id = $1`,
+  // User references: must be current users of this shop. A user of another
+  // shop is rejected; a since-deleted user is nulled (register_sessions
+  // cannot be nulled, so those reject instead).
+  const userRefs = new Set<string>()
+  for (const table of BACKUP_TABLES) {
+    for (const [col, parent] of FOREIGN_KEYS[table] ?? []) {
+      if (parent !== 'users') continue
+      for (const row of verified.tables[table]) if (row[col]) userRefs.add(row[col])
+    }
+  }
+  const ownUserIds = new Set<string>()
+  if (userRefs.size) {
+    const rows = await tx.query(
+      'SELECT id, organization_id FROM users WHERE id = ANY($1::uuid[])', [[...userRefs]])
+    for (const row of rows) {
+      if (row.organization_id !== organizationId)
+        throw new RestoreError('النسخة بتشير لمستخدم عند محل تاني — الاستعادة مرفوضة')
+      ownUserIds.add(row.id)
+    }
+  }
+  for (const row of verified.tables.register_sessions) {
+    if (!ownUserIds.has(row.user_id))
+      throw new RestoreError('وردية في النسخة بتشير لمستخدم مش موجود في المحل — الاستعادة مرفوضة')
+  }
+  // Settings domain must not belong to another shop.
+  const domainRow = verified.tables.settings.find((r) => r.key === 'onlineStoreDomain')
+  const domain = String(domainRow?.value || '').trim().toLowerCase()
+  if (domain) {
+    const taken = await tx.query(
+      `SELECT organization_id FROM settings WHERE key = 'onlineStoreDomain'
+         AND lower(value) IN ($1, $2) AND organization_id <> $3`,
+      [domain, domain.replace(/^www\./, ''), organizationId])
+    if (taken.length)
+      throw new RestoreError('دومين المتجر في النسخة مربوط بمحل تاني — الاستعادة مرفوضة')
+  }
+  // Polymorphic reference_id pointers that are not inside the backup:
+  // reject if the id exists under another shop, otherwise treat as a
+  // dangling legacy pointer and null it during insert.
+  const allBackupIds = new Set<string>()
+  for (const ids of verified.idsByTable.values()) for (const id of ids) allBackupIds.add(id)
+  const unknownRefs = new Set<string>()
+  for (const table of BACKUP_TABLES) {
+    if (!COLUMN_SET.get(table)!.has('reference_id')) continue
+    for (const row of verified.tables[table]) {
+      const ref = row.reference_id
+      if (!ref || allBackupIds.has(ref) || ownUserIds.has(ref) || ref === organizationId) continue
+      const target = REFERENCE_TARGETS[String(row.reference_type || '')]
+      if (target && verified.idsByTable.get(target)?.has(ref)) continue
+      unknownRefs.add(ref)
+    }
+  }
+  if (unknownRefs.size) {
+    const refIds = [...unknownRefs]
+    const ownerTables: Array<[string, string]> = [
+      ...BACKUP_TABLES.filter((t) => COLUMN_SET.get(t)!.has('id'))
+        .map((t) => [t, CHILD_PARENT[t]
+          ? `(SELECT p.organization_id FROM "${CHILD_PARENT[t]![1]}" p WHERE p.id = t."${CHILD_PARENT[t]![0]}")`
+          : 't.organization_id'] as [string, string]),
+      ['users', 't.organization_id'], ['subscriptions', 't.organization_id'],
+      ['payment_transactions', 't.organization_id'], ['eta_documents', 't.organization_id'],
+      ['hardware_jobs', 't.organization_id'], ['backup_records', 't.organization_id'],
+      ['audit_logs', 't.organization_id'], ['error_logs', 't.organization_id'],
+      ['organizations', 't.id'],
+    ]
+    for (const [table, ownerExpr] of ownerTables) {
+      const rows = await tx.query(
+        `SELECT ${ownerExpr} AS owner FROM "${table}" t WHERE t.id = ANY($1::uuid[])`, [refIds])
+      for (const row of rows) {
+        if (row.owner && row.owner !== organizationId)
+          throw new RestoreError('النسخة بتشير لبيانات عند محل تاني — الاستعادة مرفوضة')
+      }
+    }
+  }
+  return { ownUserIds, danglingReferenceIds: unknownRefs }
 }
 
 export async function restoreShopBackup(
-  db: Db, organizationId: string, backup: any,
-): Promise<{ restored: Record<string, number>; skippedTables: string[] }> {
-  verifyShopBackup(backup, organizationId)
-  return db.tx(async (tx) => {
-    const columnsRows = await tx.query(
-      `SELECT table_name, column_name FROM information_schema.columns
-       WHERE table_schema = 'public' ORDER BY table_name, ordinal_position`)
-    const columns = new Map<string, string[]>()
-    for (const r of columnsRows) {
-      if (!columns.has(r.table_name)) columns.set(r.table_name, [])
-      columns.get(r.table_name)!.push(r.column_name)
-    }
-    const fkRows = await tx.query(
-      `SELECT tc.table_name AS child, ccu.table_name AS parent
-       FROM information_schema.table_constraints tc
-       JOIN information_schema.constraint_column_usage ccu
-         ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-       WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'`)
-    const backupTables = Object.keys(backup.tables).filter((t) => columns.has(t))
-    const skippedTables = Object.keys(backup.tables).filter((t) => !columns.has(t))
-    // Topological order: parents before children (insert), reverse to delete.
-    const inSet = new Set(backupTables)
-    const deps = new Map<string, Set<string>>(backupTables.map((t) => [t, new Set()]))
-    for (const { child, parent } of fkRows) {
-      if (inSet.has(child) && inSet.has(parent) && child !== parent) deps.get(child)!.add(parent)
-    }
-    const order: string[] = []
-    const visiting = new Set<string>()
-    const visit = (t: string) => {
-      if (order.includes(t) || visiting.has(t)) return
-      visiting.add(t)
-      for (const parent of deps.get(t) ?? []) visit(parent)
-      visiting.delete(t)
-      order.push(t)
-    }
-    for (const t of backupTables) visit(t)
+  db: Db, organizationId: string, backup: any, opts: RestoreOptions = {},
+): Promise<{
+  restored: Record<string, number>; skippedTables: string[]
+  signed: boolean; legacyUnsigned: boolean; safetySnapshotId: string
+}> {
+  const verified = verifyShopBackup(backup, organizationId, opts)
+  try {
+    return await db.tx(async (tx) => {
+      // Serialize against concurrent writes to this shop's data (and other
+      // shops' settings, for the domain check) for the whole restore.
+      await tx.query(
+        `LOCK TABLE ${BACKUP_TABLES.map((t) => `"${t}"`).join(', ')},
+           users, organizations, backup_snapshots IN ACCESS EXCLUSIVE MODE`)
+      const org = (await tx.query(
+        'SELECT id FROM organizations WHERE id = $1', [organizationId]))[0]
+      if (!org) throw new RestoreError('المحل غير موجود', 404)
+      const { ownUserIds, danglingReferenceIds } = await assertNoForeignIds(tx, organizationId, verified)
 
-    const existingUsers = new Set(
-      (await tx.query('SELECT id FROM users WHERE organization_id = $1', [organizationId]))
-        .map((r: any) => r.id))
-    const userRefColumns = new Set(['user_id', 'created_by', 'applied_by', 'reviewed_by', 'connected_by'])
-
-    const cleanRow = (table: string, row: any) => {
-      const out: Record<string, any> = {}
-      for (const col of columns.get(table) ?? []) {
-        if (col === 'pin_hash' || col === 'password_hash') continue
-        if (!(col in row)) continue
-        let value = row[col]
-        if (col === 'organization_id') value = organizationId
-        if (userRefColumns.has(col) && value && !existingUsers.has(value)) value = null
-        out[col] = value !== null && typeof value === 'object' ? JSON.stringify(value) : value
+      // Safety snapshot of the CURRENT state, always, before any delete.
+      // It commits atomically with the restore: if the restore rolls back
+      // the data is untouched; if it commits the snapshot is durable.
+      const safety = await exportShopDataTx(tx, organizationId)
+      const { content } = buildBackupContent(safety)
+      if (content.length > backupLimits().maxBytes)
+        throw new RestoreError('نسخة الأمان أكبر من الحد المسموح — الاستعادة اتوقفت قبل أي تعديل', 413)
+      let createdBy: string | null = null
+      if (opts.createdBy && ownUserIds.has(opts.createdBy)) createdBy = opts.createdBy
+      else if (opts.createdBy) {
+        const actor = (await tx.query(
+          'SELECT id FROM users WHERE id = $1 AND organization_id = $2',
+          [opts.createdBy, organizationId]))[0]
+        createdBy = actor?.id ?? null
       }
-      return out
-    }
-    const insertRows = async (table: string, rows: any[], onConflict = '') => {
-      const cleaned = rows.map((r) => cleanRow(table, r)).filter((r) => Object.keys(r).length)
-      if (!cleaned.length) return 0
-      const cols = Object.keys(cleaned[0])
-      const BATCH = 200
-      for (let i = 0; i < cleaned.length; i += BATCH) {
-        const batch = cleaned.slice(i, i + BATCH)
-        const values: any[] = []
-        const tuples = batch.map((row) => {
-          const placeholders = cols.map((col) => { values.push(row[col] ?? null); return `$${values.length}` })
-          return `(${placeholders.join(',')})`
-        })
+      const snapshot = (await tx.query(
+        `INSERT INTO backup_snapshots(organization_id, kind, source, checksum,
+           signature_key_id, size_bytes, row_count, payload, created_by, expires_at)
+         VALUES ($1,'pre_restore',$2,$3,$4,$5,$6,decode($7,'hex'),$8, now() + interval '30 days')
+         RETURNING id`,
+        [organizationId, opts.source === 'drive' ? 'drive' : 'upload', safety.checksum,
+         safety.signature?.keyId ?? null, content.length,
+         Object.values(safety.counts).reduce((s: number, n: any) => s + Number(n), 0),
+         content.toString('hex'), createdBy]))[0]
+      await tx.query(
+        `DELETE FROM backup_snapshots WHERE organization_id = $1 AND (
+           expires_at <= now() OR id NOT IN (
+             SELECT id FROM backup_snapshots WHERE organization_id = $1
+             ORDER BY created_at DESC, id DESC LIMIT 5))`, [organizationId])
+
+      const cleanRow = (table: BackupTable, row: any) => {
+        const out: Record<string, any> = {}
+        for (const col of COLUMNS.get(table)!) {
+          if (!(col.name in row)) continue
+          let value = row[col.name]
+          if (col.name === 'organization_id') value = organizationId
+          const fkParent = (FOREIGN_KEYS[table] ?? []).find(([c]) => c === col.name)?.[1]
+          if (fkParent === 'users' && value && !ownUserIds.has(value)) value = null
+          if (col.name === 'reference_id' && value && danglingReferenceIds.has(value)) value = null
+          if (table === 'sales' && col.name === 'online_order_id') value = null // back-filled below
+          out[col.name] = value
+        }
+        return out
+      }
+      const insertRows = async (table: BackupTable, rows: any[], onConflict = '') => {
+        const cleaned = rows.map((r) => cleanRow(table, r))
+        // Group by column set (legacy rows may omit newer columns so DB
+        // defaults apply instead of explicit NULLs).
+        const groups = new Map<string, any[]>()
+        for (const row of cleaned) {
+          const key = Object.keys(row).sort().join(',')
+          if (!groups.has(key)) groups.set(key, [])
+          groups.get(key)!.push(row)
+        }
+        let inserted = 0
+        for (const group of groups.values()) {
+          const cols = Object.keys(group[0])
+          const BATCH = 200
+          for (let i = 0; i < group.length; i += BATCH) {
+            const batch = group.slice(i, i + BATCH)
+            const values: any[] = []
+            const tuples = batch.map((row) => {
+              const placeholders = cols.map((col) => { values.push(row[col] ?? null); return `$${values.length}` })
+              return `(${placeholders.join(',')})`
+            })
+            await tx.query(
+              `INSERT INTO "${table}" (${cols.map((c) => `"${c}"`).join(',')}) VALUES ${tuples.join(',')} ${onConflict}`,
+              values)
+          }
+          inserted += group.length
+        }
+        return inserted
+      }
+
+      // Branches first (upsert own/new only — foreign ids already rejected;
+      // absent current branches are preserved for users/sessions).
+      if (verified.tables.branches.length) {
+        const present = new Set(verified.tables.branches.flatMap((r) => Object.keys(r)))
+        const updateCols = COLUMNS.get('branches')!
+          .map((c) => c.name)
+          .filter((c) => c !== 'id' && c !== 'organization_id' && present.has(c))
+        const updates = updateCols.map((c) => `"${c}" = EXCLUDED."${c}"`).join(', ')
+        await insertRows('branches', verified.tables.branches,
+          updates ? `ON CONFLICT (id) DO UPDATE SET ${updates}` : 'ON CONFLICT (id) DO NOTHING')
+      }
+
+      // Delete current shop data, children first, explicitly per table —
+      // never relying on cascade (RESTRICT FKs to variants/sales/...).
+      for (const table of [...BACKUP_TABLES].reverse()) {
+        if (table === 'branches') continue
+        await tx.query(`DELETE FROM "${table}" t WHERE ${ownRowPredicate(table)}`, [organizationId])
+      }
+
+      const restored: Record<string, number> = {}
+      for (const table of BACKUP_TABLES) {
+        if (table === 'branches') { restored[table] = verified.tables.branches.length; continue }
+        restored[table] = await insertRows(table, verified.tables[table])
+      }
+      // Close the sales<->online_orders cycle now that both sides exist.
+      for (const sale of verified.tables.sales) {
+        if (!sale.online_order_id) continue
         await tx.query(
-          `INSERT INTO "${table}" (${cols.map((c) => `"${c}"`).join(',')}) VALUES ${tuples.join(',')} ${onConflict}`,
-          values)
+          'UPDATE sales SET online_order_id = $2 WHERE id = $1 AND organization_id = $3',
+          [sale.id, sale.online_order_id, organizationId])
       }
-      return cleaned.length
-    }
-
-    // Branches first (upsert, never delete: users/sessions point at them).
-    if (backup.tables.branches?.length) {
-      const branchCols = (columns.get('branches') ?? [])
-        .filter((c) => c !== 'id' && c in (backup.tables.branches[0] ?? {}))
-      const updates = branchCols.map((c) => `"${c}" = EXCLUDED."${c}"`).join(', ')
-      await insertRows('branches', backup.tables.branches,
-        updates ? `ON CONFLICT (id) DO UPDATE SET ${updates}` : 'ON CONFLICT (id) DO NOTHING')
-    }
-
-    // Delete current shop data, children first.
-    for (const table of [...order].reverse()) {
-      if (PRESERVE_TABLES.has(table)) continue
-      if (CHILD_DELETE_SQL[table]) {
-        await tx.query(CHILD_DELETE_SQL[table], [organizationId])
-      } else if ((columns.get(table) ?? []).includes('organization_id')) {
-        await tx.query(`DELETE FROM "${table}" WHERE organization_id = $1`, [organizationId])
+      return {
+        restored, skippedTables: [] as string[],
+        signed: verified.signed, legacyUnsigned: verified.legacyUnsigned,
+        safetySnapshotId: snapshot.id as string,
       }
-      // Pure child tables (sale_items…) cascade from their parents above.
-    }
-
-    const restored: Record<string, number> = {}
-    for (const table of order) {
-      if (PRESERVE_TABLES.has(table)) continue
-      restored[table] = await insertRows(table, backup.tables[table] ?? [])
-    }
-    return { restored, skippedTables }
-  })
+    })
+  } catch (e: any) {
+    if (e instanceof RestoreError) throw e
+    if (e?.code === '42P01')
+      throw new RestoreError('جدول نسخ الأمان غير موجود — طبّق هجرة 0013_backup_safety_snapshots قبل الاستعادة', 503)
+    if (['23502', '23503', '23505', '23514', '22P02', '22007', '22008'].includes(e?.code))
+      throw new RestoreError('بيانات النسخة لا تطابق قيود قاعدة البيانات — الاستعادة اتلغت والبيانات الحالية زي ما هي')
+    throw e
+  }
 }
+
+export async function listSafetySnapshots(db: Db, organizationId: string) {
+  return db.query(
+    `SELECT id, kind, source, checksum, size_bytes, row_count, created_at, expires_at
+     FROM backup_snapshots WHERE organization_id = $1 AND expires_at > now()
+     ORDER BY created_at DESC LIMIT 10`, [organizationId])
+}
+
+export async function downloadSafetySnapshot(
+  db: Db, organizationId: string, snapshotId: string,
+): Promise<{ backup: any; createdAt: string } | null> {
+  if (!UUID_RE.test(snapshotId)) return null
+  const row = (await db.query(
+    `SELECT payload, created_at FROM backup_snapshots
+     WHERE id = $1 AND organization_id = $2 AND expires_at > now()`,
+    [snapshotId, organizationId]))[0]
+  if (!row) return null
+  const raw = Buffer.isBuffer(row.payload) ? row.payload
+    : row.payload instanceof Uint8Array ? Buffer.from(row.payload)
+    : Buffer.from(String(row.payload).replace(/^\\x/, ''), 'hex')
+  const text = gunzipSync(raw, { maxOutputLength: backupLimits().maxBytes + 1 }).toString('utf8')
+  return { backup: JSON.parse(text), createdAt: new Date(row.created_at).toISOString() }
+}
+
 
 export async function driveAccessToken(db: Db, config: DriveConfig, organizationId: string) {
   const conn = (await db.query('SELECT * FROM drive_connections WHERE organization_id = $1', [organizationId]))[0]

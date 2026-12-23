@@ -506,6 +506,7 @@ export function UsersSection() {
                                   ? 'تغيير PIN الدخول'
                                   : 'تعيين PIN الدخول'
                               }
+                              aria-label={u.hasPin ? `تغيير PIN دخول ${u.name}` : `تعيين PIN دخول ${u.name}`}
                             >
                               <Hash
                                 className={`size-4 ${
@@ -578,6 +579,7 @@ export function UsersSection() {
                               variant="ghost"
                               size="icon"
                               title="حذف المستخدم"
+                              aria-label={`حذف المستخدم ${u.name}`}
                             >
                               <Trash2 className="size-4 text-destructive" />
                             </Button>

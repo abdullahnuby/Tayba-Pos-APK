@@ -16,13 +16,14 @@ import {
   defaultStorage,
   newId,
   payloadFingerprint,
-  readJson,
   roundMoney,
   writeJson,
   type KeyValueStorage,
 } from './storage'
 
 export const SALE_QUEUE_KEY = 'kayan-offline-sale-queue-v1'
+/** Corrupt queue JSON is quarantined here verbatim, never overwritten. */
+export const SALE_QUEUE_CORRUPT_KEY = 'kayan-offline-sale-queue-corrupt-v1'
 
 export type QueuedSaleStatus =
   | 'pending' // waiting to be sent (or waiting for its retry time)
@@ -196,6 +197,12 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
 export class SaleQueue {
   private scope: OfflineScope | null
   private storage: KeyValueStorage
+  /** Last known queue kept in memory when persistence fails (quota /
+   *  private mode): sync keeps working from memory instead of dying
+   *  until reload, and the next successful save flushes everything. */
+  private memory: QueuedSale[] | null = null
+  private memoryDirty = false
+  private quarantinedRaw: string | null = null
   private now: () => number
   private baseRetryMs: number
   private maxRetryMs: number
@@ -251,9 +258,69 @@ export class SaleQueue {
     return this.loadAll().filter((s) => !this.visible(s)).length
   }
 
+  /** Raw corrupt queue JSON preserved for manual recovery, if any. */
+  corruptQuarantine(): string | null {
+    if (this.quarantinedRaw) return this.quarantinedRaw
+    try { return this.storage.getItem(SALE_QUEUE_CORRUPT_KEY) } catch { return null }
+  }
+
+  private quarantine(raw: string): void {
+    this.quarantinedRaw = raw
+    try {
+      const existing = this.storage.getItem(SALE_QUEUE_CORRUPT_KEY)
+      if (existing !== raw) this.storage.setItem(SALE_QUEUE_CORRUPT_KEY, raw)
+    } catch { /* memory copy above still holds it for this session */ }
+  }
+
+  /** Salvage complete sale objects from truncated/corrupt queue JSON. */
+  private salvage(raw: string): QueuedSale[] {
+    const out: QueuedSale[] = []
+    let depth = 0; let start = -1; let inString = false; let escaped = false
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === '{') { if (depth === 0) start = i; depth++ }
+      else if (ch === '}') {
+        depth--
+        if (depth === 0 && start >= 0) {
+          try {
+            const entry = JSON.parse(raw.slice(start, i + 1))
+            if (entry && typeof entry.idempotencyKey === 'string' && entry.payload?.items)
+              out.push(entry)
+          } catch { /* incomplete object: raw stays quarantined */ }
+          start = -1
+        }
+      }
+    }
+    return out
+  }
+
   private loadAll(): QueuedSale[] {
-    const raw = readJson<QueuedSale[]>(this.storage, SALE_QUEUE_KEY)
-    const sales = Array.isArray(raw) ? raw : []
+    if (this.memoryDirty && this.memory) return structuredClone(this.memory)
+    let rawText: string | null = null
+    try { rawText = this.storage.getItem(SALE_QUEUE_KEY) } catch { rawText = null }
+    let sales: QueuedSale[] = []
+    if (rawText) {
+      let parsed: unknown = null
+      try { parsed = JSON.parse(rawText) } catch { parsed = null }
+      if (Array.isArray(parsed)) {
+        sales = parsed.filter((e: any) =>
+          e && typeof e.idempotencyKey === 'string' && e.payload?.items && e.status)
+        if (sales.length !== parsed.length) this.quarantine(rawText)
+      } else {
+        // Corrupt JSON must never silently wipe pending invoices: keep
+        // the raw blob quarantined and salvage every complete entry.
+        this.quarantine(rawText)
+        sales = this.salvage(rawText)
+        if (sales.length) this.saveAll(sales)
+      }
+    }
     // Crash recovery: a sale left in `syncing` by a closed app goes back to
     // pending. Safe because the idempotency key is unchanged — if the
     // server did apply it, the retry comes back `duplicate`.
@@ -273,7 +340,15 @@ export class SaleQueue {
   }
 
   private saveAll(sales: QueuedSale[]): void {
-    writeJson(this.storage, SALE_QUEUE_KEY, sales)
+    this.memory = structuredClone(sales)
+    try {
+      writeJson(this.storage, SALE_QUEUE_KEY, sales)
+      this.memoryDirty = false
+    } catch {
+      // Quota/private-mode: keep serving from memory; a later save
+      // retries persistence. Never throw into sync/checkout paths.
+      this.memoryDirty = true
+    }
   }
 
   private touch(sale: QueuedSale): void {

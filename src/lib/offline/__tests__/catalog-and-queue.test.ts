@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { CatalogCache } from '../catalog-cache'
-import { SaleQueue, IdempotencyConflictError } from '../sale-queue'
+import { SaleQueue, IdempotencyConflictError, SALE_QUEUE_KEY, SALE_QUEUE_CORRUPT_KEY } from '../sale-queue'
 import { MemoryStorage } from '../storage'
 
 const T0 = Date.parse('2026-12-22T10:00:00.000Z')
@@ -163,5 +163,36 @@ describe('SaleQueue stock conflict resolution', () => {
       { variantId: 'v1', reason: 'insufficient_stock', requested: 1, available: 0, clientPrice: 10, serverPrice: 10 },
     ])
     expect(queue.resolveConflict('k', 'adjust-to-available').status).toBe('cancelled')
+  })
+})
+
+describe('SaleQueue corrupt JSON', () => {
+  it('quarantines corrupt raw and salvages complete pending sales', () => {
+    const storage = new MemoryStorage()
+    const queue = new SaleQueue({ storage, now: () => T0, random: () => 0 })
+    queue.enqueue({ idempotencyKey: 'keep-1', items: [{ variantId: 'v1', quantity: 1, unitPrice: 45 }] })
+    queue.enqueue({ idempotencyKey: 'keep-2', items: [{ variantId: 'v2', quantity: 1, unitPrice: 50 }] })
+    const raw = storage.getItem(SALE_QUEUE_KEY)!
+    const truncated = raw.slice(0, raw.length - 30) // corrupt tail
+    storage.setItem(SALE_QUEUE_KEY, truncated)
+    const recovered = new SaleQueue({ storage, now: () => T0, random: () => 0 })
+    const list = recovered.list()
+    expect(list.map(s => s.idempotencyKey)).toContain('keep-1')
+    // Raw blob preserved verbatim for manual recovery, never overwritten.
+    expect(storage.getItem(SALE_QUEUE_CORRUPT_KEY)).toBe(truncated)
+    expect(recovered.corruptQuarantine()).toBe(truncated)
+    // New sales still enqueue without destroying the quarantine.
+    recovered.enqueue({ idempotencyKey: 'new-1', items: [{ variantId: 'v3', quantity: 1, unitPrice: 10 }] })
+    expect(storage.getItem(SALE_QUEUE_CORRUPT_KEY)).toBe(truncated)
+    expect(recovered.get('new-1')?.status).toBe('pending')
+  })
+
+  it('storage write failure keeps queue in memory instead of throwing', () => {
+    const storage = new MemoryStorage()
+    storage.setItem = () => { throw new Error('QuotaExceededError') }
+    const queue = new SaleQueue({ storage, now: () => T0, random: () => 0 })
+    queue.enqueue({ idempotencyKey: 'mem-1', items: [{ variantId: 'v1', quantity: 1, unitPrice: 45 }] })
+    expect(queue.get('mem-1')?.status).toBe('pending')
+    expect(queue.dueForSync()).toHaveLength(1)
   })
 })

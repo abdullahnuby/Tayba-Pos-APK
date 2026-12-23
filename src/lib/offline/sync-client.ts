@@ -16,8 +16,9 @@
  * `duplicate` means the key was already applied: treated as success.
  * `conflict` parks the sale for explicit resolution (no auto-retry).
  * Network errors / 5xx retry the whole batch with queue backoff.
- * 401/403 are terminal for the batch (fix auth, then requeue) so a bad
- * token does not burn retry attempts in a loop.
+ * 401/403 also retry with backoff: an expired session is fixed by
+ * logging in again, and parking the sales terminally used to strand
+ * them forever after a routine re-login.
  */
 import type { QueuedSale, SaleConflict, SaleQueue } from './sale-queue'
 
@@ -93,20 +94,26 @@ export class SaleSyncClient {
   async syncOnce(): Promise<SyncSummary> {
     const summary = emptySummary()
     if (this.inFlight) return { ...summary, skipped: true }
-    const due = this.queue.dueForSync(this.batchSize)
-    if (due.length === 0) return summary
-
+    let due: QueuedSale[] = []
+    let keys: string[] = []
     this.inFlight = true
-    summary.attempted = due.length
-    const keys = due.map((s) => s.idempotencyKey)
-    this.queue.markSyncing(keys)
     try {
+      due = this.queue.dueForSync(this.batchSize)
+      if (due.length === 0) return summary
+      summary.attempted = due.length
+      keys = due.map((s) => s.idempotencyKey)
+      // A storage failure here must not kill sync (or wedge inFlight):
+      // the queue keeps state in memory and the idempotency keys make
+      // sending anyway safe.
+      try { this.queue.markSyncing(keys) } catch { /* send anyway */ }
       const response = await this.postBatch(due)
       if (response.status === 401 || response.status === 403) {
+        // Retryable with backoff: after re-login the next periodic sync
+        // picks these up on its own — never parked terminally.
         for (const key of keys) {
-          this.queue.markFailed(key, `auth rejected (HTTP ${response.status})`, { retryable: false })
+          this.queue.markFailed(key, `auth rejected (HTTP ${response.status}) — سجّل دخولك تاني والمزامنة هتكمل`)
         }
-        summary.rejected = keys.length
+        summary.deferred = keys.length
         summary.error = `auth rejected (HTTP ${response.status})`
         return summary
       }

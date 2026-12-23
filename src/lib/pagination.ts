@@ -13,6 +13,8 @@ export interface PageEnvelope<T> {
   page: number
   pageSize: number
   hasMore: boolean
+  /** Keyset cursor for the next page (name-ordered lists), when offered. */
+  nextCursor?: string | null
 }
 
 function pageUrl(baseUrl: string, page: number, pageSize: number): string {
@@ -44,6 +46,7 @@ export async function fetchPage<T>(
     page: current,
     pageSize: size,
     hasMore: typeof data?.hasMore === 'boolean' ? data.hasMore : current * size < total,
+    nextCursor: typeof data?.nextCursor === 'string' ? data.nextCursor : null,
   }
 }
 
@@ -61,10 +64,16 @@ export async function fetchAllPages<T>(
   const fetchFn = options.fetchFn ?? fetch
   const items: T[] = []
   let total = 0
+  let cursor: string | null = null
   for (let page = 1; page <= maxPages; page++) {
-    const env = await fetchPage<T>(baseUrl, page, pageSize, fetchFn)
+    const env: PageEnvelope<T> = cursor
+      ? await fetchPage<T>(
+          `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}`,
+          page, pageSize, fetchFn)
+      : await fetchPage<T>(baseUrl, page, pageSize, fetchFn)
     total = env.total
     items.push(...env.items)
+    cursor = env.nextCursor ?? null
     if (!env.hasMore || env.items.length === 0) break
     if (page === maxPages) {
       throw new Error(`القائمة أكبر من حد الجلب الآمن (${maxPages * pageSize}) — استخدم البحث`)

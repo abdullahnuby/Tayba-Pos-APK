@@ -61,7 +61,7 @@ beforeAll(async () => {
   for (const f of ['0001_init.sql', '0002_legacy_history.sql', '0003_customers_intelligence.sql',
     '0004_multi_tenant.sql', '0005_manual_instapay_subscriptions.sql', '0006_online_store.sql',
     '0007_auth_hardening.sql', '0008_drive_backup.sql', '0009_online_order_delivered_at.sql', '0010_sale_payments.sql',
-    '0011_accounts_fixes.sql', '0012_store_customers_fixes.sql']) {
+    '0011_accounts_fixes.sql', '0012_store_customers_fixes.sql', '0013_backup_safety_snapshots.sql','0014_read_perf_indexes.sql','0015_functional_fixes.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)

@@ -31,11 +31,11 @@ function precachePlugin(): Plugin {
       }
       for (const [name, chunk] of Object.entries(bundle) as any) {
         if (chunk.isEntry) collect(name)
-        if (/\.css$/.test(name)
+        if (/\.(css|woff2)$/.test(name)
           || /(^|\/)(app-shell|sales-section|login-section)-[^/]*\.js$/.test(name)) collect(name)
       }
       const urls = [...wanted]
-        .filter((name) => /\.(js|css)$/.test(name))
+        .filter((name) => /\.(js|css|woff2)$/.test(name))
         .map((name) => `/${name}`)
         .sort()
       version = createHash('sha256').update(urls.join('\n')).digest('hex').slice(0, 12)

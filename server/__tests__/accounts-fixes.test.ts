@@ -53,7 +53,7 @@ beforeAll(async () => {
   for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql',
     '0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql',
     '0007_auth_hardening.sql','0008_drive_backup.sql','0009_online_order_delivered_at.sql',
-    '0010_sale_payments.sql','0011_accounts_fixes.sql','0012_store_customers_fixes.sql']) {
+    '0010_sale_payments.sql','0011_accounts_fixes.sql','0012_store_customers_fixes.sql', '0013_backup_safety_snapshots.sql','0014_read_perf_indexes.sql','0015_functional_fixes.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)
@@ -66,7 +66,7 @@ beforeAll(async () => {
   expect(shift.status).toBe(201)
   const cat = await call('POST', '/api/categories', { name: 'بيجامات' })
   const product = await call('POST', '/api/products', {
-    name: 'بيجامة', categoryId: cat.data.id,
+    name: 'بيجامة', categoryId: cat.data.id, onlineVisible: true,
     variants: [{ sku: 'AC-001', size: 'L', costPrice: 100, sellPrice: 300, quantity: 0 }],
   })
   expect(product.status).toBe(201)
@@ -170,6 +170,9 @@ describe('accounts package', () => {
       items: [{ variantId, quantity: 2 }], idempotencyKey: 'acc-order-1',
     }, false)
     expect(order.status).toBe(201)
+    expect(order.data.id).toBeUndefined() // guest whitelist
+    order.data.id = (await call('GET', '/api/online-orders')).data.items
+      .find((o: any) => o.orderNo === order.data.orderNo).id
     const reserved = await call('GET', '/api/products?q=AC-001')
     expect(reserved.data.items[0].variants[0].quantity).toBe(qtyBefore - 2)
 
@@ -206,7 +209,7 @@ describe('accounts package', () => {
 
     const treasuryBefore = await call('GET', '/api/treasury')
     const expense = await call('POST', '/api/expenses', {
-      category: 'نقل وشحن', amount: 50, date: today, expenseType: 'operating', paymentMethod: 'cash',
+      category: 'نقل وشحن', amount: 50, date: today, expenseType: 'operating', paymentMethod: 'cash', confirmOverdraft: true,
     })
     expect(expense.status).toBe(201)
     const cardExpense = await call('POST', '/api/expenses', {
@@ -214,7 +217,7 @@ describe('accounts package', () => {
     })
     expect(cardExpense.status).toBe(201)
     const ownerOut = await call('POST', '/api/owner-transactions', {
-      type: 'withdrawal', amount: 200, date: today, paymentMethod: 'cash',
+      type: 'withdrawal', amount: 200, date: today, paymentMethod: 'cash', confirmOverdraft: true,
     })
     expect(ownerOut.status).toBe(201)
     const ownerIn = await call('POST', '/api/owner-transactions', {

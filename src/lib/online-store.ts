@@ -235,3 +235,30 @@ export function reconcileCart(
   }
   return { lines, dropped, clamped }
 }
+
+/** Stable fingerprint of the order-defining cart contents. The checkout
+ *  idempotency key is bound to it: same cart after a reload/lost response
+ *  reuses the key (server dedupes), a changed cart gets a fresh key. */
+export function cartFingerprint(
+  lines: SavedCartLine[], fulfillment: string, pickupBranchKey = '',
+): string {
+  const sorted = [...(lines || [])]
+    .filter(l => l && l.variantId && Number(l.quantity) > 0)
+    .sort((a, b) => a.variantId.localeCompare(b.variantId))
+    .map(l => `${l.variantId}:${Math.trunc(Number(l.quantity))}`)
+    .join(',')
+  return `${fulfillment}|${pickupBranchKey}|${sorted}`
+}
+
+export interface SavedOrderKey { key: string; fingerprint: string }
+
+/** Reuse the saved key only for the exact same cart fingerprint. */
+export function resolveOrderKey(
+  saved: SavedOrderKey | null | undefined,
+  fingerprint: string,
+  makeKey: () => string,
+): SavedOrderKey {
+  if (saved && typeof saved.key === 'string' && saved.key && saved.fingerprint === fingerprint)
+    return { key: saved.key, fingerprint }
+  return { key: makeKey(), fingerprint }
+}

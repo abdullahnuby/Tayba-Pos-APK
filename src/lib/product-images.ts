@@ -153,7 +153,7 @@ export function isValidProductImage(value: unknown): value is string {
   if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(v)) return true
   try {
     const url = new URL(v)
-    return url.protocol === 'https:' || url.protocol === 'http:'
+    return url.protocol === 'https:'
   } catch {
     return false
   }

@@ -76,10 +76,10 @@ function KpiCard({ title, value, hint, icon: Icon, delay, tone = 'sales' }: {
 function KpiSkeleton() {
   return (
     <div className="kayan-stat">
-      <div>
-        <Skeleton className="h-3 w-20" />
-        <Skeleton className="mt-2 h-8 w-32" />
-        <Skeleton className="mt-2 h-3 w-16" />
+      <div aria-hidden="true">
+        <Skeleton className="h-[18px] w-20" />
+        <Skeleton className="mt-[6px] h-9 w-32" />
+        <Skeleton className="mt-[7px] h-[18px] w-16" />
       </div>
     </div>
   )
@@ -166,8 +166,8 @@ export function DashboardSection() {
       />
 
       <Card className="kayan-search-shell"><CardContent className="grid grid-cols-6 items-end gap-1.5 p-2.5 sm:flex sm:flex-wrap sm:p-3">
-        <div className="col-span-3 sm:col-auto"><label className="text-[11px] font-bold">من</label><input type="date" value={from} onChange={e=>setFrom(e.target.value)} className="mt-1 h-9 w-full min-w-0 rounded-lg border bg-white px-2 text-xs font-bold sm:w-auto"/></div>
-        <div className="col-span-3 sm:col-auto"><label className="text-[11px] font-bold">إلى</label><input type="date" value={to} onChange={e=>setTo(e.target.value)} className="mt-1 h-9 w-full min-w-0 rounded-lg border bg-white px-2 text-xs font-bold sm:w-auto"/></div>
+        <div className="col-span-3 sm:col-auto"><label htmlFor="dash-from" className="text-[11px] font-bold">من</label><input id="dash-from" type="date" value={from} onChange={e=>setFrom(e.target.value)} className="mt-1 h-10 w-full min-w-0 rounded-lg border bg-white px-2 text-xs font-bold sm:w-auto"/></div>
+        <div className="col-span-3 sm:col-auto"><label htmlFor="dash-to" className="text-[11px] font-bold">إلى</label><input id="dash-to" type="date" value={to} onChange={e=>setTo(e.target.value)} className="mt-1 h-10 w-full min-w-0 rounded-lg border bg-white px-2 text-xs font-bold sm:w-auto"/></div>
         <Button variant="outline" className="col-span-2 h-9 px-2 text-xs sm:col-auto" onClick={()=>{setFrom(todayISO());setTo(todayISO())}}>اليوم</Button>
         <Button variant="outline" className="col-span-2 h-9 px-2 text-xs sm:col-auto" onClick={()=>{setFrom(daysAgoISO(6));setTo(todayISO())}}>7 أيام</Button>
         <Button variant="outline" className="col-span-2 h-9 px-2 text-xs sm:col-auto" onClick={()=>{setFrom(daysAgoISO(29));setTo(todayISO())}}>30 يوم</Button>
@@ -262,7 +262,7 @@ export function DashboardSection() {
               <div>
                 <p className="text-xs font-medium text-muted-foreground">حالة المخزون</p>
                 <p className="mt-1 text-lg font-bold">{isLoading ? '...' : `${data?.lowStockCount || 0} منخفض`}</p>
-                <p className="text-xs text-muted-foreground">{isLoading ? '' : `${data?.outOfStockCount || 0} صنف نفد بالكامل`}</p>
+                <p className="min-h-4 text-xs text-muted-foreground">{isLoading ? '\u00a0' : `${data?.outOfStockCount || 0} صنف نفد بالكامل`}</p>
               </div>
               <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#fff1d6]0/10 text-[#d97706]">
                 <Package className="size-5" />
@@ -323,7 +323,8 @@ export function DashboardSection() {
             </div>
             <div className="mb-3" />
             {isLoading ? <Skeleton className="h-[260px] w-full" /> : (
-              <ResponsiveContainer width="100%" height={260}>
+              <div className="h-[260px] min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={salesTrend} margin={{ left: -10, right: 8, top: 8 }}>
                   <defs>
                     <linearGradient id="colorSales" x1="0" y1="0" x2="0" y2="1">
@@ -346,6 +347,7 @@ export function DashboardSection() {
                   <Area type="monotone" dataKey="profit" stroke="var(--chart-2)" strokeWidth={2.5} fill="url(#colorProfit)" name="أرباح" />
                 </AreaChart>
               </ResponsiveContainer>
+              </div>
             )}
           </CardContent>
         </Card>
@@ -357,10 +359,7 @@ export function DashboardSection() {
             {isLoading ? (
               <div className="space-y-3">
                 {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="space-y-1.5">
-                    <Skeleton className="h-4 w-full" />
-                    <Skeleton className="h-2 w-full" />
-                  </div>
+                  <Skeleton key={i} className="h-[48px] w-full rounded-xl" />
                 ))}
               </div>
             ) : (
@@ -381,7 +380,7 @@ export function DashboardSection() {
               </div>
               <Button variant="ghost" size="sm" onClick={() => setSection('sales')}>الكل <ArrowLeft className="size-3.5" /></Button>
             </div>
-            {isLoading ? <Skeleton className="h-[180px] w-full" /> : recentSales.length === 0 ? (
+            {isLoading ? <Skeleton className="h-[280px] w-full" /> : recentSales.length === 0 ? (
               <EmptyState title="لا توجد مبيعات بعد" icon={Receipt} />
             ) : (
               <div className="space-y-1">
@@ -416,7 +415,7 @@ export function DashboardSection() {
               </div>
               <Button variant="ghost" size="sm" onClick={() => setSection('products')}>الكل <ArrowLeft className="size-3.5" /></Button>
             </div>
-            {isLoading ? <Skeleton className="h-[180px] w-full" /> : reorderList.length === 0 ? (
+            {isLoading ? <Skeleton className="h-[280px] w-full" /> : reorderList.length === 0 ? (
               <EmptyState title="المخزون بحالة جيدة" description="لا توجد منتجات تحتاج إعادة طلب" icon={Package} />
             ) : (
               <div className="space-y-1">

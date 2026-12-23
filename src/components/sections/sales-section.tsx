@@ -196,7 +196,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     queryFn: async () => {
       try {
         const { fetchAllPages } = await import('@/lib/pagination')
-        return await fetchAllPages<Product>('/api/products', { pageSize: 500 })
+        return await fetchAllPages<Product>('/api/products?fields=light', { pageSize: 500 })
       } catch (error) {
         // Offline: sell from the scoped catalog cache (prices/stock as of
         // last prime). Another shop's cache is never returned here.
@@ -218,23 +218,20 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     staleTime: 30000,
   })
 
-  const customerQueryText = user.role === 'cashier' ? customerSearch.trim() : ''
+  // POS never bulk-loads the customer base (it was the cold-load killer:
+  // every customer with spend aggregates on till open). All roles search
+  // the server by name/phone; the picked customer is remembered locally.
+  const customerQueryText = customerSearch.trim()
   const customersQuery = useQuery<{ items: Customer[]; total: number }>({
-    queryKey: ['customers', user.role === 'cashier' ? customerQueryText : 'pos'],
+    queryKey: ['customers', 'pos-search', customerQueryText],
     queryFn: async () => {
-      // Cashier: search-scoped lookup only (no bulk customer pull).
-      // Manager: page through the whole base so nobody is silently cut off.
-      if (user.role === 'cashier') {
-        const r = await fetch(`/api/customers?q=${encodeURIComponent(customerQueryText)}`)
-        if (!r.ok) throw new Error('customers')
-        const j = await r.json()
-        const items = Array.isArray(j) ? j : (j.items ?? [])
-        return { items, total: items.length }
-      }
-      const { fetchAllPages } = await import('@/lib/pagination')
-      return fetchAllPages<Customer>('/api/customers', { pageSize: 500 })
+      const r = await fetch(`/api/customers?q=${encodeURIComponent(customerQueryText)}&pageSize=20`)
+      if (!r.ok) throw new Error('customers')
+      const j = await r.json()
+      const items = Array.isArray(j) ? j : (j.items ?? [])
+      return { items, total: items.length }
     },
-    enabled: user.role !== 'cashier' || customerQueryText.length >= 2,
+    enabled: customerQueryText.length >= 2,
     staleTime: 30000,
   })
 
@@ -933,7 +930,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           {searchOpen ? (
             <div className="kayan-search-shell flex min-w-0 flex-1 items-center gap-1.5 p-1">
               <Search className="ms-2 size-5 shrink-0 text-muted-foreground" />
-              <input ref={searchInputRef} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const code = e.currentTarget.value.trim(); if (!code) return; if (scanBarcode(code)) { setSearch(''); setSearchOpen(false) } } }} className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-sm font-bold outline-none placeholder:text-muted-foreground/80 focus:bg-secondary/40" placeholder="ابحث باسم الصنف أو SKU أو الباركود" />
+              <input ref={searchInputRef} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const code = e.currentTarget.value.trim(); if (!code) return; if (scanBarcode(code)) { setSearch(''); setSearchOpen(false) } } }} className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-sm font-bold outline-none placeholder:text-muted-foreground/80 focus:bg-secondary/40" aria-label="ابحث باسم الصنف أو SKU أو الباركود" placeholder="ابحث باسم الصنف أو SKU أو الباركود" />
               <Button type="button" variant="ghost" size="icon" className="size-10 shrink-0 rounded-xl" onClick={() => { setSearch(''); setSearchOpen(false) }} aria-label="إغلاق البحث"><X className="size-4" /></Button>
             </div>
           ) : (

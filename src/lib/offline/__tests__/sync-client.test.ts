@@ -68,11 +68,14 @@ describe('SaleSyncClient', () => {
     expect(s2).toMatchObject({ deferred: 3, error: 'HTTP 500' })
   })
 
-  it('treats 401 as terminal (no retry loop) and missing results as deferred', async () => {
+  it('401 defers with backoff (re-login resumes sync), missing results deferred', async () => {
     const auth = setup(vi.fn(async () => jsonResponse({ error: 'no' }, 401)) as unknown as typeof fetch)
     const s1 = await auth.client.syncOnce()
-    expect(s1.rejected).toBe(3)
-    expect(auth.queue.get('k1')?.nextRetryAt).toBeNull()
+    expect(s1.deferred).toBe(3)
+    expect(s1.rejected).toBe(0)
+    // Not parked terminally: a retry time is set, so after re-login the
+    // periodic sync picks the sales up on its own.
+    expect(auth.queue.get('k1')?.nextRetryAt).not.toBeNull()
 
     const partial = setup(
       vi.fn(async () =>
@@ -96,5 +99,31 @@ describe('SaleSyncClient', () => {
     await first
     const third = await client.syncOnce()
     expect(third.attempted).toBe(0) // all deferred, none due yet
+  })
+})
+
+describe('SaleSyncClient storage failure', () => {
+  it('a throwing markSyncing/storage does not wedge inFlight or kill sync', async () => {
+    const storage = new MemoryStorage()
+    const queue = new SaleQueue({ storage, now: () => T0, random: () => 0 })
+    queue.enqueue({ idempotencyKey: 'k1', items: [{ variantId: 'v1', quantity: 1, unitPrice: 45 }] })
+    const realSet = storage.setItem.bind(storage)
+    let failWrites = true
+    storage.setItem = (k: string, v: string) => {
+      if (failWrites) throw new Error('QuotaExceededError')
+      realSet(k, v)
+    }
+    const client = new SaleSyncClient({
+      queue, deviceId: 'device-1', now: () => T0,
+      fetchFn: (async () => jsonResponse({
+        results: [{ idempotencyKey: 'k1', status: 'applied', serverSaleId: 'srv-1' }],
+      })) as unknown as typeof fetch,
+    })
+    const summary = await client.syncOnce()
+    expect(summary.applied).toBe(1)
+    expect(queue.get('k1')?.status).toBe('synced') // served from memory
+    failWrites = false
+    const again = await client.syncOnce() // inFlight not wedged
+    expect(again.skipped).toBe(false)
   })
 })

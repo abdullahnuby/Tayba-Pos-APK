@@ -3,7 +3,8 @@
 // store code (slug) + username + secret. Admins/managers use a strong
 // password; cashiers use a 6-digit PIN; the PIN hash also serves as the
 // operational PIN for shifts/manager approval.
-import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
+import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto'
+import { promisify } from 'node:util'
 import type { Db } from './db'
 
 export const SESSION_COOKIE = 'tayba_session'
@@ -20,11 +21,23 @@ export const LOCK_MINUTES = 15
 // "s2:<salt>:<hash>". Legacy "salt:hash" (Node default N=16384) still
 // verifies and is upgraded on next successful login / credential change.
 const SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
-export function hashPin(pin: string): string {
+// Async scrypt on the libuv threadpool: the sync variant blocked the whole
+// event loop for every login/signup/PIN check, so a burst of auth attempts
+// froze sales for everyone on the instance (report 2026-12-23).
+const scryptAsync = promisify(scrypt) as (
+  password: string, salt: string, keylen: number,
+  options?: { N: number; r: number; p: number; maxmem: number },
+) => Promise<Buffer>
+export async function hashPin(pin: string): Promise<string> {
   const salt = randomBytes(16).toString('hex')
-  const hash = scryptSync(pin, salt, 64, SCRYPT_PARAMS).toString('hex')
+  const hash = (await scryptAsync(pin, salt, 64, SCRYPT_PARAMS)).toString('hex')
   return `s2:${salt}:${hash}`
 }
+// Well-formed s2 hash that matches nothing: unknown user/shop logins verify
+// against this so they pay the same scrypt cost as a real account and
+// response timing cannot enumerate which usernames exist.
+export const DUMMY_SECRET_HASH =
+  's2:00000000000000000000000000000000:' + '0'.repeat(128)
 export function needsRehash(stored: string): boolean {
   return !String(stored || '').startsWith('s2:')
 }
@@ -51,13 +64,18 @@ export function validateCashierPin(pin: string): string | null {
   return null
 }
 
-export function verifyPin(pin: string, stored: string): boolean {
+export async function verifyPin(pin: string, stored: string): Promise<boolean> {
   const parts = String(stored || '').split(':')
   const [salt, hash] = parts[0] === 's2' ? [parts[1], parts[2]] : parts
-  if (!salt || !hash) return false
+  // A malformed stored hash still pays full scrypt (against the dummy), so
+  // timing never reveals which accounts have legacy/broken hashes.
+  if (!salt || !hash) {
+    await scryptAsync(pin, '0'.repeat(32), 64, SCRYPT_PARAMS).catch(() => undefined)
+    return false
+  }
   const attempt = parts[0] === 's2'
-    ? scryptSync(pin, salt, 64, SCRYPT_PARAMS)
-    : scryptSync(pin, salt, 64)
+    ? await scryptAsync(pin, salt, 64, SCRYPT_PARAMS)
+    : await scryptAsync(pin, salt, 64)
   const expected = Buffer.from(hash, 'hex')
   return attempt.length === expected.length && timingSafeEqual(attempt, expected)
 }
@@ -85,13 +103,25 @@ export async function createSession(db: Db, userId: string): Promise<string> {
   return token
 }
 
-export function sessionCookie(token: string): string {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
+// Secure whenever the request arrived over HTTPS (directly or via the
+// platform proxy) or in production — not only when NODE_ENV happens to be
+// set. Plain-HTTP localhost/LAN dev keeps working because browsers would
+// drop a Secure cookie there and lock the developer out.
+function isSecureRequest(req?: Request): boolean {
+  if (process.env.NODE_ENV === 'production') return true
+  if (!req) return false
+  const proto = (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase()
+  if (proto) return proto === 'https'
+  try { return new URL(req.url).protocol === 'https:' } catch { return false }
+}
+export function sessionCookie(token: string, req?: Request): string {
+  const secure = isSecureRequest(req) ? '; Secure' : ''
   return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`
 }
 
-export function clearCookie(): string {
-  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`
+export function clearCookie(req?: Request): string {
+  const secure = isSecureRequest(req) ? '; Secure' : ''
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`
 }
 
 export async function userFromRequest(db: Db, req: Request): Promise<SessionUser | null> {

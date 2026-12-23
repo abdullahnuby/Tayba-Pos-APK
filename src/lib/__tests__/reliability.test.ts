@@ -129,7 +129,7 @@ describe('service worker precache + setup tax step contracts', () => {
     const vercel = JSON.parse(readFileSync(resolve(root, 'vercel.json'), 'utf8'))
     const assets = vercel.headers.find((h: any) => h.source === '/assets/(.*)')
     expect(assets.headers[0].value).toContain('immutable')
-    expect(vercel.crons).toHaveLength(3) // failed Drive backup retries same day
+    expect(vercel.crons).toHaveLength(4) // + hourly reservation expiry // failed Drive backup retries same day
   })
 
   it('setup form cannot create the system before the tax step', () => {

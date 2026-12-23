@@ -169,8 +169,9 @@ export async function syncNow(): Promise<SyncAttempt> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { skippedOffline: true, nothingDue: false, summary: null, errorsSent: 0, errorsRemaining: errorReporter.pending().length, errorsError: null }
   }
-  const due = saleQueue.dueForSync(1).length
-  const summary = due ? await syncClient.syncOnce() : null
+  let due = 0
+  try { due = saleQueue.dueForSync(1).length } catch { due = 1 }
+  const summary = due ? await syncClient.syncOnce().catch(() => null) : null
   const flush = errorReporter.pending().length ? await errorReporter.flush() : { sent: 0, remaining: 0, error: null }
   notify()
   return {

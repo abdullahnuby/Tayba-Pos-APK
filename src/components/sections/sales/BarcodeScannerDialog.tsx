@@ -539,7 +539,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
                   autoComplete="off"
                   enterKeyHint="done"
                   dir="ltr"
-                  placeholder="اكتب الباركود أو SKU"
+                  aria-label="اكتب الباركود أو SKU يدويًا" placeholder="اكتب الباركود أو SKU"
                   className="h-12 w-full rounded-xl border bg-background ps-9 pe-3 text-left font-mono text-base font-bold outline-none focus:ring-2 focus:ring-ring/25"
                 />
               </div>

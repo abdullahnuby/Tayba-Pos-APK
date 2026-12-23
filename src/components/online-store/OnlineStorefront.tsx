@@ -7,14 +7,14 @@ import {
 } from 'lucide-react'
 import { formatMoney } from '@/lib/format'
 import {
-  arabicIncludes, cartTotals, isDeliveryFeeUnknown, orderWhatsappText,
-  parseOnlineStoreSettings, reconcileCart, validateCheckout, whatsappLink,
-  type OnlineStoreSettings,
+  arabicIncludes, cartFingerprint, cartTotals, isDeliveryFeeUnknown, orderWhatsappText,
+  parseOnlineStoreSettings, reconcileCart, resolveOrderKey, validateCheckout, whatsappLink,
+  type OnlineStoreSettings, type SavedOrderKey,
 } from '@/lib/online-store'
 import { cn } from '@/lib/utils'
 import { ProductImage } from './ProductImage'
 
-interface ShopVariant { id: string; size: string | null; color: string | null; price: number; quantity: number }
+interface ShopVariant { id: string; size: string | null; color: string | null; price: number; inStock: boolean; availability: 'in_stock' | 'low' | 'out' }
 interface ShopProduct {
   id: string; name: string; description: string | null; image: string | null
   category: string; brand: string | null; variants: ShopVariant[]
@@ -25,7 +25,7 @@ interface ShopData {
   settings: OnlineStoreSettings
   categories: string[]
   products: ShopProduct[]
-  branches?: { id: string; name: string; address: string | null }[]
+  branches?: { key: string; name: string; address: string | null }[]
   total?: number
   hasMore?: boolean
 }
@@ -45,14 +45,20 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   const [cartOpen, setCartOpen] = useState(false)
   const [fulfillment, setFulfillment] = useState<'delivery' | 'pickup'>('delivery')
   const [form, setForm] = useState({ name: '', phone: '', city: '', address: '', notes: '', website: '' })
-  const [pickupBranchId, setPickupBranchId] = useState('')
+  const [pickupBranchKey, setPickupBranchKey] = useState('')
   const [notice, setNotice] = useState('')
   const restoredRef = useRef(false)
   const [placing, setPlacing] = useState(false)
   const placedRef = useRef<HTMLElement | null>(null)
+  const cartPanelRef = useRef<HTMLDivElement | null>(null)
+  const cartOpenerRef = useRef<HTMLElement | null>(null)
   const cartStorageKey = `kayan-shop-cart:${slug}`
   const [placed, setPlaced] = useState<{ orderNo: string; total: number; whatsappText: string; deliveryFeeUnknown: boolean } | null>(null)
-  const idempotencyKey = useRef(crypto.randomUUID())
+  // Checkout idempotency key persisted WITH the cart and bound to its
+  // fingerprint: a reload after a lost response reuses it (no duplicate
+  // order / double stock reservation); changing the cart rotates it.
+  const [orderKey, setOrderKey] = useState<SavedOrderKey>(() =>
+    ({ key: crypto.randomUUID(), fingerprint: '' }))
 
   async function fetchCatalog(pageNo = 1, q = query, cat = category): Promise<ShopData> {
     const qs = new URLSearchParams({ page: String(pageNo), pageSize: '60' })
@@ -78,7 +84,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
     // keep their snapshot entry; the server re-checks stock/price at order.
     const known = saved.filter(l => byVariant.has(l.variantId))
     const unknown = saved.filter(l => !byVariant.has(l.variantId) && fallback[l.variantId])
-    const available = new Map([...byVariant.entries()].map(([id, x]) => [id, x.variant.quantity]))
+    const available = new Map([...byVariant.entries()].map(([id, x]) => [id, x.variant.inStock ? 30 : 0]))
     const { lines, dropped, clamped } = reconcileCart(known, available)
     const nextCart: Record<string, CartEntry> = {}
     for (const line of lines) {
@@ -115,7 +121,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         restoredRef.current = true
         document.title = `${j.store.name} — متجر إلكتروني`
         if (!j.settings?.deliveryEnabled && j.settings?.pickupEnabled) setFulfillment('pickup')
-        if (j.branches?.length) setPickupBranchId(j.branches[0].id)
+        if (j.branches?.length) setPickupBranchKey(j.branches[0].key)
         // Restore the saved cart/form, reconciled against live stock/prices.
         try {
           const raw = localStorage.getItem(cartStorageKey)
@@ -132,8 +138,10 @@ export function OnlineStorefront({ slug }: { slug: string }) {
             if (saved?.form) setForm(f => ({ ...f, ...saved.form, website: '' }))
             if (saved?.fulfillment === 'pickup' || saved?.fulfillment === 'delivery')
               setFulfillment(saved.fulfillment)
-            if (saved?.pickupBranchId && j.branches?.some(b => b.id === saved.pickupBranchId))
-              setPickupBranchId(saved.pickupBranchId)
+            if (saved?.pickupBranchKey && j.branches?.some(b => b.key === saved.pickupBranchKey))
+              setPickupBranchKey(saved.pickupBranchKey)
+            if (saved?.orderKey?.key && typeof saved.orderKey.fingerprint === 'string')
+              setOrderKey(saved.orderKey)
           }
         } catch { /* saved cart is best-effort */ }
       })
@@ -150,12 +158,16 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       const lines = Object.values(cart).map(l => ({ variantId: l.variant.id, quantity: l.quantity }))
       if (!lines.length) { localStorage.removeItem(cartStorageKey); return }
       const { website: _website, ...savedForm } = form
+      const fingerprint = cartFingerprint(lines, fulfillment, pickupBranchKey)
+      const bound = resolveOrderKey(orderKey, fingerprint, () => crypto.randomUUID())
+      if (bound.key !== orderKey.key || bound.fingerprint !== orderKey.fingerprint)
+        setOrderKey(bound)
       localStorage.setItem(cartStorageKey, JSON.stringify({
         lines, entries: Object.values(cart),
-        form: savedForm, fulfillment, pickupBranchId,
+        form: savedForm, fulfillment, pickupBranchKey, orderKey: bound,
       }))
     } catch { /* storage full/blocked — cart still works in memory */ }
-  }, [cart, form, fulfillment, pickupBranchId, data, cartStorageKey])
+  }, [cart, form, fulfillment, pickupBranchKey, data, cartStorageKey, orderKey])
 
   async function refreshCatalog(): Promise<ShopData | null> {
     try {
@@ -176,9 +188,39 @@ export function OnlineStorefront({ slug }: { slug: string }) {
 
 
   function openCart() {
+    cartOpenerRef.current = document.activeElement as HTMLElement | null
     setCartOpen(true)
     void refreshCatalog()
   }
+
+  // Cart dialog: initial focus inside, Escape closes, Tab stays trapped,
+  // and focus returns to the button that opened it.
+  useEffect(() => {
+    if (!cartOpen) return
+    const panel = cartPanelRef.current
+    const focusables = () => panel
+      ? [...panel.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([tabindex="-1"]), select, a[href]')]
+          .filter(el => el.offsetParent !== null)
+      : []
+    ;(focusables()[0] ?? panel)?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setCartOpen(false); return }
+      if (e.key !== 'Tab') return
+      const items = focusables()
+      if (!items.length) return
+      const first = items[0], last = items[items.length - 1]
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+    }
+    document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+      cartOpenerRef.current?.focus?.()
+    }
+  }, [cartOpen])
 
   const products = data?.products ?? []
 
@@ -193,11 +235,11 @@ export function OnlineStorefront({ slug }: { slug: string }) {
 
   function addToCart(product: ShopProduct) {
     const variant = product.variants.find(v => v.id === selected[product.id])
-      ?? product.variants.find(v => v.quantity > 0) ?? product.variants[0]
-    if (!variant || variant.quantity <= 0) return
+      ?? product.variants.find(v => v.inStock) ?? product.variants[0]
+    if (!variant || !variant.inStock) return
     setCart(prev => {
       const current = prev[variant.id]
-      const quantity = Math.min(variant.quantity, (current?.quantity ?? 0) + 1)
+      const quantity = Math.min(30, (current?.quantity ?? 0) + 1)
       return { ...prev, [variant.id]: { product, variant, quantity } }
     })
   }
@@ -206,7 +248,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       const entry = prev[variantId]
       if (!entry) return prev
       if (quantity <= 0) { const next = { ...prev }; delete next[variantId]; return next }
-      return { ...prev, [variantId]: { ...entry, quantity: Math.min(entry.variant.quantity, quantity) } }
+      return { ...prev, [variantId]: { ...entry, quantity: Math.min(30, quantity) } }
     })
   }
 
@@ -221,11 +263,13 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customerName: form.name, customerPhone: form.phone, fulfillment,
-          pickupBranchId: fulfillment === 'pickup' ? pickupBranchId || undefined : undefined,
+          pickupBranchKey: fulfillment === 'pickup' ? pickupBranchKey || undefined : undefined,
           website: form.website,
           city: form.city, address: form.address, notes: form.notes,
           items: lines.map(({ variantId, quantity }) => ({ variantId, quantity })),
-          idempotencyKey: idempotencyKey.current,
+          idempotencyKey: resolveOrderKey(orderKey,
+            cartFingerprint(lines, fulfillment, pickupBranchKey),
+            () => orderKey.key).key,
         }),
       })
       const j = await r.json().catch(() => null)
@@ -244,7 +288,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       })
       setCart({}); setCartOpen(false); setNotice('')
       try { localStorage.removeItem(cartStorageKey) } catch { /* ignore */ }
-      idempotencyKey.current = crypto.randomUUID()
+      setOrderKey({ key: crypto.randomUUID(), fingerprint: '' })
       // Make sure the success banner is actually seen.
       requestAnimationFrame(() =>
         placedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
@@ -300,12 +344,12 @@ export function OnlineStorefront({ slug }: { slug: string }) {
           </div>
           {wa && (
             <a href={wa} target="_blank" rel="noreferrer" aria-label="واتساب المحل"
-              className="grid size-10 shrink-0 place-items-center rounded-full border border-[#e5e0d8] bg-white text-[#15803d]">
+              className="grid size-11 shrink-0 place-items-center rounded-full border border-[#e5e0d8] bg-white text-[#15803d]">
               <MessageCircle className="size-5" />
             </a>
           )}
           <button type="button" onClick={openCart} aria-label="فتح السلة"
-            className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#111827] px-4 text-[13px] font-black text-white">
+            className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[#111827] px-4 text-[13px] font-black text-white">
             <ShoppingBag className="size-4" /> السلة · {cartCount}
           </button>
         </div>
@@ -315,9 +359,10 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         <label className="mt-3.5 flex h-12 items-center gap-2 rounded-full border border-[#e5e0d8] bg-white px-4">
           <Search className="size-4 shrink-0 text-[#6b7280]" />
           <input value={query} onChange={e => { setQuery(e.target.value); setPage(1) }}
+            aria-label="ابحثي في منتجات المتجر"
             placeholder="ابحثي عن ملابس بيتي حريمي أو أطفال أو رجالي…"
             className="min-w-0 flex-1 bg-transparent text-sm font-bold outline-none placeholder:text-[#6b7280]" />
-          {query && <button type="button" onClick={() => { setQuery(''); setPage(1) }} aria-label="مسح البحث"><X className="size-4 text-[#6b7280]" /></button>}
+          {query && <button type="button" onClick={() => { setQuery(''); setPage(1) }} aria-label="مسح البحث" className="grid size-9 shrink-0 place-items-center"><X className="size-4 text-[#6b7280]" /></button>}
         </label>
 
         <section className="relative mt-3 h-[250px] overflow-hidden rounded-[8px] sm:h-[340px]">
@@ -329,7 +374,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
               {data.settings.freeDeliveryAbove > 0 && ` · توصيل مجاني فوق ${formatMoney(data.settings.freeDeliveryAbove)}`}
             </p>
             <a href="#store-products"
-              className="mt-3 inline-flex h-10 w-fit items-center rounded-full bg-[#111827] px-5 text-sm font-black text-white">
+              className="mt-3 inline-flex h-11 w-fit items-center rounded-full bg-[#111827] px-5 text-sm font-black text-white">
               تسوقي دلوقتي
             </a>
           </div>
@@ -371,7 +416,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
             <div className="mt-2.5 flex gap-2 overflow-x-auto pb-1">
               {['', ...data.categories].map(c => (
                 <button key={c || 'all'} type="button" onClick={() => { setCategory(c); setPage(1) }}
-                  className={cn('shrink-0 rounded-full border px-4 py-2 text-[13px] font-black',
+                  className={cn('flex min-h-10 shrink-0 items-center rounded-full border px-4 py-2 text-[13px] font-black',
                     category === c ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] bg-white text-[#374151]')}>
                   {c || 'الكل'}
                 </button>
@@ -392,18 +437,18 @@ export function OnlineStorefront({ slug }: { slug: string }) {
               <section className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" aria-label="منتجات المتجر">
                 {products.map(product => {
                   const variant = product.variants.find(v => v.id === selected[product.id])
-                    ?? product.variants.find(v => v.quantity > 0) ?? product.variants[0]
+                    ?? product.variants.find(v => v.inStock) ?? product.variants[0]
                   const inCart = cart[variant.id]?.quantity ?? 0
-                  const soldOut = variant.quantity <= 0
-                  const allSoldOut = product.variants.every(v => v.quantity <= 0)
+                  const soldOut = !variant.inStock
+                  const allSoldOut = product.variants.every(v => !v.inStock)
                   return (
                     <article key={product.id} className="flex flex-col overflow-hidden rounded-[8px] border border-[#e5e0d8] bg-white">
                       <div className="relative">
                         <ProductImage product={product} showBadge className={cn('aspect-[6/5] w-full', allSoldOut && 'opacity-70 grayscale')} />
                         <span className={cn('absolute top-2 start-2 rounded-full px-2.5 py-1 text-[11px] font-black text-white',
-                          allSoldOut ? 'bg-[#c0392b]' : soldOut ? 'bg-[#c0392b]'
-                            : variant.quantity <= 3 ? 'bg-[#b45309]' : 'bg-[#2e7d52]')}>
-                          {soldOut ? 'نفذت' : variant.quantity <= 3 ? `باقي ${variant.quantity} بس` : 'متاح'}
+                          allSoldOut ? 'bg-[#b91c1c]' : soldOut ? 'bg-[#b91c1c]'
+                            : variant.availability === 'low' ? 'bg-[#b45309]' : 'bg-[#2e7d52]')}>
+                          {soldOut ? 'نفذت' : variant.availability === 'low' ? 'باقي كمية قليلة' : 'متاح'}
                         </span>
                       </div>
                       <div className="flex flex-1 flex-col p-3">
@@ -413,11 +458,11 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {product.variants.map(v => (
                               <button key={v.id} type="button" onClick={() => setSelected(prev => ({ ...prev, [product.id]: v.id }))}
-                                aria-label={v.quantity <= 0 ? `${variantLabel(v)} — نفذت` : variantLabel(v)}
-                                className={cn('rounded-full border px-2 py-1 text-[11px] font-black',
-                                  variant.id === v.id ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] text-[#6b7280]',
-                                  v.quantity <= 0 && 'line-through opacity-60')}>
-                                {variantLabel(v)}{v.quantity <= 0 ? ' · نفذت' : ''}
+                                aria-label={!v.inStock ? `${variantLabel(v)} — نفذت` : variantLabel(v)}
+                                className={cn('flex min-h-9 items-center rounded-full border px-3 py-1 text-[11.5px] font-black',
+                                  variant.id === v.id ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] text-[#4b5563]',
+                                  !v.inStock && 'line-through')}>
+                                {variantLabel(v)}{!v.inStock ? ' · نفذت' : ''}
                               </button>
                             ))}
                           </div>
@@ -427,7 +472,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                           <button type="button" onClick={() => addToCart(product)} disabled={soldOut}
                             aria-label={soldOut ? `${product.name} — نفذت ومش متاحة للطلب` : `أضف ${product.name} للسلة`}
                             className={cn('mt-2 flex h-11 w-full items-center justify-center gap-1.5 rounded-xl text-sm font-black text-white',
-                              soldOut ? 'cursor-not-allowed bg-[#9ca3af]' : 'bg-[#111827]')}>
+                              soldOut ? 'cursor-not-allowed bg-[#6b7280]' : 'bg-[#111827]')}>
                             {soldOut ? 'نفذت' : <><Plus className="size-4" /> {inCart ? `في السلة (${inCart}) — زوّد` : 'أضف للسلة'}</>}
                           </button>
                         </div>
@@ -472,18 +517,19 @@ export function OnlineStorefront({ slug }: { slug: string }) {
 
       {cartCount > 0 && !cartOpen && (
         <button type="button" onClick={openCart}
-          className="fixed inset-x-3.5 bottom-3.5 z-40 flex h-14 items-center justify-between rounded-2xl bg-[#111827] px-5 font-black text-white shadow-[0_10px_30px_rgba(0,0,0,0.25)] sm:inset-x-auto sm:start-1/2 sm:w-[480px] sm:-translate-x-1/2">
+          className="fixed inset-x-3.5 bottom-3.5 z-40 flex h-14 items-center justify-between rounded-2xl bg-[#111827] px-5 font-black text-white shadow-[0_10px_30px_rgba(0,0,0,0.25)] sm:inset-x-auto sm:left-1/2 sm:w-[480px] sm:max-w-[calc(100vw-2rem)] sm:-translate-x-1/2">
           <span>إتمام الطلب</span>
           <span className="text-sm">{cartCount} منتج في السلة · {formatMoney(totals.subtotal)}</span>
         </button>
       )}
 
       {cartOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50" role="dialog" aria-modal="true" aria-label="سلة التسوق">
-          <div className="absolute inset-x-0 bottom-0 max-h-[92dvh] overflow-y-auto rounded-t-[2rem] bg-white p-5 sm:inset-x-auto sm:start-1/2 sm:w-[560px] sm:-translate-x-1/2">
+        <div className="fixed inset-0 z-50 bg-black/50" role="dialog" aria-modal="true" aria-labelledby="kayan-cart-title"
+          onClick={e => { if (e.target === e.currentTarget) setCartOpen(false) }}>
+          <div ref={cartPanelRef} tabIndex={-1} className="absolute inset-x-0 bottom-0 max-h-[92dvh] overflow-y-auto rounded-t-[2rem] bg-white p-5 outline-none sm:inset-x-auto sm:left-1/2 sm:w-[560px] sm:max-w-[calc(100vw-2rem)] sm:-translate-x-1/2">
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-black">سلة التسوق</h2>
-              <button type="button" onClick={() => setCartOpen(false)} aria-label="قفل السلة" className="grid size-9 place-items-center rounded-full bg-[#f3f4f6]"><X className="size-5" /></button>
+              <h2 id="kayan-cart-title" className="text-lg font-black">سلة التسوق</h2>
+              <button type="button" onClick={() => setCartOpen(false)} aria-label="قفل السلة" className="grid size-11 shrink-0 place-items-center rounded-full bg-[#f3f4f6]"><X className="size-5" /></button>
             </div>
 
             {cartLines.length === 0 ? (
@@ -492,19 +538,19 @@ export function OnlineStorefront({ slug }: { slug: string }) {
               <>
                 <div className="mt-3 space-y-2">
                   {cartLines.map(line => (
-                    <div key={line.variant.id} className="flex items-center gap-3 rounded-[8px] border border-[#e5e0d8] p-3">
+                    <div key={line.variant.id} className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-[8px] border border-[#e5e0d8] p-3 sm:flex sm:flex-wrap">
                       <ProductImage product={line.product} className="size-14 shrink-0 rounded-[8px]" />
                       <div className="min-w-0 flex-1">
                         <div className="line-clamp-2 break-words text-sm font-black leading-5">{line.product.name}</div>
                         <div className="text-[11px] font-bold text-[#6b7280]">{variantLabel(line.variant)} · {formatMoney(line.variant.price)}</div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button type="button" aria-label="نقص الكمية" onClick={() => setQty(line.variant.id, line.quantity - 1)} className="grid size-10 place-items-center rounded-full bg-[#f3f4f6]"><Minus className="size-4" /></button>
+                      <div className="col-start-2 flex items-center gap-1 sm:col-auto">
+                        <button type="button" aria-label="نقص الكمية" onClick={() => setQty(line.variant.id, line.quantity - 1)} className="grid size-11 place-items-center rounded-full bg-[#f3f4f6]"><Minus className="size-4" /></button>
                         <b className="min-w-7 text-center">{line.quantity}</b>
-                        <button type="button" aria-label="زوّد الكمية" onClick={() => setQty(line.variant.id, line.quantity + 1)} className="grid size-10 place-items-center rounded-full bg-[#111827] text-white"><Plus className="size-4" /></button>
+                        <button type="button" aria-label="زوّد الكمية" onClick={() => setQty(line.variant.id, line.quantity + 1)} className="grid size-11 place-items-center rounded-full bg-[#111827] text-white"><Plus className="size-4" /></button>
                       </div>
-                      <b className="min-w-16 text-end text-sm">{formatMoney(line.variant.price * line.quantity)}</b>
-                      <button type="button" aria-label="احذف من السلة" onClick={() => setQty(line.variant.id, 0)} className="grid size-10 shrink-0 place-items-center text-[#c0392b]"><Trash2 className="size-4" /></button>
+                      <b className="col-start-3 row-start-2 ms-auto min-w-16 text-end text-sm sm:row-auto">{formatMoney(line.variant.price * line.quantity)}</b>
+                      <button type="button" aria-label="احذف من السلة" onClick={() => setQty(line.variant.id, 0)} className="col-start-3 row-start-1 grid size-11 shrink-0 place-items-center text-[#b91c1c] sm:row-auto"><Trash2 className="size-4" /></button>
                     </div>
                   ))}
                 </div>
@@ -525,10 +571,10 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                 {fulfillment === 'pickup' && (data.branches?.length ?? 0) > 1 && (
                   <label className="mt-3 grid gap-1 text-[12px] font-black text-[#374151]">
                     فرع الاستلام
-                    <select value={pickupBranchId} onChange={e => setPickupBranchId(e.target.value)}
+                    <select value={pickupBranchKey} onChange={e => setPickupBranchKey(e.target.value)}
                       className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]">
                       {data.branches!.map(b => (
-                        <option key={b.id} value={b.id}>{b.name}{b.address ? ` — ${b.address}` : ''}</option>
+                        <option key={b.key} value={b.key}>{b.name}{b.address ? ` — ${b.address}` : ''}</option>
                       ))}
                     </select>
                   </label>
@@ -542,20 +588,30 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                   <input value={form.website} onChange={e => setForm({ ...form, website: e.target.value })}
                     tabIndex={-1} autoComplete="off" aria-hidden="true"
                     className="absolute -left-[9999px] h-px w-px opacity-0" />
-                  <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="اسمك *"
-                    className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
-                  <input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} placeholder="رقم التليفون (واتساب) *" inputMode="tel" dir="ltr"
-                    className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-end text-sm font-bold outline-none focus:border-[#111827]" />
+                  <label className="grid gap-1 text-[12px] font-black text-[#374151]">اسمك *
+                    <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="مثال: أم مازن" autoComplete="name" required
+                      className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
+                  </label>
+                  <label className="grid gap-1 text-[12px] font-black text-[#374151]">رقم التليفون (واتساب) *
+                    <input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} placeholder="01xxxxxxxxx" inputMode="tel" dir="ltr" autoComplete="tel" required
+                      className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-end text-sm font-bold outline-none focus:border-[#111827]" />
+                  </label>
                   {fulfillment === 'delivery' && (
                     <>
-                      <input value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} placeholder="المدينة / المنطقة"
-                        className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
-                      <input value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="العنوان بالتفصيل *"
-                        className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
+                      <label className="grid gap-1 text-[12px] font-black text-[#374151]">المدينة / المنطقة
+                    <input value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} placeholder="مثال: الأقصر — الكرنك" autoComplete="address-level2"
+                      className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
+                  </label>
+                      <label className="grid gap-1 text-[12px] font-black text-[#374151]">العنوان بالتفصيل *
+                    <input value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="الشارع ورقم العمارة والشقة" autoComplete="street-address" required
+                      className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
+                  </label>
                     </>
                   )}
-                  <input value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="ملاحظات (اختياري)"
-                    className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
+                  <label className="grid gap-1 text-[12px] font-black text-[#374151]">ملاحظات (اختياري)
+                    <input value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="أي تفاصيل تساعدنا في التوصيل"
+                      className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
+                  </label>
                 </div>
 
                 <dl className="mt-4 space-y-1.5 rounded-[8px] bg-[#f3f4f6] p-4 text-sm font-bold">

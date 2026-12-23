@@ -94,6 +94,11 @@ export function BackupRestorePanel({ role }: { role: string }) {
     }
   }
 
+  const safetySnapshots = useQuery<any>({
+    queryKey: ['safety-snapshots'],
+    queryFn: async () => { const r = await fetch('/api/backups/safety-snapshots'); if (!r.ok) throw new Error('safety'); return r.json() },
+    enabled: serverMode && role === 'admin', retry: false,
+  })
   const serverBackups = useQuery<any>({
     queryKey: ['server-backups'],
     queryFn: async () => { const r = await fetch('/api/backups'); if (!r.ok) throw new Error('backups'); return r.json() },
@@ -213,6 +218,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.error || 'فشلت الاستعادة')
       toast.success(`اتستعادت النسخة ${data.fileName} — نسخة الأمان قبلها: ${data.safetyFileName}`, { duration: 12000 })
+      safetySnapshots.refetch()
       drive.refetch(); driveBackups.refetch()
     } catch (e) { toast.error(e instanceof Error ? e.message : 'فشلت الاستعادة') }
     finally { setDriveBusy('') }
@@ -238,6 +244,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
   }
   const restoreInputRef = useRef<HTMLInputElement>(null)
   async function restoreFromFile(file: File) {
+    if (file.size > 64 * 1024 * 1024) { toast.error('حجم ملف النسخة أكبر من الحد المسموح (64MB) — استخدم استعادة درايف لنسخة أصغر أو كلم إدارة المنصة'); return }
     let backup: any
     try { backup = JSON.parse(await file.text()) }
     catch { toast.error('الملف مش JSON صالح'); return }
@@ -246,7 +253,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
       return
     }
     const typed = window.prompt(
-      `استعادة «${file.name}» (${backup.exportedAt || ''}) هتستبدل بيانات محلك الحالية.\nاكتب RESTORE للتأكيد:`)
+      `استعادة «${file.name}» (${backup.exportedAt || ''}) هتستبدل بيانات محلك الحالية.\nقبلها هتتخزن نسخة أمان موقعة من الوضع الحالي على السيرفر.\nالنسخ القديمة غير الموقعة استعادتها لأدمن المنصة فقط.\nاكتب RESTORE للتأكيد:`)
     if (typed !== 'RESTORE') { if (typed !== null) toast.error('الاستعادة اتلغت — التأكيد مش مظبوط'); return }
     setJsonBusy('restore')
     try {
@@ -256,7 +263,8 @@ export function BackupRestorePanel({ role }: { role: string }) {
       })
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.error || 'فشلت الاستعادة')
-      toast.success('اتستعادت النسخة بنجاح — حدّث الصفحة عشان تشوف البيانات', { duration: 12000 })
+      toast.success('اتستعادت النسخة بنجاح واتخزنت نسخة أمان قبلها — حدّث الصفحة عشان تشوف البيانات', { duration: 12000 })
+      safetySnapshots.refetch()
     } catch (e) { toast.error(e instanceof Error ? e.message : 'فشلت الاستعادة') }
     finally { setJsonBusy('') }
   }
@@ -291,7 +299,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
       {serverMode ? (
         <div className="space-y-2">
           <HonestNote>
-            نسخة درايف والنسخة الكاملة تحت قابلتين للاستعادة من هنا فعلًا (بتحقق checksum ومحل واحد بس). طلب «نسخة سحابية» الوصفي لسه سجل بس لحد ما عامل نسخ يتربط.
+            نسخة درايف والنسخة الكاملة تحت قابلتين للاستعادة من هنا فعلًا (موقعة HMAC من السيرفر، لمحلك بس، وقبل أي استعادة بتتخزن نسخة أمان من الوضع الحالي). النسخ القديمة غير الموقعة استعادتها لأدمن المنصة فقط. طلب «نسخة سحابية» الوصفي لسه سجل بس لحد ما عامل نسخ يتربط.
           </HonestNote>
           <div className="space-y-2 rounded-2xl border bg-card p-3">
             <div className="flex items-center gap-2 text-sm font-black">
@@ -362,6 +370,20 @@ export function BackupRestorePanel({ role }: { role: string }) {
                 : 'لا سجلات نسخ على السيرفر بعد'}
             </span>
           </div>
+          {Array.isArray(safetySnapshots.data?.items) && safetySnapshots.data.items.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-black">نسخ أمان قبل الاستعادة (على السيرفر، آخر 5 لمدة 30 يوم)</div>
+              {safetySnapshots.data.items.slice(0, 5).map((snap: any) => (
+                <div key={snap.id} className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 px-3 py-2 text-xs">
+                  <span className="font-bold">{new Date(snap.createdAt).toLocaleString('ar-EG')}</span>
+                  <span className="text-muted-foreground">{snap.rowCount} صف · {(snap.sizeBytes / 1024).toFixed(0)} KB</span>
+                  <a className="ms-auto font-black text-primary underline" href={`/api/backups/safety-snapshots/${snap.id}/download`}>
+                    تنزيل نسخة الأمان
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">

@@ -64,6 +64,7 @@ function Input({ className, type, inputMode, onChange, onClick, value, defaultVa
       inputMode={inputMode}
       style={{ touchAction: 'auto', WebkitUserSelect: 'text', WebkitTapHighlightColor: 'transparent', ...(props.style || {}) }}
       placeholder={placeholder}
+      aria-label={props['aria-label'] ?? (typeof placeholder === 'string' && placeholder ? placeholder : undefined)}
       maxLength={maxLength}
       disabled={disabled}
       value={value as React.InputHTMLAttributes<HTMLInputElement>["value"]}

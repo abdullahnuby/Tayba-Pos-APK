@@ -52,7 +52,7 @@ beforeAll(async () => {
   for (const f of ['0001_init.sql', '0002_legacy_history.sql', '0003_customers_intelligence.sql',
     '0004_multi_tenant.sql', '0005_manual_instapay_subscriptions.sql', '0006_online_store.sql',
     '0007_auth_hardening.sql', '0008_drive_backup.sql', '0009_online_order_delivered_at.sql', '0010_sale_payments.sql',
-    '0011_accounts_fixes.sql', '0012_store_customers_fixes.sql']) {
+    '0011_accounts_fixes.sql', '0012_store_customers_fixes.sql', '0013_backup_safety_snapshots.sql','0014_read_perf_indexes.sql','0015_functional_fixes.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)
@@ -67,7 +67,7 @@ beforeAll(async () => {
   categoryId = cat.data.id
   for (let i = 1; i <= 5; i++) {
     const product = await call('POST', '/api/products', {
-      name: `منتج ${i}`, categoryId,
+      name: `منتج ${i}`, categoryId, onlineVisible: true,
       variants: [{ sku: `SKU-${i}`, size: 'L', color: 'أزرق', costPrice: 50, sellPrice: 100, quantity: 10 }],
     })
     expect(product.status).toBe(201)
@@ -147,6 +147,10 @@ describe('full backup export + restore', () => {
     const exported = await call('GET', '/api/backups/export')
     expect(exported.status).toBe(200)
     expect(exported.data.format).toBe('kayan-shop-backup')
+    expect(exported.data.version).toBe(2)
+    expect(exported.data.signature?.alg).toBe('HMAC-SHA256')
+    expect(exported.data.tables.subscriptions).toBeUndefined()
+    expect(exported.data.tables.users).toBeUndefined()
     expect(exported.data.counts.products).toBe(5)
     expect(JSON.stringify(exported.data)).not.toContain('pin_hash')
 
@@ -160,6 +164,10 @@ describe('full backup export + restore', () => {
       { backup: exported.data, confirm: 'RESTORE' })
     expect(restored.status, JSON.stringify(restored.data)).toBe(200)
     expect(restored.data.restored.products).toBe(5)
+    expect(restored.data.signed).toBe(true)
+    expect(restored.data.safetySnapshotId).toBeTruthy()
+    const snapshots = await call('GET', '/api/backups/safety-snapshots')
+    expect(snapshots.data.items[0].id).toBe(restored.data.safetySnapshotId)
     const names = await db.query(
       'SELECT name FROM products WHERE organization_id = $1 ORDER BY name', [orgId])
     expect(names.map((r: any) => r.name)).toContain('منتج 1')
@@ -181,7 +189,7 @@ describe('full backup export + restore', () => {
     tampered.tables.products[0].name = 'مزور'
     const r2 = await call('POST', '/api/backups/restore', { backup: tampered, confirm: 'RESTORE' })
     expect(r2.status).toBe(400)
-    expect(r2.data.error).toContain('checksum')
+    expect(r2.data.error).toMatch(/توقيع|checksum/)
   })
 })
 

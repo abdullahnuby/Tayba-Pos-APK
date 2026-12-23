@@ -53,7 +53,8 @@ const Loading = () => (
 
 export default function App() {
   const shopSlug = typeof window !== 'undefined'
-    ? ((window as any).__KAYAN_SHOP_SLUG__ as string | undefined) || shopSlugFromPath(window.location.pathname)
+    ? document.querySelector<HTMLMetaElement>('meta[name="kayan-shop-slug"]')?.content
+      || shopSlugFromPath(window.location.pathname)
     : null
   if (shopSlug) {
     return (

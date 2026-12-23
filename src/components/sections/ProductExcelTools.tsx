@@ -48,11 +48,16 @@ export function ProductExcelTools() {
   }
 
   const parseFile = async (file: File) => {
+    // Upload caps: a spreadsheet for at most 2000 import rows never needs
+    // more than 5MB; without a cap a crafted/huge workbook freezes the tab
+    // (and the old xlsx parser had known CVEs — now on SheetJS 0.20.3).
+    if (file.size > 5 * 1024 * 1024) { toast.error('حجم ملف Excel أكبر من 5MB — قسّمه لملفات أصغر (الحد 2000 صف في المرة)'); return }
     setBusy(true); setErrors([]); setFileName(file.name)
     try {
       const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}); const ws=wb.Sheets[wb.SheetNames[0]]; if(!ws) throw new Error('ملف Excel فارغ')
       const raw=XLSX.utils.sheet_to_json<Record<string,any>>(ws,{defval:''});
       if(!raw.length) throw new Error('لا توجد بيانات في أول ورقة')
+      if(raw.length>2000) throw new Error(`الملف فيه ${raw.length} صف والحد الأقصى 2000 صف في المرة الواحدة — قسّم الملف`)
       const aliases: Record<string,string> = Object.fromEntries(HEADERS.map((h,i)=>[h,KEYS[i]]))
       const unitAliases: Record<string,string> = {'قطعة':'piece','ربع دستة':'quarter-dozen','نصف دستة':'half-dozen','نص دستة':'half-dozen','دستة':'dozen','زوج':'pair','باك':'pack','كرتونة':'box','متر':'meter','كيلو':'kg','لتر':'liter'}
       const numericKeys = new Set(['costPrice','sellPrice','quantity','minQuantity','reorderQty','purchaseUnitFactor','saleUnitFactor','quarterDozenPrice','halfDozenPrice','dozenPrice'])

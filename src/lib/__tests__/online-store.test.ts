@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   cartTotals, deliveryFeeFor, isDeliveryFeeUnknown, parseOnlineStoreSettings, shopSlugFromPath,
   validateCheckout, whatsappLink, orderWhatsappText, ONLINE_ORDER_NEXT,
-  arabicIncludes, reconcileCart,
+  arabicIncludes, reconcileCart, cartFingerprint, resolveOrderKey,
 } from '../online-store'
 
 describe('online store settings', () => {
@@ -154,5 +154,20 @@ describe('cart reconcile + arabic search', () => {
     expect(validateCheckout({ ...base, phone: '0951234567' }, settings)).toContain('موبايل')
     expect(validateCheckout({ ...base, phone: '01312345678' }, settings)).toContain('موبايل')
     expect(validateCheckout({ ...base, phone: '+20 100 123 4567' }, settings)).toBeNull()
+  })
+})
+
+describe('checkout order key bound to cart', () => {
+  it('same cart after reload reuses the saved key; changed cart rotates', () => {
+    const lines = [{ variantId: 'b', quantity: 1 }, { variantId: 'a', quantity: 2 }]
+    const fp = cartFingerprint(lines, 'delivery')
+    // Order of lines does not matter.
+    expect(cartFingerprint([...lines].reverse(), 'delivery')).toBe(fp)
+    const saved = { key: 'saved-key', fingerprint: fp }
+    expect(resolveOrderKey(saved, fp, () => 'new-key').key).toBe('saved-key')
+    const changed = cartFingerprint([{ variantId: 'a', quantity: 3 }], 'delivery')
+    expect(resolveOrderKey(saved, changed, () => 'new-key').key).toBe('new-key')
+    expect(resolveOrderKey(null, fp, () => 'new-key')).toEqual({ key: 'new-key', fingerprint: fp })
+    expect(cartFingerprint(lines, 'pickup', 'branch-key')).not.toBe(fp)
   })
 })

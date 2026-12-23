@@ -59,7 +59,7 @@ async function callRaw(p: string, host = 'kayan-pos.vercel.app') {
 
 beforeAll(async () => {
   const pg = new PGlite()
-  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql','0007_auth_hardening.sql','0008_drive_backup.sql','0009_online_order_delivered_at.sql','0010_sale_payments.sql','0011_accounts_fixes.sql','0012_store_customers_fixes.sql']) {
+  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql','0007_auth_hardening.sql','0008_drive_backup.sql','0009_online_order_delivered_at.sql','0010_sale_payments.sql','0011_accounts_fixes.sql','0012_store_customers_fixes.sql', '0013_backup_safety_snapshots.sql','0014_read_perf_indexes.sql','0015_functional_fixes.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)
@@ -107,7 +107,7 @@ describe('cloud API', () => {
     const cat = await call('POST', '/api/categories', { name: 'بيجامات' })
     expect(cat.status).toBe(201)
     const product = await call('POST', '/api/products', {
-      name: 'بيجامة قطيفة', categoryId: cat.data.id,
+      name: 'بيجامة قطيفة', categoryId: cat.data.id, onlineVisible: true,
       variants: [{ sku: 'PJ-001', size: 'L', color: 'وردي', costPrice: 200, sellPrice: 350, quantity: 10, halfDozenPrice: 1800, dozenPrice: 3400 }],
     })
     expect(product.status).toBe(201)
@@ -261,7 +261,7 @@ describe('cloud API', () => {
 
   it('accounting, Excel, health and reconciliation endpoints work', async () => {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
-    const expense = await call('POST', '/api/expenses', { category: 'إيجار', amount: 100, date: today, expenseType: 'fixed', note: 'اختبار' })
+    const expense = await call('POST', '/api/expenses', { category: 'إيجار', amount: 100, date: today, expenseType: 'fixed', note: 'اختبار', confirmOverdraft: true })
     expect(expense.status).toBe(201)
     const expenses = await call('GET', `/api/expenses?from=${today}&to=${today}`)
     expect(expenses.data.items.some((e:any)=>e.category==='إيجار' && e.expense_type==='fixed')).toBe(true)
@@ -946,7 +946,13 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(shop.data.open).toBe(true)
     const product = shop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')
     expect(product.variants[0].price).toBe(350)
-    const stockBefore = product.variants[0].quantity
+    // Public catalog: availability only, never exact stock or branch ids.
+    expect(product.variants[0].quantity).toBeUndefined()
+    expect(product.variants[0].inStock).toBe(true)
+    expect(shop.data.branches[0].id).toBeUndefined()
+    expect(shop.data.branches[0].key).toBeTruthy()
+    const stockBefore = Number((await db.query(
+      'SELECT COALESCE(SUM(quantity),0) AS q FROM branch_inventory WHERE variant_id=$1', [variantId]))[0].q)
     expect(stockBefore).toBeGreaterThan(2)
     expect(JSON.stringify(shop.data)).not.toContain('cost')
 
@@ -965,13 +971,22 @@ describe('multi-tenant, branches, offline sync', () => {
     // Stock reserved immediately across branches.
     let list = await call('GET', '/api/products?q=PJ-001')
     const shopAfter = await call('GET', `/api/shop/${slug}`, undefined, false)
-    expect(shopAfter.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore - 2)
+    expect(shopAfter.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBeUndefined()
+    expect(Number((await db.query('SELECT COALESCE(SUM(quantity),0) AS q FROM branch_inventory WHERE variant_id=$1', [variantId]))[0].q)).toBe(stockBefore - 2)
     // Idempotent retry: same order, no second deduction.
     const retry = await call('POST', `/api/shop/${slug}/orders`, orderBody, false)
     expect(retry.data.duplicate).toBe(true)
-    expect(retry.data.id).toBe(order.data.id)
+    expect(retry.data.orderNo).toBe(order.data.orderNo)
+    // Guest response carries no internal fields.
+    expect(order.data.id).toBeUndefined()
+    expect(order.data.allocations).toBeUndefined()
+    expect(order.data.organization_id).toBeUndefined()
+    expect(JSON.stringify(order.data)).not.toContain('unit_cost')
+    const adminOrder = (await call('GET', '/api/online-orders')).data.items
+      .find((o: any) => o.orderNo === order.data.orderNo)
+    order.data.id = adminOrder.id
     const shopRetry = await call('GET', `/api/shop/${slug}`, undefined, false)
-    expect(shopRetry.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore - 2)
+    expect(Number((await db.query('SELECT COALESCE(SUM(quantity),0) AS q FROM branch_inventory WHERE variant_id=$1', [variantId]))[0].q)).toBe(stockBefore - 2)
     // Oversell refused.
     const big = await call('POST', `/api/shop/${slug}/orders`, {
       ...orderBody, idempotencyKey: 'web-order-big', items: [{ variantId, quantity: 99 }],
@@ -995,12 +1010,14 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(cancelled.data.stockReserved).toBe(false)
     list = await call('GET', '/api/products?q=PJ-001')
     const shopRestocked = await call('GET', `/api/shop/${slug}`, undefined, false)
-    expect(shopRestocked.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore)
+    expect(Number((await db.query('SELECT COALESCE(SUM(quantity),0) AS q FROM branch_inventory WHERE variant_id=$1', [variantId]))[0].q)).toBe(stockBefore)
 
     // Executed order stays visible, labelled delivered with execution time.
     const order2 = await call('POST', `/api/shop/${slug}/orders`,
       { ...orderBody, idempotencyKey: 'web-order-delivered', items: [{ variantId, quantity: 1 }] }, false)
     expect(order2.status).toBe(201)
+    order2.data.id = (await call('GET', '/api/online-orders')).data.items
+      .find((o: any) => o.orderNo === order2.data.orderNo).id
     for (const st of ['confirmed', 'preparing', 'ready']) {
       expect((await call('PATCH', `/api/online-orders/${order2.data.id}`, { status: st })).data.status).toBe(st)
     }
@@ -1028,7 +1045,8 @@ describe('multi-tenant, branches, offline sync', () => {
     const soldOutShop = await call('GET', `/api/shop/${slug}`, undefined, false)
     const soldOutProduct = soldOutShop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')
     expect(soldOutProduct).toBeTruthy()
-    expect(soldOutProduct.variants[0].quantity).toBe(0)
+    expect(soldOutProduct.variants[0].inStock).toBe(false)
+    expect(soldOutProduct.variants[0].availability).toBe('out')
     const soldOutOrder = await call('POST', `/api/shop/${slug}/orders`, {
       ...orderBody, idempotencyKey: 'web-order-sold-out', items: [{ variantId, quantity: 1 }],
     }, false)
@@ -1073,7 +1091,8 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(page.text).toContain('property="og:site_name" content="طيبه ستور"')
     expect(page.text).toContain('property="og:image" content="https://example.com/tayba-logo.png"')
     expect(page.text).toContain('property="og:url" content="https://tayba-store.vercel.app/"')
-    expect(page.text).toContain(`window.__KAYAN_SHOP_SLUG__="${slug}"`)
+    expect(page.text).toContain(`<meta name="kayan-shop-slug" content="${slug}" />`)
+    expect(page.text).not.toContain('<script>window.__KAYAN_SHOP_SLUG__')
     expect(page.text).not.toContain('KAYAN — كيان | Retail System</title>')
     // The shop's own domain root serves the storefront preview...
     const home = await callRaw('/api/shop-home', 'tayba-store.vercel.app')
@@ -1083,7 +1102,7 @@ describe('multi-tenant, branches, offline sync', () => {
     const pos = await callRaw('/api/shop-home', 'unknown.example.invalid')
     expect(pos.status).toBe(200)
     expect(pos.text).toContain('KAYAN')
-    expect(pos.text).not.toContain('__KAYAN_SHOP_SLUG__')
+    expect(pos.text).not.toContain('kayan-shop-slug')
     const missing = await callRaw('/api/shop-page/no-such-shop')
     expect(missing.status).toBe(404)
     expect(missing.text).toContain('المتجر غير موجود')
@@ -1105,10 +1124,11 @@ describe('multi-tenant, branches, offline sync', () => {
        WHERE s.plan_code = 'legacy' LIMIT 1`)
     // Security: slug is not a login factor — the shop code binds the session.
     await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode }, false)
-    const stockOf = async () => {
-      const shop = await call('GET', `/api/shop/${slug}`, undefined, false)
-      return shop.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity
-    }
+    const stockOf = async () => Number((await db.query(
+      'SELECT COALESCE(SUM(quantity),0) AS q FROM branch_inventory WHERE variant_id=$1', [variantId]))[0].q)
+    const adminIdOf = async (orderNo: string) =>
+      (await call('GET', '/api/online-orders?pageSize=100')).data.items
+        .find((o: any) => o.orderNo === orderNo).id
     const mkOrder = (phone: string, key: string, extra: any = {}) => call(
       'POST', `/api/shop/${slug}/orders`, {
         customerName: 'عميلة اختبار', customerPhone: phone, fulfillment: 'delivery',
@@ -1126,7 +1146,8 @@ describe('multi-tenant, branches, offline sync', () => {
     const order = await mkOrder('01001112223', 'fix-delivered')
     expect(order.status).toBe(201)
     expect(order.data.reservationExpiresAt).toBeTruthy()
-    expect(order.data.allocations.length).toBeGreaterThan(0)
+    expect(order.data.allocations).toBeUndefined() // guest whitelist
+    order.data.id = await adminIdOf(order.data.orderNo)
     expect(await stockOf()).toBe(stock0 - 1)
     await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'confirmed' })
     const fee = await call('PATCH', `/api/online-orders/${order.data.id}`, { deliveryFee: 80 })
@@ -1181,11 +1202,19 @@ describe('multi-tenant, branches, offline sync', () => {
     // Item 17: unconfirmed reservation expires and stock returns by itself.
     const stale = await mkOrder('01002223334', 'fix-expiry')
     expect(stale.status).toBe(201)
+    stale.data.id = await adminIdOf(stale.data.orderNo)
     expect(await stockOf()).toBe(stock0 - 1)
     await db.query(
       `UPDATE online_orders SET reservation_expires_at = now() - interval '1 hour' WHERE id = $1`,
       [stale.data.id])
-    expect(await stockOf()).toBe(stock0) // catalog read sweeps it
+    expect(await stockOf()).toBe(stock0 - 1) // catalog read no longer sweeps (read-perf package)
+    process.env.CRON_SECRET = 'test-cron-secret'
+    const sweep = await handleRequest(db, new Request('http://test/api/cron/expire-reservations', {
+      headers: { authorization: 'Bearer test-cron-secret' },
+    }))
+    expect(sweep.status).toBe(200)
+    expect((await sweep.json()).expired).toBe(1)
+    expect(await stockOf()).toBe(stock0) // cron sweep returned the stock
     const staleList = await call('GET', '/api/online-orders?status=cancelled')
     const staleRow = staleList.data.items.find((o: any) => o.id === stale.data.id)
     expect(staleRow.cancelReason).toContain('انتهت مدة الحجز')
@@ -1197,7 +1226,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect([r1.status, r2.status, r3.status]).toEqual([201, 201, 201])
     expect((await mkOrder('01003334445', 'fix-rate-4')).status).toBe(429)
     for (const r of [r1, r2, r3])
-      await call('PATCH', `/api/online-orders/${r.data.id}`, { status: 'cancelled' })
+      await call('PATCH', `/api/online-orders/${await adminIdOf(r.data.orderNo)}`, { status: 'cancelled' })
     expect(await stockOf()).toBe(stock0)
 
     // Item 20: «عميل سأل» keeps who to notify and the loop closes.

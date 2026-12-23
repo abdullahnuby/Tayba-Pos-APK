@@ -53,11 +53,12 @@ describe('generic product images by category', () => {
     expect(genericPhotoPath('accessory')).toBeNull()
   })
 
-  it('real image always wins; only http(s)/data images are accepted', () => {
+  it('real image always wins; only https/data images are accepted', () => {
     expect(hasRealImage('https://example.com/p.jpg')).toBe(true)
     expect(hasRealImage('  ')).toBe(false)
     expect(hasRealImage(null)).toBe(false)
     expect(isValidProductImage('https://example.com/p.jpg')).toBe(true)
+    expect(isValidProductImage('http://example.com/p.jpg')).toBe(false)
     expect(isValidProductImage('data:image/png;base64,iVBORw0KGgo=')).toBe(true)
     expect(isValidProductImage('javascript:alert(1)')).toBe(false)
     expect(isValidProductImage('مش رابط')).toBe(false)

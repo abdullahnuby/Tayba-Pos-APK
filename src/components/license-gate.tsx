@@ -74,7 +74,7 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
         <KayanMark className="mx-auto mb-4 size-16" />
         <h1 className="text-2xl font-black">تفعيل كيان</h1>
         <p className="mt-2 text-sm text-muted-foreground">أدخل كود الترخيص الدائم الذي حصلت عليه بعد الشراء.</p>
-        <input dir="ltr" value={key} onChange={e => setKey(e.target.value)} placeholder="License Key" className="mt-6 h-14 w-full rounded-2xl border bg-background px-4 text-center font-mono text-xs outline-none focus:border-primary" />
+        <input dir="ltr" value={key} onChange={e => setKey(e.target.value)} aria-label="مفتاح الترخيص" placeholder="License Key" className="mt-6 h-14 w-full rounded-2xl border bg-background px-4 text-center font-mono text-xs outline-none focus:border-primary" />
         {error && <div className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm font-bold text-destructive">{error}</div>}
         {status.state === 'expired' && <div className="mt-3 rounded-xl bg-[#fff1d6]0/10 p-3 text-sm font-bold text-[#d97706]">انتهت الفترة التجريبية. لن يتم حذف بياناتك؛ فعّل الترخيص الدائم للمتابعة بنفس قاعدة البيانات.</div>}
         <button onClick={() => void activate()} disabled={busy || !key.trim()} className="mt-5 h-12 w-full rounded-2xl bg-primary font-black text-primary-foreground disabled:opacity-50">{busy ? 'جارٍ التحقق...' : 'تفعيل دائم'}</button>

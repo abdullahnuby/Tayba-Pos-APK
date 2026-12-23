@@ -29,6 +29,15 @@
       "headers": [
         {
           "key": "Cache-Control",
+          "value": "public, max-age=0, s-maxage=30, stale-while-revalidate=120"
+        }
+      ],
+      "source": "/api/shop/:slug"
+    },
+    {
+      "headers": [
+        {
+          "key": "Cache-Control",
           "value": "no-cache, must-revalidate"
         }
       ],
@@ -47,6 +56,14 @@
         {
           "key": "X-Frame-Options",
           "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com; media-src 'self' blob: data:; worker-src 'self' blob:; manifest-src 'self'; frame-src 'self' blob: data: https://docs.google.com https://drive.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(self), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=(), display-capture=(), fullscreen=(self)"
         }
       ],
       "source": "/(.*)"
@@ -83,6 +100,10 @@
     {
       "path": "/api/cron/drive-backups",
       "schedule": "0 13 * * *"
+    },
+    {
+      "path": "/api/cron/expire-reservations",
+      "schedule": "17 * * * *"
     }
   ]
 }

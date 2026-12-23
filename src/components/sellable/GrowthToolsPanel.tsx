@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { formatEGP } from '@/lib/format'
+import { escapeHtml } from '@/lib/utils'
 import { useAppStore, type SectionKey } from '@/lib/store'
 import {
   SAMPLE_PRODUCTS, SAMPLE_TOUR_STEPS,
@@ -152,6 +153,7 @@ function CatalogBuilder({ products, categories }: { products: any[]; categories:
     setRows(prev => prev.map(r => (r.id === id ? { ...r, ...patch } : r)))
 
   async function readExcel(file: File) {
+    if (file.size > 5 * 1024 * 1024) { toast.error('حجم ملف Excel أكبر من 5MB — قسّمه لملفات أصغر (الحد 2000 صف في المرة)'); return }
     setBusy(true)
     try {
       const XLSX = await import('xlsx')
@@ -159,6 +161,7 @@ function CatalogBuilder({ products, categories }: { products: any[]; categories:
       const ws = wb.Sheets[wb.SheetNames[0]]
       if (!ws) throw new Error('ملف Excel فارغ')
       const sheetRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' })
+      if (sheetRows.length > 2000) throw new Error(`الملف فيه ${sheetRows.length} صف والحد الأقصى 2000 صف في المرة الواحدة — قسّم الملف`)
       const parsed = catalogRowsFromSheet(sheetRows)
       if (!parsed.length) throw new Error('ما لقيناش صفوف منتجات في الملف')
       setRows(parsed)
@@ -172,6 +175,7 @@ function CatalogBuilder({ products, categories }: { products: any[]; categories:
   }
 
   async function readInvoiceImage(file: File) {
+    if (file.size > 10 * 1024 * 1024) { toast.error('حجم صورة الفاتورة أكبر من 10MB — صغّرها أو صوّرها بدقة أقل'); return }
     setImageName(file.name)
     if (imageUrl) URL.revokeObjectURL(imageUrl)
     setImageUrl(URL.createObjectURL(file))
@@ -837,11 +841,17 @@ function SupplierTool({ suppliers, purchases }: { suppliers: any[]; purchases: a
 
   function printStatement() {
     if (!supplier) return
-    const rows = statement.entries.map(e => `<tr><td>${e.date}</td><td>${e.label}</td><td>${e.debit || ''}</td><td>${e.credit || ''}</td><td><b>${e.balance}</b></td></tr>`).join('')
+    // Every interpolated value is escaped: supplier names and movement
+    // labels are user-entered text, and this HTML is document.write'n into
+    // a same-origin window — unescaped it was stored XSS (report 2026-12-23).
+    const rows = statement.entries.map(e => `<tr><td>${escapeHtml(e.date)}</td><td>${escapeHtml(e.label)}</td><td>${e.debit || ''}</td><td>${e.credit || ''}</td><td><b>${e.balance}</b></td></tr>`).join('')
     const win = window.open('', '_blank', 'width=820,height=900')
     if (!win) { toast.error('المتصفح منع نافذة الطباعة'); return }
-    win.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>كشف حساب ${supplier.name}</title><style>body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ddd;padding:8px;text-align:right;font-size:13px}th{background:#f4f4f4}</style></head><body><h2>كشف حساب مورد: ${supplier.name}</h2><p>إجمالي الشراء ${statement.totalPurchases} · المدفوع ${statement.totalPaid} · الرصيد المستحق <b>${statement.balance} ج.م</b></p><table><thead><tr><th>التاريخ</th><th>الحركة</th><th>مدين</th><th>دائن</th><th>الرصيد</th></tr></thead><tbody>${rows}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`)
+    win.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>كشف حساب ${escapeHtml(supplier.name)}</title><style>body{font-family:Arial;padding:24px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ddd;padding:8px;text-align:right;font-size:13px}th{background:#f4f4f4}</style></head><body><h2>كشف حساب مورد: ${escapeHtml(supplier.name)}</h2><p>إجمالي الشراء ${statement.totalPurchases} · المدفوع ${statement.totalPaid} · الرصيد المستحق <b>${statement.balance} ج.م</b></p><table><thead><tr><th>التاريخ</th><th>الحركة</th><th>مدين</th><th>دائن</th><th>الرصيد</th></tr></thead><tbody>${rows}</tbody></table></body></html>`)
     win.document.close()
+    // Print from the opener: an inline <script> in the written document is
+    // blocked by CSP script-src 'self'.
+    win.focus(); win.print()
   }
 
   if (!suppliers.length) return <p className="rounded-2xl border bg-muted/30 p-4 text-sm font-bold text-muted-foreground">لسه مفيش موردين مسجلين.</p>

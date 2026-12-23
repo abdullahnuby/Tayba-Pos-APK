@@ -2593,3 +2593,106 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:fo
   .cashier-pos .pos-topbar { padding-inline: 8px !important; }
   .cashier-pos .pos-searchbar { padding-inline: 8px !important; }
 }
+
+/* ============================================================
+   UI/A11Y FIX PASS 2 (2026-12-23) — package 5
+   Storefront cart RTL centering is fixed in the component
+   (physical left-1/2). Here: embedded Arabic font, bottom-nav
+   overflow, sale-card clipping, orange contrast, touch floor.
+   Keeps: small cards + visible invoice, lavender-sunny,
+   white-minimal storefront, print center in sidebar, top bar.
+   ============================================================ */
+
+/* --- Embedded Arabic font (Cairo Variable, bundled + precached) --- */
+:root, .dark { --font-cairo: 'Cairo Variable', Cairo, Tajawal, 'Noto Sans Arabic', sans-serif; }
+body { font-family: 'Cairo Variable', Cairo, Tajawal, 'Noto Sans Arabic', 'Segoe UI', sans-serif; }
+@media print {
+  #printable-invoice { font-family: 'Cairo Variable', Cairo, sans-serif !important; }
+}
+
+/* --- Bottom nav: columns may shrink, labels truncate ---
+   (min-content columns overflowed phones by 24px on store orders) */
+.touch-bottom-nav__inner { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; }
+.touch-bottom-nav__item { min-width: 0 !important; padding-inline: 2px; }
+.touch-bottom-nav__item > span:last-child {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* --- Sale cards: name is two clean lines, never a clipped third
+   line over the price; chips stay on one line; card height is
+   content-sized with a small-card floor per breakpoint. --- */
+.cashier-pos .kayan-product-card { height: auto !important; }
+@media (min-width: 768px) {
+  .cashier-pos .kayan-product-card { min-height: 112px !important; }
+}
+@media (min-width: 1024px) {
+  .cashier-pos .kayan-product-card { min-height: 104px !important; }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .cashier-pos .pos-product-grid {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)) !important;
+  }
+}
+.kayan-product-card__category {
+  min-width: 0; max-width: 62%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.kayan-product-card__stock { white-space: nowrap; }
+
+/* --- Orange/amber contrast (WCAG AA) ---
+   White on #f59e0b was 2.2:1. Sunny amber keeps dark-brown text;
+   hover/gradient ends darken so white text passes. */
+[class*="bg-[#f59e0b]"] { color: #451a03 !important; }
+[class*="hover:bg-[#d97706]"]:hover { background-color: #b45309 !important; color: #ffffff !important; }
+:root, .dark {
+  --sun-grad: linear-gradient(135deg, #7c3aed 0%, #a21caf 45%, #b45309 100%);
+  --chart-2: #d97706;
+}
+.kayan-stat--warning, .kayan-stat--supplier { --kayan-tone: #b45309; }
+.kayan-stat--potential { --kayan-tone: #b45309; }
+.text-amber-600 { color: #b45309 !important; }
+.text-emerald-600 { color: #047857 !important; }
+
+/* --- Touch floor for the remaining small controls --- */
+input[type="checkbox"], input[type="radio"] { position: relative; }
+input[type="checkbox"]::after, input[type="radio"]::after {
+  content: ''; position: absolute; inset: -11px;
+}
+/* Morning brief boxes: bounded height so the panel (and its skeleton)
+   keep one footprint — full lists live in growth tools. */
+.kayan-morning-brief .grid > div {
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* Sale-card name: hard two-line box (Cairo glyphs otherwise paint a
+   third-line sliver under the clamp), chips ellipsis on one line. */
+.kayan-product-card .line-clamp-2 {
+  overflow: hidden !important;
+  max-height: 2.7em;
+}
+@media (min-width: 640px) {
+  .kayan-product-card .line-clamp-2 { line-height: 1.5 !important; max-height: 3em; }
+}
+.kayan-product-card__category {
+  display: inline-block !important;
+  line-height: 1.5 !important;
+  padding-block: 2px !important;
+  vertical-align: middle;
+}
+.kayan-product-card__stock { line-height: 1.5 !important; padding-block: 2px !important; }
+@media (max-width: 767px) {
+  .cashier-pos .pos-product-grid button.kayan-product-card .line-clamp-2 {
+    line-height: 1.5 !important;
+    max-height: 3em;
+    padding-bottom: 2px;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:last-child {
+    margin-top: 2px;
+  }
+}
+@media (max-width: 767px) {
+  .cashier-pos .pos-product-grid button.kayan-product-card > div:nth-child(2) {
+    padding-bottom: 7px !important;
+  }
+}
+.kayan-morning-brief .grid > div { line-height: 1.7; }

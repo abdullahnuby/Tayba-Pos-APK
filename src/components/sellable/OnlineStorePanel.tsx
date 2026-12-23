@@ -346,13 +346,13 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
             </span>
             {(['', 'new', 'confirmed', 'preparing', 'ready', 'shipped', 'delivered', 'cancelled', 'returned'] as const).map(s => (
               <button key={s || 'all'} type="button" onClick={() => { setStatus(s); setOrdersPage(1) }}
-                className={cn('rounded-full border px-2.5 py-1 text-[11px] font-black',
+                className={cn('flex min-h-10 items-center rounded-full border px-3 py-1 text-[11.5px] font-black',
                   status === s ? 'border-[#7c3aed] bg-[#7c3aed] text-white' : 'border-border text-muted-foreground')}>
                 {s ? ONLINE_ORDER_STATUS_LABELS[s] : 'الكل'}
               </button>
             ))}
             <button type="button" aria-label="تحديث الطلبات" onClick={() => orders.refetch()}
-              className="ms-auto grid size-8 place-items-center rounded-full border text-muted-foreground">
+              className="ms-auto grid size-10 shrink-0 place-items-center rounded-full border text-muted-foreground">
               <RefreshCw className={cn('size-4', orders.isFetching && 'animate-spin')} />
             </button>
           </div>
@@ -366,7 +366,7 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
           ) : (
             <div className="space-y-2">
               {orders.data.items.map(order => (
-                <article key={order.id} className={cn('rounded-3xl border bg-card p-3', order.status === 'delivered' && 'border-[#86efac] bg-[#f0fdf4]')}>
+                <article key={order.id} className={cn('min-w-0 rounded-3xl border bg-card p-3', order.status === 'delivered' && 'border-[#86efac] bg-[#f0fdf4]')}>
                   <div className="flex flex-wrap items-center gap-2">
                     <b dir="ltr" className="text-sm">{order.orderNo}</b>
                     <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-black', STATUS_TONE[order.status])}>
@@ -375,28 +375,28 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                     <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] font-black text-muted-foreground">
                       {order.fulfillment === 'delivery' ? 'توصيل' : 'استلام من المحل'}
                     </span>
-                    <span className="ms-auto text-base font-black text-[#7c3aed]">{formatMoney(order.total)}</span>
+                    <span className="ms-auto shrink-0 whitespace-nowrap text-base font-black text-[#7c3aed]">{formatMoney(order.total)}</span>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-muted-foreground">
-                    <span>{order.customerName}</span>
-                    <a href={`tel:${order.customerPhone}`} dir="ltr" className="inline-flex items-center gap-1 text-[#5b21b6]">
+                    <span className="min-w-0 break-words">{order.customerName}</span>
+                    <a href={`tel:${order.customerPhone}`} dir="ltr" className="inline-flex items-center gap-1 py-1 text-[#5b21b6]">
                       <Phone className="size-3.5" />{order.customerPhone}
                     </a>
-                    {(order.city || order.address) && <span>{[order.city, order.address].filter(Boolean).join('، ')}</span>}
+                    {(order.city || order.address) && <span className="min-w-0 break-words">{[order.city, order.address].filter(Boolean).join('، ')}</span>}
                     <span>{new Date(order.createdAt).toLocaleString('ar-EG', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                   </div>
                   <ul className="mt-2 space-y-1 rounded-2xl bg-[#faf8ff] p-2.5 text-xs font-bold">
                     {order.items.map(item => (
                       <li key={item.id} className="flex justify-between gap-2">
-                        <span>{item.productName}{[item.size, item.color].filter(Boolean).length ? ` (${[item.size, item.color].filter(Boolean).join(' · ')})` : ''} × {item.quantity}</span>
-                        <span>{formatMoney(item.total)}</span>
+                        <span className="min-w-0 break-words">{item.productName}{[item.size, item.color].filter(Boolean).length ? ` (${[item.size, item.color].filter(Boolean).join(' · ')})` : ''} × {item.quantity}</span>
+                        <span className="shrink-0 whitespace-nowrap">{formatMoney(item.total)}</span>
                       </li>
                     ))}
                     {order.deliveryFee > 0 && (
-                      <li className="flex justify-between gap-2 text-muted-foreground"><span>التوصيل</span><span>{formatMoney(order.deliveryFee)}</span></li>
+                      <li className="flex justify-between gap-2 text-muted-foreground"><span>التوصيل</span><span className="shrink-0 whitespace-nowrap">{formatMoney(order.deliveryFee)}</span></li>
                     )}
                   </ul>
-                  {order.notes && <p className="mt-2 text-xs font-bold text-muted-foreground">ملاحظة العميل: {order.notes}</p>}
+                  {order.notes && <p className="mt-2 break-words text-xs font-bold text-muted-foreground">ملاحظة العميل: {order.notes}</p>}
                   <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-bold text-muted-foreground">
                     {order.fulfillment === 'pickup' && (
                       <span>فرع الاستلام: {order.pickupBranchName || order.branchName || '—'}</span>
@@ -432,7 +432,7 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                           onClick={() => setFeeEdit(null)}>إلغاء</Button>
                       </div>
                     ) : (
-                      <button type="button" className="mt-2 text-[11px] font-black text-[#5b21b6] underline-offset-2 hover:underline"
+                      <button type="button" className="mt-1 inline-flex min-h-10 items-center text-[11.5px] font-black text-[#5b21b6] underline-offset-2 hover:underline"
                         onClick={() => setFeeEdit({ id: order.id, value: String(order.deliveryFee || '') })}>
                         {order.deliveryFee > 0 ? 'تعديل رسوم التوصيل' : 'تحديد رسوم التوصيل (تُحسب عند التأكيد)'}
                       </button>
@@ -447,7 +447,7 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                   )}
                   {order.status === 'delivered' && !order.saleId && (
                     <Button type="button" disabled={setOrderStatus.isPending}
-                      className="mt-2 h-9 rounded-2xl bg-[#15803d] text-xs font-black text-white hover:bg-[#166534]"
+                      className="mt-2 h-auto min-h-11 whitespace-normal rounded-2xl bg-[#15803d] py-2 text-start text-xs font-black leading-5 text-white hover:bg-[#166534]"
                       onClick={() => setOrderStatus.mutate({ id: order.id, next: 'delivered' })}>
                       تسجيل الطلب في المبيعات والخزنة (من غير خصم مخزون تاني)
                     </Button>
