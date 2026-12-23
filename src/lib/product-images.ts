@@ -1,11 +1,12 @@
 // Generic product images for the online storefront.
 //
 // Until a shop photographs its real products, a product without an image
-// gets a clean category illustration (drawn in code, no external photos,
-// no licensing, no network weight) instead of an empty letter tile.
-// The generic image is presentation-only: it is never written to the
-// product row, so the moment a real image URL is saved on the product
-// it replaces the illustration everywhere automatically.
+// gets a clean generic category photo (bundled in public/store, restored
+// from scripts/store-assets.json at build time) or, for kinds without a
+// photo, a neutral illustration drawn in code. The generic image is
+// presentation-only and always badged «صورة توضيحية»: it is never written
+// to the product row, so the moment a real image URL is saved on the
+// product it replaces the generic one everywhere automatically.
 
 export type GenericImageKind =
   | 'pajamas' | 'dress' | 'basics' | 'socks' | 'accessory'
@@ -23,16 +24,35 @@ export interface GenericImagePalette {
   ink: string
 }
 
-// Lavender-sunny family (the approved KAYAN style) with soft rotations so
-// a grid of generic images does not look copy-pasted.
+// White-minimal family (approved storefront concept 3) with muted rotations
+// so a grid of generic illustrations does not look copy-pasted.
 export const GENERIC_PALETTES: GenericImagePalette[] = [
-  { bgFrom: '#f5f3ff', bgTo: '#ede9fe', arch: '#ddd6fe', sun: '#fbbf24', main: '#8b5cf6', soft: '#c4b5fd', accent: '#f59e0b', ink: '#4c1d95' },
-  { bgFrom: '#fdf2f8', bgTo: '#fce7f3', arch: '#fbcfe8', sun: '#fbbf24', main: '#ec4899', soft: '#f9a8d4', accent: '#f59e0b', ink: '#831843' },
-  { bgFrom: '#f0f9ff', bgTo: '#e0f2fe', arch: '#bae6fd', sun: '#fde68a', main: '#0ea5e9', soft: '#7dd3fc', accent: '#34d399', ink: '#0c4a6e' },
-  { bgFrom: '#fffbeb', bgTo: '#fef3c7', arch: '#fde68a', sun: '#f59e0b', main: '#f59e0b', soft: '#fcd34d', accent: '#8b5cf6', ink: '#78350f' },
-  { bgFrom: '#ecfdf5', bgTo: '#d1fae5', arch: '#a7f3d0', sun: '#fbbf24', main: '#10b981', soft: '#6ee7b7', accent: '#f472b6', ink: '#064e3b' },
-  { bgFrom: '#faf5ff', bgTo: '#f3e8ff', arch: '#e9d5ff', sun: '#fcd34d', main: '#a855f7', soft: '#d8b4fe', accent: '#fb923c', ink: '#581c87' },
+  { bgFrom: '#faf9f7', bgTo: '#f1ede6', arch: '#e7e0d4', sun: '#d6c7a8', main: '#374151', soft: '#9ca3af', accent: '#c9a86a', ink: '#111827' },
+  { bgFrom: '#faf7f2', bgTo: '#f3ece1', arch: '#e9dcc8', sun: '#d6c7a8', main: '#9a7b4f', soft: '#cbb493', accent: '#374151', ink: '#292524' },
+  { bgFrom: '#f7f8f5', bgTo: '#ecefe8', arch: '#dde3d5', sun: '#d6c7a8', main: '#7d8c74', soft: '#b3bfa9', accent: '#c9a86a', ink: '#1c2420' },
+  { bgFrom: '#faf6f3', bgTo: '#f2e8e0', arch: '#e8d8ca', sun: '#d6c7a8', main: '#b08968', soft: '#d3bda6', accent: '#374151', ink: '#292524' },
+  { bgFrom: '#f6f8f9', bgTo: '#e9eef1', arch: '#d7e0e6', sun: '#d6c7a8', main: '#6b7f8e', soft: '#a9bcc7', accent: '#c9a86a', ink: '#111827' },
+  { bgFrom: '#faf5f5', bgTo: '#f1e6e6', arch: '#e6d3d3', sun: '#d6c7a8', main: '#a26769', soft: '#c9a3a5', accent: '#374151', ink: '#292524' },
 ]
+
+/** Bundled generic category photos; kinds absent here keep the illustration. */
+const GENERIC_PHOTOS: Partial<Record<GenericImageKind, string>> = {
+  pajamas: '/store/generic-pajamas.webp',
+  bedding: '/store/generic-bedding.webp',
+  pillow: '/store/generic-bedding.webp',
+  blanket: '/store/generic-thermal.webp',
+  towel: '/store/generic-towel.webp',
+  kids: '/store/generic-kids.webp',
+  baby: '/store/generic-kids.webp',
+  basics: '/store/generic-basics.webp',
+  tshirt: '/store/generic-men.webp',
+  pants: '/store/generic-men.webp',
+  shirt: '/store/generic-men.webp',
+}
+
+export function genericPhotoPath(kind: GenericImageKind): string | null {
+  return GENERIC_PHOTOS[kind] ?? null
+}
 
 const KIND_LABELS: Record<GenericImageKind, string> = {
   pajamas: 'بيجامات',

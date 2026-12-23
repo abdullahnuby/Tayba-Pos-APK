@@ -1,13 +1,14 @@
 'use client'
 
 // Product image with a clean generic fallback: a real saved photo always
-// wins; until the shop adds one, the product shows a category illustration
-// drawn in code (lavender-sunny family) with an honest «صورة توضيحية»
-// badge, so customers are never misled into thinking it is the real item.
+// wins; until the shop adds one, the product shows a generic category
+// photo (or a neutral illustration for kinds without one) with an honest
+// «صورة توضيحية» badge, so customers are never misled into thinking it
+// is the real item.
 
 import { useId, useState } from 'react'
 import {
-  genericProductImage, hasRealImage,
+  genericPhotoPath, genericProductImage, hasRealImage,
   type GenericImageKind, type GenericImagePalette,
 } from '@/lib/product-images'
 import { cn } from '@/lib/utils'
@@ -196,17 +197,23 @@ export function ProductImage({
   showBadge?: boolean
 }) {
   const [failed, setFailed] = useState(false)
+  const [genericFailed, setGenericFailed] = useState(false)
   const real = hasRealImage(product.image) && !failed
+  const generic = genericProductImage(product)
+  const photo = genericFailed ? null : genericPhotoPath(generic.kind)
   return (
-    <div className={cn('relative overflow-hidden', className)}>
+    <div className={cn('relative overflow-hidden bg-[#faf9f7]', className)}>
       {real ? (
         <img src={String(product.image).trim()} alt={product.name} loading="lazy"
           onError={() => setFailed(true)} className="h-full w-full object-cover" />
+      ) : photo ? (
+        <img src={photo} alt={`صورة توضيحية — ${generic.label}`} loading="lazy"
+          onError={() => setGenericFailed(true)} className="h-full w-full object-cover" />
       ) : (
         <GenericProductArt product={product} className="h-full w-full" />
       )}
       {showBadge && !real && (
-        <span className="absolute bottom-2 start-2 rounded-full bg-white/85 px-2 py-0.5 text-[9px] font-black text-[#6d6390] backdrop-blur">
+        <span className="absolute bottom-2 start-2 rounded-full bg-white/85 px-2 py-0.5 text-[9px] font-black text-[#6b7280] backdrop-blur">
           صورة توضيحية
         </span>
       )}

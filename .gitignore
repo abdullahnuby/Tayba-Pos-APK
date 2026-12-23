@@ -11,3 +11,5 @@ dist/
 public/icons/*.png
 public/splash/*.png
 public/screenshots/*.png
+# Storefront hero/generic photos are restored from scripts/store-assets.json at build time
+public/store/*.webp

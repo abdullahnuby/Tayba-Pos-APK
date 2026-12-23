@@ -136,15 +136,15 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   }
 
   if (!data && !error) {
-    return <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#f5f3ff]"><div className="size-9 animate-pulse rounded-full bg-[#7c3aed]/30" /></div>
+    return <div dir="rtl" className="flex min-h-screen items-center justify-center bg-white"><div className="size-9 animate-pulse rounded-full bg-[#111827]/20" /></div>
   }
   if (!data) {
     return (
-      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#f5f3ff] p-6">
-        <div className="w-full max-w-md rounded-3xl border border-[#e9e2ff] bg-white p-8 text-center shadow-sm">
-          <Store className="mx-auto size-10 text-[#7c3aed]" />
-          <h1 className="mt-3 text-xl font-black text-[#2e1065]">المتجر مش متاح</h1>
-          <p className="mt-2 text-sm text-[#6d6390]">{error}</p>
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-white p-6 text-[#111827]">
+        <div className="w-full max-w-md rounded-[8px] border border-[#e5e0d8] bg-white p-8 text-center">
+          <Store className="mx-auto size-10 text-[#111827]" />
+          <h1 className="mt-3 text-xl font-black">المتجر مش متاح</h1>
+          <p className="mt-2 text-sm text-[#6b7280]">{error}</p>
         </div>
       </div>
     )
@@ -152,53 +152,75 @@ export function OnlineStorefront({ slug }: { slug: string }) {
 
   const wa = whatsappLink(data.settings.whatsapp || data.store.phone || '',
     placed ? placed.whatsappText : `أهلًا ${data.store.name}، عندي استفسار عن منتج في المتجر`)
+  const trustItems = [
+    'الدفع عند الاستلام',
+    data.settings.deliveryEnabled && data.settings.pickupEnabled
+      ? 'توصيل أو استلام'
+      : data.settings.deliveryEnabled ? 'توصيل لحد البيت' : 'استلام من المحل',
+    ...(wa ? ['طلب واتساب'] : []),
+  ]
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#f5f3ff] pb-28 text-[#2e1065]">
-      <header className="sticky top-0 z-30 border-b border-[#e9e2ff] bg-white/95 backdrop-blur">
+    <div dir="rtl" className="storefront min-h-screen bg-white pb-28 text-[#111827]">
+      <header className="sticky top-0 z-30 border-b border-[#e5e0d8] bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
-          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#8b5cf6] via-[#c026d3] to-[#f59e0b] text-white">
-            <Store className="size-5" />
-          </span>
+          {data.settings.image ? (
+            <img src={data.settings.image} alt={data.store.name}
+              className="size-10 shrink-0 rounded-[10px] bg-white object-contain" />
+          ) : (
+            <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-[#111827] text-white">
+              <Store className="size-5" />
+            </span>
+          )}
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-lg font-black leading-6">{data.store.name}</h1>
-            <p className="truncate text-[11px] font-bold text-[#6d6390]">
-              {data.settings.tagline || 'متجر إلكتروني — اطلب والدفع عند الاستلام'}
+            <h1 className="truncate text-xl font-black leading-6">{data.store.name}</h1>
+            <p className="truncate text-[11px] font-bold text-[#6b7280]">
+              {data.settings.tagline || 'ملابس بيتي (حريمي - أطفال - رجالي)'}
             </p>
           </div>
           {wa && (
             <a href={wa} target="_blank" rel="noreferrer" aria-label="واتساب المحل"
-              className="grid size-10 shrink-0 place-items-center rounded-full border border-[#e9e2ff] bg-[#faf8ff] text-[#15803d]">
+              className="grid size-10 shrink-0 place-items-center rounded-full border border-[#e5e0d8] bg-white text-[#15803d]">
               <MessageCircle className="size-5" />
             </a>
           )}
           <button type="button" onClick={() => setCartOpen(true)} aria-label="فتح السلة"
-            className="relative grid size-10 shrink-0 place-items-center rounded-full bg-[#7c3aed] text-white">
-            <ShoppingBag className="size-5" />
-            {cartCount > 0 && (
-              <span className="absolute -top-1 -start-1 grid min-w-5 place-items-center rounded-full bg-[#f59e0b] px-1 text-[10px] font-black text-white">{cartCount}</span>
-            )}
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#111827] px-4 text-[13px] font-black text-white">
+            <ShoppingBag className="size-4" /> السلة · {cartCount}
           </button>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4">
-        <section className="mt-4 rounded-3xl bg-gradient-to-l from-[#7c3aed] via-[#a21caf] to-[#f59e0b] p-5 text-white shadow-sm">
-          <h2 className="text-2xl font-black leading-8">اطلب من {data.store.name} وانت في مكانك</h2>
-          <p className="mt-1 text-sm font-bold text-white/85">
-            منتجات من مخزون المحل الحقيقي · الدفع عند الاستلام
-            {data.settings.freeDeliveryAbove > 0 && ` · توصيل مجاني فوق ${formatMoney(data.settings.freeDeliveryAbove)}`}
-          </p>
-          {(data.store.address || data.store.phone) && (
-            <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-black">
-              {data.store.address && <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1"><MapPin className="size-3.5" />{data.store.address}</span>}
-              {data.store.phone && <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1" dir="ltr"><Phone className="size-3.5" />{data.store.phone}</span>}
-            </div>
-          )}
+        <label className="mt-3.5 flex h-12 items-center gap-2 rounded-full border border-[#e5e0d8] bg-white px-4">
+          <Search className="size-4 shrink-0 text-[#9ca3af]" />
+          <input value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="ابحثي عن ملابس بيتي حريمي أو أطفال أو رجالي…"
+            className="min-w-0 flex-1 bg-transparent text-sm font-bold outline-none placeholder:text-[#9ca3af]" />
+          {query && <button type="button" onClick={() => setQuery('')} aria-label="مسح البحث"><X className="size-4 text-[#6b7280]" /></button>}
+        </label>
+
+        <section className="relative mt-3 h-[250px] overflow-hidden rounded-[8px] sm:h-[340px]">
+          <img src="/store/hero.webp" alt="" className="h-full w-full object-cover" />
+          <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/70 via-black/20 to-transparent p-5 text-white sm:p-8">
+            <h2 className="max-w-md text-[25px] sm:max-w-xl font-black leading-snug sm:text-4xl">راحة بسيطة… بشكل عصري</h2>
+            <p className="mt-1 max-w-md text-[13px] font-bold text-white/90 sm:text-sm">
+              {data.settings.tagline || 'ملابس بيتي (حريمي - أطفال - رجالي)، والدفع عند الاستلام'}
+              {data.settings.freeDeliveryAbove > 0 && ` · توصيل مجاني فوق ${formatMoney(data.settings.freeDeliveryAbove)}`}
+            </p>
+            <a href="#store-products"
+              className="mt-3 inline-flex h-10 w-fit items-center rounded-full bg-[#111827] px-5 text-sm font-black text-white">
+              تسوقي دلوقتي
+            </a>
+          </div>
         </section>
 
+        <div className="mt-3.5 flex items-center justify-around gap-2 rounded-2xl bg-[#f3f4f6] px-2 py-3 text-center text-[11.5px] font-black sm:text-[13px]">
+          {trustItems.map(item => <span key={item}>{item}</span>)}
+        </div>
+
         {placed && (
-          <section className="mt-4 rounded-3xl border border-[#bbe6c9] bg-[#e8f7ee] p-5 text-center">
+          <section className="mt-4 rounded-[8px] border border-[#bbe6c9] bg-[#e8f7ee] p-5 text-center">
             <CheckCircle2 className="mx-auto size-9 text-[#15803d]" />
             <h2 className="mt-2 text-lg font-black text-[#14532d]">وصلنا طلبك، شكرًا ليك</h2>
             <p className="mt-1 text-sm font-bold text-[#166534]">
@@ -212,39 +234,36 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         )}
 
         {!data.open ? (
-          <section className="mt-4 rounded-3xl border border-[#e9e2ff] bg-white p-8 text-center">
-            <Store className="mx-auto size-9 text-[#7c3aed]" />
+          <section className="mt-4 rounded-[8px] border border-[#e5e0d8] bg-white p-8 text-center">
+            <Store className="mx-auto size-9 text-[#111827]" />
             <h2 className="mt-2 text-lg font-black">المتجر مقفول مؤقتًا</h2>
-            <p className="mt-1 text-sm text-[#6d6390]">ارجع لنا قريب، أو كلمنا واتساب.</p>
+            <p className="mt-1 text-sm text-[#6b7280]">ارجع لنا قريب، أو كلمنا واتساب.</p>
           </section>
         ) : (
           <>
-            <div className="sticky top-[68px] z-20 -mx-4 bg-[#f5f3ff]/95 px-4 py-3 backdrop-blur">
-              <label className="flex h-11 items-center gap-2 rounded-full border border-[#e9e2ff] bg-white px-4">
-                <Search className="size-4 shrink-0 text-[#7c3aed]" />
-                <input value={query} onChange={e => setQuery(e.target.value)} placeholder="دور على منتج…"
-                  className="min-w-0 flex-1 bg-transparent text-sm font-bold outline-none placeholder:text-[#9a8fc0]" />
-                {query && <button type="button" onClick={() => setQuery('')} aria-label="مسح البحث"><X className="size-4 text-[#6d6390]" /></button>}
-              </label>
-              <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
-                {['', ...data.categories].map(c => (
-                  <button key={c || 'all'} type="button" onClick={() => setCategory(c)}
-                    className={cn('shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-black',
-                      category === c ? 'border-[#7c3aed] bg-[#7c3aed] text-white' : 'border-[#e9e2ff] bg-white text-[#6d6390]')}>
-                    {c || 'الكل'}
-                  </button>
-                ))}
-              </div>
+            <h2 className="mt-5 text-lg font-black">تصنيفات المحل</h2>
+            <div className="mt-2.5 flex gap-2 overflow-x-auto pb-1">
+              {['', ...data.categories].map(c => (
+                <button key={c || 'all'} type="button" onClick={() => setCategory(c)}
+                  className={cn('shrink-0 rounded-full border px-4 py-2 text-[13px] font-black',
+                    category === c ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] bg-white text-[#374151]')}>
+                  {c || 'الكل'}
+                </button>
+              ))}
             </div>
 
+            <h2 id="store-products" className="mt-4 scroll-mt-24 text-lg font-black">
+              {query.trim() ? 'نتائج البحث' : category || 'منتجات مختارة'}
+            </h2>
+
             {products.length === 0 ? (
-              <section className="rounded-3xl border border-dashed border-[#d8ccff] bg-white p-10 text-center">
-                <ShoppingBag className="mx-auto size-9 text-[#a78bfa]" />
-                <h2 className="mt-2 font-black">مفيش منتجات متاحة دلوقتي</h2>
-                <p className="mt-1 text-sm text-[#6d6390]">جرّب تصنيف تاني أو كلمنا واتساب وهنساعدك.</p>
+              <section className="mt-3 rounded-[8px] border border-dashed border-[#e5e0d8] bg-white p-10 text-center">
+                <ShoppingBag className="mx-auto size-9 text-[#9ca3af]" />
+                <h3 className="mt-2 font-black">مفيش منتجات متاحة دلوقتي</h3>
+                <p className="mt-1 text-sm text-[#6b7280]">جرّب تصنيف تاني أو كلمنا واتساب وهنساعدك.</p>
               </section>
             ) : (
-              <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" aria-label="منتجات المتجر">
+              <section className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" aria-label="منتجات المتجر">
                 {products.map(product => {
                   const variant = product.variants.find(v => v.id === selected[product.id])
                     ?? product.variants.find(v => v.quantity > 0) ?? product.variants[0]
@@ -252,23 +271,25 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                   const soldOut = variant.quantity <= 0
                   const allSoldOut = product.variants.every(v => v.quantity <= 0)
                   return (
-                    <article key={product.id} className="flex flex-col overflow-hidden rounded-3xl border border-[#e9e2ff] bg-white shadow-sm">
+                    <article key={product.id} className="flex flex-col overflow-hidden rounded-[8px] border border-[#e5e0d8] bg-white">
                       <div className="relative">
-                        <ProductImage product={product} showBadge className={cn('aspect-[4/3] w-full', allSoldOut && 'opacity-70 grayscale')} />
-                        {allSoldOut && (
-                          <span className="absolute top-2 start-2 rounded-full bg-[#dc2626] px-2.5 py-1 text-[11px] font-black text-white shadow-sm">نفذت</span>
-                        )}
+                        <ProductImage product={product} showBadge className={cn('aspect-[6/5] w-full', allSoldOut && 'opacity-70 grayscale')} />
+                        <span className={cn('absolute top-2 start-2 rounded-full px-2.5 py-1 text-[11px] font-black text-white',
+                          allSoldOut ? 'bg-[#c0392b]' : soldOut ? 'bg-[#c0392b]'
+                            : variant.quantity <= 3 ? 'bg-[#b45309]' : 'bg-[#2e7d52]')}>
+                          {soldOut ? 'نفذت' : variant.quantity <= 3 ? `باقي ${variant.quantity} بس` : 'متاح'}
+                        </span>
                       </div>
                       <div className="flex flex-1 flex-col p-3">
-                        <span className="text-[10px] font-black text-[#a21caf]">{product.category}</span>
-                        <h3 className="mt-0.5 line-clamp-2 min-h-10 text-sm font-black leading-5">{product.name}</h3>
+                        <span className="text-[11px] font-bold text-[#9ca3af]">{product.category}</span>
+                        <h3 className="mt-0.5 line-clamp-2 min-h-10 text-[14.5px] font-black leading-5">{product.name}</h3>
                         {product.variants.length > 1 && (
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {product.variants.map(v => (
                               <button key={v.id} type="button" onClick={() => setSelected(prev => ({ ...prev, [product.id]: v.id }))}
                                 aria-label={v.quantity <= 0 ? `${variantLabel(v)} — نفذت` : variantLabel(v)}
                                 className={cn('rounded-full border px-2 py-1 text-[10px] font-black',
-                                  variant.id === v.id ? 'border-[#7c3aed] bg-[#ede9fe] text-[#5b21b6]' : 'border-[#e9e2ff] text-[#6d6390]',
+                                  variant.id === v.id ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] text-[#6b7280]',
                                   v.quantity <= 0 && 'line-through opacity-60')}>
                                 {variantLabel(v)}{v.quantity <= 0 ? ' · نفذت' : ''}
                               </button>
@@ -276,19 +297,12 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                           </div>
                         )}
                         <div className="mt-auto pt-2">
-                          <div className="flex items-end justify-between gap-2">
-                            <b className="text-base font-black text-[#7c3aed]">{formatMoney(variant.price)}</b>
-                            <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-black',
-                              soldOut ? 'bg-[#fef2f2] text-[#dc2626]'
-                                : variant.quantity <= 3 ? 'bg-[#fff1d6] text-[#b45309]' : 'bg-[#e8f7ee] text-[#15803d]')}>
-                              {soldOut ? 'نفذت' : variant.quantity <= 3 ? `باقي ${variant.quantity} بس` : 'متاح'}
-                            </span>
-                          </div>
+                          <b className="text-[15px] font-black text-[#111827]">{formatMoney(variant.price)}</b>
                           <button type="button" onClick={() => addToCart(product)} disabled={soldOut}
-                            aria-label={soldOut ? `${product.name} — نفذت ومش متاحة للطلب` : `ضيف ${product.name} للسلة`}
-                            className={cn('mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl text-xs font-black text-white',
-                              soldOut ? 'cursor-not-allowed bg-[#c9c2e0]' : 'bg-gradient-to-l from-[#8b5cf6] to-[#f59e0b]')}>
-                            {soldOut ? 'نفذت' : <><Plus className="size-4" /> {inCart ? `في السلة (${inCart}) — زوّد` : 'ضيف للسلة'}</>}
+                            aria-label={soldOut ? `${product.name} — نفذت ومش متاحة للطلب` : `أضف ${product.name} للسلة`}
+                            className={cn('mt-2 flex h-11 w-full items-center justify-center gap-1.5 rounded-xl text-sm font-black text-white',
+                              soldOut ? 'cursor-not-allowed bg-[#9ca3af]' : 'bg-[#111827]')}>
+                            {soldOut ? 'نفذت' : <><Plus className="size-4" /> {inCart ? `في السلة (${inCart}) — زوّد` : 'أضف للسلة'}</>}
                           </button>
                         </div>
                       </div>
@@ -297,92 +311,107 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                 })}
               </section>
             )}
+            <p className="mt-4 text-center text-[11.5px] font-bold text-[#9ca3af]">
+              الصور العامة توضيحية — صورة المنتج الحقيقية تحل محلها عند رفعها
+            </p>
           </>
         )}
-
-        <footer className="py-8 text-center text-[11px] font-bold text-[#9a8fc0]">
-          متجر {data.store.name} الإلكتروني · شغال بنظام كيان
-        </footer>
       </main>
+
+      <footer className="mt-8 bg-[#f3f4f6] px-4 pb-32 pt-6 text-[13px] font-bold leading-8 text-[#374151]">
+        <div className="mx-auto max-w-6xl">
+          <b className="text-base font-black text-[#111827]">{data.store.name}</b>
+          {data.store.address && (
+            <div className="flex items-center gap-1.5"><MapPin className="size-4 shrink-0" />{data.store.address}</div>
+          )}
+          {(data.settings.whatsapp || data.store.phone) && (
+            <div className="flex items-center gap-1.5">
+              <Phone className="size-4 shrink-0" />
+              واتساب: <span dir="ltr">{data.settings.whatsapp || data.store.phone}</span>
+            </div>
+          )}
+          <div className="text-[11px] text-[#9ca3af]">متجر {data.store.name} الإلكتروني · شغال بنظام كيان</div>
+        </div>
+      </footer>
 
       {cartCount > 0 && !cartOpen && (
         <button type="button" onClick={() => setCartOpen(true)}
-          className="fixed inset-x-4 bottom-4 z-40 flex h-14 items-center justify-between rounded-3xl bg-[#2e1065] px-5 font-black text-white shadow-2xl sm:inset-x-auto sm:start-1/2 sm:w-[480px] sm:-translate-x-1/2">
-          <span className="inline-flex items-center gap-2"><ShoppingBag className="size-5" /> السلة ({cartCount})</span>
-          <span>{formatMoney(totals.subtotal)}</span>
+          className="fixed inset-x-3.5 bottom-3.5 z-40 flex h-14 items-center justify-between rounded-2xl bg-[#111827] px-5 font-black text-white shadow-[0_10px_30px_rgba(0,0,0,0.25)] sm:inset-x-auto sm:start-1/2 sm:w-[480px] sm:-translate-x-1/2">
+          <span>إتمام الطلب</span>
+          <span className="text-sm">{cartCount} منتج في السلة · {formatMoney(totals.subtotal)}</span>
         </button>
       )}
 
       {cartOpen && (
-        <div className="fixed inset-0 z-50 bg-[#2e1065]/50" role="dialog" aria-modal="true" aria-label="سلة التسوق">
+        <div className="fixed inset-0 z-50 bg-black/50" role="dialog" aria-modal="true" aria-label="سلة التسوق">
           <div className="absolute inset-x-0 bottom-0 max-h-[92dvh] overflow-y-auto rounded-t-[2rem] bg-white p-5 sm:inset-x-auto sm:start-1/2 sm:w-[560px] sm:-translate-x-1/2">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-black">سلة التسوق</h2>
-              <button type="button" onClick={() => setCartOpen(false)} aria-label="قفل السلة" className="grid size-9 place-items-center rounded-full bg-[#f5f3ff]"><X className="size-5" /></button>
+              <button type="button" onClick={() => setCartOpen(false)} aria-label="قفل السلة" className="grid size-9 place-items-center rounded-full bg-[#f3f4f6]"><X className="size-5" /></button>
             </div>
 
             {cartLines.length === 0 ? (
-              <p className="py-10 text-center text-sm font-bold text-[#6d6390]">السلة فاضية، ضيف منتجات الأول.</p>
+              <p className="py-10 text-center text-sm font-bold text-[#6b7280]">السلة فاضية، ضيف منتجات الأول.</p>
             ) : (
               <>
                 <div className="mt-3 space-y-2">
                   {cartLines.map(line => (
-                    <div key={line.variant.id} className="flex items-center gap-3 rounded-2xl border border-[#e9e2ff] p-3">
-                      <ProductImage product={line.product} className="size-14 shrink-0 rounded-2xl" />
+                    <div key={line.variant.id} className="flex items-center gap-3 rounded-[8px] border border-[#e5e0d8] p-3">
+                      <ProductImage product={line.product} className="size-14 shrink-0 rounded-[8px]" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-black">{line.product.name}</div>
-                        <div className="text-[11px] font-bold text-[#6d6390]">{variantLabel(line.variant)} · {formatMoney(line.variant.price)}</div>
+                        <div className="text-[11px] font-bold text-[#6b7280]">{variantLabel(line.variant)} · {formatMoney(line.variant.price)}</div>
                       </div>
                       <div className="flex items-center gap-1">
-                        <button type="button" aria-label="نقص الكمية" onClick={() => setQty(line.variant.id, line.quantity - 1)} className="grid size-8 place-items-center rounded-full bg-[#f5f3ff]"><Minus className="size-4" /></button>
+                        <button type="button" aria-label="نقص الكمية" onClick={() => setQty(line.variant.id, line.quantity - 1)} className="grid size-8 place-items-center rounded-full bg-[#f3f4f6]"><Minus className="size-4" /></button>
                         <b className="min-w-7 text-center">{line.quantity}</b>
-                        <button type="button" aria-label="زوّد الكمية" onClick={() => setQty(line.variant.id, line.quantity + 1)} className="grid size-8 place-items-center rounded-full bg-[#ede9fe] text-[#7c3aed]"><Plus className="size-4" /></button>
+                        <button type="button" aria-label="زوّد الكمية" onClick={() => setQty(line.variant.id, line.quantity + 1)} className="grid size-8 place-items-center rounded-full bg-[#111827] text-white"><Plus className="size-4" /></button>
                       </div>
-                      <b className="min-w-16 text-end text-sm text-[#7c3aed]">{formatMoney(line.variant.price * line.quantity)}</b>
-                      <button type="button" aria-label="احذف من السلة" onClick={() => setQty(line.variant.id, 0)} className="text-[#dc2626]"><Trash2 className="size-4" /></button>
+                      <b className="min-w-16 text-end text-sm">{formatMoney(line.variant.price * line.quantity)}</b>
+                      <button type="button" aria-label="احذف من السلة" onClick={() => setQty(line.variant.id, 0)} className="text-[#c0392b]"><Trash2 className="size-4" /></button>
                     </div>
                   ))}
                 </div>
 
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   <button type="button" disabled={!data.settings.deliveryEnabled} onClick={() => setFulfillment('delivery')}
-                    className={cn('flex h-12 items-center justify-center gap-2 rounded-2xl border text-sm font-black disabled:opacity-40',
-                      fulfillment === 'delivery' ? 'border-[#7c3aed] bg-[#ede9fe] text-[#5b21b6]' : 'border-[#e9e2ff] text-[#6d6390]')}>
+                    className={cn('flex h-12 items-center justify-center gap-2 rounded-xl border text-sm font-black disabled:opacity-40',
+                      fulfillment === 'delivery' ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] text-[#6b7280]')}>
                     <Truck className="size-4" /> توصيل
                   </button>
                   <button type="button" disabled={!data.settings.pickupEnabled} onClick={() => setFulfillment('pickup')}
-                    className={cn('flex h-12 items-center justify-center gap-2 rounded-2xl border text-sm font-black disabled:opacity-40',
-                      fulfillment === 'pickup' ? 'border-[#7c3aed] bg-[#ede9fe] text-[#5b21b6]' : 'border-[#e9e2ff] text-[#6d6390]')}>
+                    className={cn('flex h-12 items-center justify-center gap-2 rounded-xl border text-sm font-black disabled:opacity-40',
+                      fulfillment === 'pickup' ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] text-[#6b7280]')}>
                     <Store className="size-4" /> استلام من المحل
                   </button>
                 </div>
 
                 <div className="mt-3 grid gap-2">
                   <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="اسمك *"
-                    className="box-border h-12 w-full min-w-0 rounded-2xl border border-[#e9e2ff] bg-[#faf8ff] px-4 text-sm font-bold outline-none focus:border-[#7c3aed]" />
+                    className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                   <input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} placeholder="رقم التليفون (واتساب) *" inputMode="tel" dir="ltr"
-                    className="box-border h-12 w-full min-w-0 rounded-2xl border border-[#e9e2ff] bg-[#faf8ff] px-4 text-end text-sm font-bold outline-none focus:border-[#7c3aed]" />
+                    className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-end text-sm font-bold outline-none focus:border-[#111827]" />
                   {fulfillment === 'delivery' && (
                     <>
                       <input value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} placeholder="المدينة / المنطقة"
-                        className="box-border h-12 w-full min-w-0 rounded-2xl border border-[#e9e2ff] bg-[#faf8ff] px-4 text-sm font-bold outline-none focus:border-[#7c3aed]" />
+                        className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                       <input value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="العنوان بالتفصيل *"
-                        className="box-border h-12 w-full min-w-0 rounded-2xl border border-[#e9e2ff] bg-[#faf8ff] px-4 text-sm font-bold outline-none focus:border-[#7c3aed]" />
+                        className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                     </>
                   )}
                   <input value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="ملاحظات (اختياري)"
-                    className="box-border h-12 w-full min-w-0 rounded-2xl border border-[#e9e2ff] bg-[#faf8ff] px-4 text-sm font-bold outline-none focus:border-[#7c3aed]" />
+                    className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                 </div>
 
-                <dl className="mt-4 space-y-1.5 rounded-2xl bg-[#faf8ff] p-4 text-sm font-bold">
-                  <div className="flex justify-between"><dt className="text-[#6d6390]">المنتجات</dt><dd>{formatMoney(totals.subtotal)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-[#6d6390]">التوصيل</dt><dd>{fulfillment === 'pickup' ? 'استلام من المحل' : totals.deliveryFee > 0 ? formatMoney(totals.deliveryFee) : deliveryFeeUnknown ? 'يُحسب عند التأكيد' : 'مجاني'}</dd></div>
-                  <div className="flex justify-between border-t border-dashed border-[#e9e2ff] pt-2 text-base font-black"><dt>الإجمالي عند الاستلام</dt><dd className="text-[#7c3aed]">{formatMoney(totals.total)}{deliveryFeeUnknown ? ' + التوصيل' : ''}</dd></div>
+                <dl className="mt-4 space-y-1.5 rounded-[8px] bg-[#f3f4f6] p-4 text-sm font-bold">
+                  <div className="flex justify-between"><dt className="text-[#6b7280]">المنتجات</dt><dd>{formatMoney(totals.subtotal)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-[#6b7280]">التوصيل</dt><dd>{fulfillment === 'pickup' ? 'استلام من المحل' : totals.deliveryFee > 0 ? formatMoney(totals.deliveryFee) : deliveryFeeUnknown ? 'يُحسب عند التأكيد' : 'مجاني'}</dd></div>
+                  <div className="flex justify-between border-t border-dashed border-[#e5e0d8] pt-2 text-base font-black"><dt>الإجمالي عند الاستلام</dt><dd>{formatMoney(totals.total)}{deliveryFeeUnknown ? ' + التوصيل' : ''}</dd></div>
                 </dl>
 
-                {error && <p className="mt-3 rounded-2xl bg-[#fef2f2] p-3 text-center text-sm font-black text-[#dc2626]">{error}</p>}
+                {error && <p className="mt-3 rounded-[8px] bg-[#fef2f2] p-3 text-center text-sm font-black text-[#c0392b]">{error}</p>}
                 <button type="button" onClick={placeOrder} disabled={placing}
-                  className="mt-3 flex h-14 w-full items-center justify-center gap-2 rounded-3xl bg-gradient-to-l from-[#8b5cf6] via-[#c026d3] to-[#f59e0b] font-black text-white disabled:opacity-50">
+                  className="mt-3 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[#111827] font-black text-white disabled:opacity-50">
                   <ShoppingBag className="size-5" /> {placing ? 'بنبعت الطلب…' : 'أكّد الطلب — الدفع عند الاستلام'}
                 </button>
               </>

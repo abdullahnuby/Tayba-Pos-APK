@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  genericImageKind, genericProductImage, hasRealImage, isValidProductImage,
+  genericImageKind, genericPhotoPath, genericProductImage, hasRealImage, isValidProductImage,
 } from '../product-images'
 import { STORE_TEMPLATES } from '../store-templates'
 
@@ -42,6 +42,15 @@ describe('generic product images by category', () => {
         .map(name => genericProductImage({ name, category: 'بيجامات حريمي' }).palette.main),
     )
     expect(palettes.size).toBeGreaterThan(1)
+  })
+
+  it('bundled generic photos cover the main kinds, illustration for the rest', () => {
+    for (const kind of ['pajamas', 'bedding', 'blanket', 'towel', 'kids', 'basics', 'tshirt'] as const) {
+      expect(genericPhotoPath(kind), kind).toMatch(/^\/store\/generic-.+\.webp$/)
+    }
+    expect(genericPhotoPath('socks')).toBeNull()
+    expect(genericPhotoPath('dress')).toBeNull()
+    expect(genericPhotoPath('accessory')).toBeNull()
   })
 
   it('real image always wins; only http(s)/data images are accepted', () => {

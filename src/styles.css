@@ -2461,3 +2461,7 @@ table thead { background: #f3f0fe; }
   .purchase-product-grid > button { min-height: 76px !important; padding: .55rem !important; }
   .purchase-product-grid > button .text-\[11px\] { font-size: .78rem !important; }
 }
+
+/* Online storefront (white-minimal concept 3): neutral placeholders,
+   overriding the app-wide lavender input tint inside the public store. */
+.storefront input::placeholder, .storefront textarea::placeholder { color: #9ca3af !important; opacity: 1 !important; }

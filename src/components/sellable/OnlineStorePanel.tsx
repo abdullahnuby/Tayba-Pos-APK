@@ -213,7 +213,7 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
 
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <label className="grid gap-1 text-[11px] font-black text-muted-foreground">جملة تعريفية
-              <Input value={values.onlineStoreTagline} placeholder="ملابس بيتي ومفروشات"
+              <Input value={values.onlineStoreTagline} placeholder="ملابس بيتي (حريمي - أطفال - رجالي)"
                 onChange={e => setDraft({ ...values, onlineStoreTagline: e.target.value })} className="h-10 rounded-2xl" />
             </label>
             <label className="grid gap-1 text-[11px] font-black text-muted-foreground">رسوم التوصيل (ج.م)
