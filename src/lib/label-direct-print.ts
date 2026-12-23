@@ -28,6 +28,43 @@ import { formatEGP } from './format'
 export const LABEL_DPI = 203
 export const dotsForMm = (mm: number) => Math.round((mm / 25.4) * LABEL_DPI)
 
+/** Whole printer dots per barcode module: a fractional width makes bars
+ *  bleed into the spaces and the label will not scan. */
+export function barcodeModuleDots(innerWidthDots: number, modules: number): number {
+  const dots = Math.floor(innerWidthDots / modules)
+  if (dots < 1) throw new Error('الباركود أطول من إنه يتطبع على المقاس ده — قصّر الكود أو كبّر الملصق')
+  return dots
+}
+
+/** The small Windows helper (public/kayan-label-bridge.bat). */
+export const LABEL_BRIDGE_URL = 'http://localhost:9123/'
+
+/** null when the bridge is not running on this computer. */
+async function findLabelBridge(): Promise<{ printer: string } | null> {
+  const abort = new AbortController()
+  // Long enough to answer Chrome's one-time "local network" permission prompt.
+  const timer = setTimeout(() => abort.abort(), 15000)
+  try {
+    const res = await fetch(LABEL_BRIDGE_URL, { signal: abort.signal })
+    const json = await res.json()
+    return json?.ok ? { printer: String(json.printer || '') } : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function sendToBridge(job: Uint8Array): Promise<void> {
+  const res = await fetch(LABEL_BRIDGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: toBase64(job) }),
+  })
+  const json = await res.json().catch(() => null)
+  if (!json?.ok) throw new Error(`وسيط الطباعة رجّع خطأ: ${json?.error || res.status}`)
+}
+
 /** TSPL BITMAP data: bit 0 prints a dot, bit 1 leaves it blank. */
 export function packTsplBitmap(widthDots: number, heightDots: number, isBlack: (x: number, y: number) => boolean): Uint8Array {
   const widthBytes = Math.ceil(widthDots / 8)
@@ -88,9 +125,10 @@ function drawLabelCanvas(item: BarcodeLabelItem, widthMm: number, heightMm: numb
   const barsH = Math.round(h * 0.42)
   const barsY = Math.round(h * 0.08)
   if (bits) {
-    const moduleW = innerW / bits.length
+    const moduleW = barcodeModuleDots(innerW, bits.length)
+    const startX = Math.floor((w - moduleW * bits.length) / 2)
     for (let i = 0; i < bits.length; i++) {
-      if (bits[i] === '1') ctx.fillRect(pad + Math.round(i * moduleW), barsY, Math.max(1, Math.round(moduleW)), barsH)
+      if (bits[i] === '1') ctx.fillRect(startX + i * moduleW, barsY, moduleW, barsH)
     }
   } else {
     ctx.font = `bold ${Math.round(h * 0.1)}px Arial`
@@ -146,6 +184,16 @@ export async function printLabelsDirect(
   if (!size || size.id === 'a4') throw new Error('الطباعة المباشرة للرول بس — اختر مقاس ملصق رول')
   const printable = items.map(i => ({ ...i, copies: wholeLabelCopies(i.copies) })).filter(i => i.copies > 0)
   if (!printable.length) throw new Error('مفيش ملصقات للطباعة')
+  const bridge = await findLabelBridge()
+  if (bridge) {
+    if (!bridge.printer) throw new Error('وسيط الطباعة شغال بس مش لاقي طابعة XP-233B على الويندوز')
+    let sent = 0
+    for (const item of printable) {
+      await sendToBridge(buildTsplBitmapJob(size.w, size.h, labelBitmapBytes(item, size.w, size.h, rotate180), item.copies))
+      sent += item.copies
+    }
+    return sent
+  }
   const usb = (navigator as any).usb
   if (!usb?.requestDevice) throw new Error('المتصفح ده مش بيدعم الطباعة المباشرة USB — استخدم طباعة كروم')
   let device: any
@@ -179,7 +227,7 @@ export async function printLabelsDirect(
     if (e instanceof Error && e.message === 'no-out-endpoint') {
       throw new Error('الطابعة المختارة مش طابعة ملصقات USB — اختر XP-233B')
     }
-    throw new Error('ويندوز ماسك الطابعة بالدرايفر وكروم مش قادر يوصلها مباشرة. جرّب طباعة كروم، أو عرّف ورق USER في الدرايفر 35×25 مرة واحدة وهتظبط معاينة كروم على قد الملصق')
+    throw new Error('ويندوز ماسك الطابعة. نزّل kayan-label-bridge.bat من ‎/kayan-label-bridge.bat على كمبيوتر المحل وشغّله مرة واحدة، وبعدها دوس «طباعة مباشرة» تاني')
   }
 }
 

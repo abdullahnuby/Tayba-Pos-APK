@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { buildTsplBitmapJob, dotsForMm, packTsplBitmap, tsplLabelHeader } from '../label-direct-print'
+import { barcodeModuleDots, buildTsplBitmapJob, dotsForMm, packTsplBitmap, tsplLabelHeader } from '../label-direct-print'
 
 describe('direct TSPL label printing', () => {
   it('35×25 at 203dpi is 280×200 dots', () => {
     expect(dotsForMm(35)).toBe(280)
     expect(dotsForMm(25)).toBe(200)
+  })
+
+  it('barcode modules are whole dots so bars never bleed', () => {
+    expect(barcodeModuleDots(246, 95)).toBe(2)
+    expect(() => barcodeModuleDots(246, 300)).toThrow()
   })
 
   it('header declares the exact sticker size and gap', () => {
