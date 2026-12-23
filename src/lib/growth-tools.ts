@@ -299,8 +299,8 @@ export interface TourStep {
 }
 
 export const SAMPLE_TOUR_STEPS: TourStep[] = [
-  { key: 'template', title: 'اختر قالب المحل', hint: 'قالب حريمي/أطفال/رجالي/مفروشات يجهز التصنيفات والمقاسات.', section: 'launch' },
-  { key: 'catalog', title: 'ابنِ الكتالوج', hint: 'من Excel أو صورة فاتورة شراء، بمعاينة قبل الحفظ.', section: 'launch' },
+  { key: 'template', title: 'اختر قالب المحل', hint: 'قالب حريمي/أطفال/رجالي/مفروشات يجهز التصنيفات والمقاسات.', section: 'settings' },
+  { key: 'catalog', title: 'ابنِ الكتالوج', hint: 'من Excel أو صورة فاتورة شراء، بمعاينة قبل الحفظ.', section: 'settings' },
   { key: 'barcode', title: 'اطبع باركود الكمية', hint: 'ملصق لكل قطعة في المخزون أو في فاتورة الشراء.', section: 'print-center' },
   { key: 'sale', title: 'أول عملية بيع', hint: 'امسح الباركود أو ابحث، وكمّل البيع من غير ما توقف الزبون.', section: 'sales' },
   { key: 'customer', title: 'سجّل العميل وموافقته', hint: 'الاسم والتليفون وموافقة العروض — قاعدة عملائك بتتبني.', section: 'customers' },

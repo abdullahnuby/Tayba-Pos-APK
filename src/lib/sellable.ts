@@ -94,7 +94,7 @@ export function onboardingSteps(s: OnboardingSignals): OnboardingStep[] {
   return [
     { key: 'store', label: 'بيانات المحل', hint: 'الاسم والعنوان والهاتف تظهر على الفاتورة', detected: s.storeNameSet, section: 'settings' },
     { key: 'import', label: 'استيراد المنتجات', hint: 'قالب Excel ← معاينة وأخطاء ← استيراد، أو إضافة يدوية', detected: s.productsCount == null ? null : s.productsCount > 0, section: 'products' },
-    { key: 'branches', label: 'الفروع', hint: 'أضف الفرع الثاني قبل ما المخزون يتلخبط بين الفرعين', detected: s.branchesCount == null ? null : s.branchesCount > 1, section: 'launch' },
+    { key: 'branches', label: 'الفروع', hint: 'أضف الفرع الثاني قبل ما المخزون يتلخبط بين الفرعين', detected: s.branchesCount == null ? null : s.branchesCount > 1, section: 'settings' },
     { key: 'users', label: 'المستخدمون والصلاحيات', hint: 'كاشير لكل بائع — الكاشير لا يرى التكلفة', detected: s.usersCount == null ? null : s.usersCount > 1, section: 'users' },
     { key: 'printer', label: 'الطابعة والباركود', hint: 'تعريف واختبار على جهاز المحل نفسه', detected: s.printerConfigured, section: 'devices' },
     { key: 'backup', label: 'أول نسخة احتياطية', hint: 'نسخة محفوظة + تجربة استعادة قبل الاعتماد عليها', detected: s.backupDone, section: 'sync' },

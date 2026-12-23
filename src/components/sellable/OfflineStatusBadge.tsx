@@ -8,7 +8,7 @@ import { useOfflineStatus } from './offline-runtime'
  *  launch hub queue; cashiers just see the state (POS wiring is pending). */
 export function OfflineStatusBadge({ role }: { role: string }) {
   const status = useOfflineStatus()
-  const setSection = useAppStore(s => s.setSection)
+  const openSettings = useAppStore(s => s.openSettings)
   const pending = status.stats.pending + status.stats.failed + status.stats.syncing
   const conflict = status.stats.conflict
   const label = conflict
@@ -26,7 +26,7 @@ export function OfflineStatusBadge({ role }: { role: string }) {
   return (
     <button
       type="button"
-      onClick={() => { if (role !== 'cashier') setSection('launch') }}
+      onClick={() => { if (role !== 'cashier') openSettings('backup') }}
       className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black sm:flex ${tone}`}
       title={status.catalog ? `كاش الكتالوج: ${status.catalog.productCount} منتج` : 'كاش الكتالوج فاضي'}
       aria-label={`حالة المزامنة: ${label}`}

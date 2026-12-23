@@ -20,7 +20,7 @@ const itemsOf = (j: any): any[] => (Array.isArray(j) ? j : Array.isArray(j?.item
 /** Owner morning brief on the dashboard. Manager-only data (intelligence);
  *  renders nothing when the account cannot see it. */
 export function MorningBriefPanel() {
-  const setSection = useAppStore(s => s.setSection)
+  const openSettings = useAppStore(s => s.openSettings)
   const intelligence = useQuery({
     queryKey: ['intelligence', 60],
     queryFn: () => fetchJson('/api/intelligence?stagnantDays=60'),
@@ -68,7 +68,7 @@ export function MorningBriefPanel() {
             </div>
             <p className="mt-1 text-sm font-black leading-6">{brief.headline}</p>
           </div>
-          <Button variant="outline" className="h-9 shrink-0 rounded-xl bg-white text-[11px] font-black" onClick={() => setSection('launch')}>
+          <Button variant="outline" className="h-9 shrink-0 rounded-xl bg-white text-[11px] font-black" onClick={() => openSettings('growth')}>
             كل أدوات النمو <ArrowLeft className="me-1 size-3.5" />
           </Button>
         </div>

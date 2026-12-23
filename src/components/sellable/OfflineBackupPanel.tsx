@@ -5,14 +5,12 @@ import { useQuery } from '@tanstack/react-query'
 import { DatabaseBackup, FileCheck2, FileDown, HardDrive, ShieldCheck, Unlink } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { useAppStore } from '@/lib/store'
 import { readJson, writeJson, SELLABLE_KEYS } from '@/lib/sellable'
 import { createJsonBackup, planRestoreDryRun, type BackupTables, type RestoreDryRunPlan } from '@/lib/offline/backup'
 import { CheckRow, HonestNote, PanelCard, StateBadge } from './status-bits'
 
 export function BackupRestorePanel({ role }: { role: string }) {
   const serverMode = import.meta.env.VITE_API_MODE === 'server'
-  const setSection = useAppStore(s => s.setSection)
   const [busy, setBusy] = useState(false)
   const [last, setLast] = useState<{ at: string; filename?: string; location?: string } | null>(() => readJson(SELLABLE_KEYS.lastBackup, null))
   const [restoreTest, setRestoreTest] = useState<{ done: boolean; at?: string }>(() => readJson(SELLABLE_KEYS.restoreTest, { done: false }))
@@ -273,9 +271,6 @@ export function BackupRestorePanel({ role }: { role: string }) {
         <div className="flex flex-wrap gap-2">
           <Button className="h-11 rounded-xl font-black" onClick={() => void backupNow()} disabled={busy || role !== 'admin'}>
             <ShieldCheck className="size-4" /> {busy ? 'جارٍ إنشاء النسخة…' : 'نسخة احتياطية دلوقتي'}
-          </Button>
-          <Button variant="outline" className="h-11 rounded-xl" onClick={() => setSection('sync')}>
-            الاستعادة والنسخ التلقائي
           </Button>
         </div>
       )}

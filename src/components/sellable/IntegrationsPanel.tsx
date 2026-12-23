@@ -21,7 +21,7 @@ import { CheckRow, HonestNote, PanelCard, StateBadge } from './status-bits'
 const PAYMENT_METHODS = ['كاش', 'فيزا / ماكينة دفع', 'إنستا باي', 'محفظة إلكترونية', 'تحويل بنكي', 'آجل']
 
 export function IntegrationsPanel() {
-  const setSection = useAppStore(s => s.setSection)
+  const openSettings = useAppStore(s => s.openSettings)
   const [readiness, setReadiness] = useState<IntegrationReadiness>(() => {
     const saved = readJson<Partial<IntegrationReadiness>>(SELLABLE_KEYS.integrations, {})
     return {
@@ -60,7 +60,7 @@ export function IntegrationsPanel() {
   const hwStatus = useQuery<any>({ queryKey: ['hardware-status'], queryFn: async () => { const r = await fetch('/api/integrations/hardware/status'); if (!r.ok) throw new Error('hw'); return r.json() }, enabled: serverMode, retry: false })
   async function hardwareTestJob() {
     try {
-      const r = await fetch('/api/hardware/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceType: 'printer_80', jobType: 'test', payload: { note: 'اختبار من شاشة جاهزية البيع' } }) })
+      const r = await fetch('/api/hardware/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceType: 'printer_80', jobType: 'test', payload: { note: 'اختبار من إعدادات الأجهزة والطباعة' } }) })
       const data = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(data.error || 'تعذر إنشاء مهمة الاختبار')
       toast.info('اتسجلت مهمة اختبار طابعة في الطابور', { description: 'ده مش إثبات طباعة — الإثبات لما عميل الجهاز يؤكد الإتمام وتشوف الورقة.' })
@@ -86,7 +86,7 @@ export function IntegrationsPanel() {
         <HonestNote>
           حتى لو كل الخانات اتعلّمت، الإرسال الفعلي والاعتماد الرسمي لسه ما حصلوش: طابور المستندات موجود على السيرفر، والاعتماد وشهادة التوقيع وبيئة الاختبار خطوات خارجية. لا يُسوَّق كمتوافق قبل قبول فعلي.
         </HonestNote>
-        <Button variant="outline" className="h-10 rounded-xl text-xs" onClick={() => setSection('settings')}>إعدادات المحل والضريبة</Button>
+        <Button variant="outline" className="h-10 rounded-xl text-xs" onClick={() => openSettings('shop')}>إعدادات المحل والضريبة</Button>
       </PanelCard>
 
       <PanelCard
@@ -132,7 +132,7 @@ export function IntegrationsPanel() {
         </div>
         {hwStatus.data && <p className="rounded-2xl border bg-muted/30 p-3 text-xs leading-5"><b>حالة السيرفر:</b> أجهزة مدعومة كطابور مهام ({(hwStatus.data.supportedDevices || []).join('، ')}) · متأكد على جهاز حقيقي: لا<br />{hwStatus.data.disclaimer}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" className="h-10 rounded-xl text-xs" onClick={() => setSection('devices')}>تعريف واختبار الأجهزة</Button>
+          <Button variant="outline" className="h-10 rounded-xl text-xs" onClick={() => openSettings('devices')}>تعريف واختبار الأجهزة</Button>
           {serverMode && <Button variant="outline" className="h-10 rounded-xl text-xs" onClick={() => void hardwareTestJob()}>تسجيل مهمة اختبار طابعة</Button>}
         </div>
       </PanelCard>

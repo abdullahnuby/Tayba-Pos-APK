@@ -51,7 +51,7 @@ function Toggle({ checked, disabled, onChange, label }: { checked: boolean; disa
   )
 }
 
-export function OnlineStorePanel() {
+export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' | 'settings' } = {}) {
   const qc = useQueryClient()
   const [status, setStatus] = useState('')
   const [copied, setCopied] = useState(false)
@@ -153,7 +153,7 @@ export function OnlineStorePanel() {
   return (
     <PanelCard
       icon={<Globe className="size-4" />}
-      title="المتجر الإلكتروني — كل محل له رابطه وطلباته هنا"
+      title={mode === 'orders' ? 'طلبات المتجر الإلكتروني' : 'المتجر الإلكتروني — رابط محلك وإعداداته'}
       description="المنتجات بتظهر من مخزونك الحقيقي، والطلب بيحجز المخزون فورًا عشان ما يتباعش مرتين، وبيوصلك هنا لتأكيده وتجهيزه. الدفع عند الاستلام."
       badge={store.data
         ? <StateBadge state={settings.enabled ? 'ready' : 'unknown'}
@@ -166,6 +166,7 @@ export function OnlineStorePanel() {
         </p>
       ) : (
         <>
+          {mode !== 'orders' && (<>
           <div className="flex flex-col gap-2 rounded-3xl border border-[#e9e2ff] bg-[#faf8ff] p-3 sm:flex-row sm:items-center">
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-black text-muted-foreground">رابط متجرك — ابعته لعملائك وحطه على صفحتك</div>
@@ -311,6 +312,8 @@ export function OnlineStorePanel() {
             </div>
           </details>
 
+          </>)}
+          {mode !== 'settings' && (<>
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <span className="me-1 inline-flex items-center gap-1.5 text-sm font-black">
               <ShoppingBag className="size-4 text-[#7c3aed]" /> طلبات المتجر
@@ -396,6 +399,7 @@ export function OnlineStorePanel() {
               ))}
             </div>
           )}
+          </>)}
         </>
       )}
     </PanelCard>

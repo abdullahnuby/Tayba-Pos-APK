@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, RefreshCw, LayoutDashboard, RotateCcw, Banknote, Settings, FileClock, ClipboardList, Receipt, Wallet, Printer, Usb, Store, Rocket } from 'lucide-react'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -15,16 +16,12 @@ import { CustomersSection } from '@/components/sections/customers-section'
 import { ReportsSection } from '@/components/sections/reports-section'
 import { AccountingSection } from '@/components/sections/accounting-section'
 import { SalesInvoicesSection } from '@/components/sections/sales-invoices-section'
-import { SyncSection } from '@/components/sections/sync-section'
 import { ReturnsSection } from '@/components/sections/returns-section'
 import { RegisterSection } from '@/components/sections/register-section'
-import { StoreSettingsSection } from '@/components/sections/store-settings-section'
-import { AuditLogSection } from '@/components/sections/audit-log-section'
-import { UsersSection } from '@/components/sections/users-section'
 import { StockAdjustmentsSection } from '@/components/sections/stock-adjustments-section'
-import { PrintCenterSection } from '@/components/sections/print-center-section'
-import { DeviceSettingsSection } from '@/components/sections/device-settings-section'
-import { SellableHubSection } from '@/components/sellable/SellableHubSection'
+import { SettingsSection } from '@/components/settings-section'
+import { OnlineStorePanel } from '@/components/sellable/OnlineStorePanel'
+import { NAV_ENTRIES, NAV_GROUP_LABELS, MOBILE_NAV_KEYS } from '@/lib/navigation'
 import { BranchSwitcher } from '@/components/sellable/BranchSwitcher'
 import { ReportProblemButton } from '@/components/sellable/ReportProblem'
 import { OfflineStatusBadge } from '@/components/sellable/OfflineStatusBadge'
@@ -46,42 +43,44 @@ interface NavItem {
   mobileLabel?: string
   icon: ComponentType<{ className?: string }>
   roles: Array<SessionUser['role']>
-  group: 'operations' | 'inventory' | 'people' | 'management'
+  group: keyof typeof NAV_GROUP_LABELS
 }
 
-const GROUP_LABELS = {
-  operations: 'التشغيل',
-  inventory: 'المخزون',
-  people: 'العملاء والموردون',
-  management: 'الإدارة والتقارير',
-} as const
+const NAV_ICONS: Partial<Record<SectionKey, NavItem['icon']>> = {
+  dashboard: LayoutDashboard,
+  sales: TrendingUp,
+  register: Banknote,
+  'store-orders': ShoppingBag,
+  products: Package,
+  purchases: ShoppingCart,
+  'stock-adjustments': ClipboardList,
+  returns: RotateCcw,
+  'sales-invoices': Receipt,
+  customers: User,
+  suppliers: Users,
+  accounting: Wallet,
+  reports: BarChart3,
+  settings: Settings,
+}
 
-const NAV_ITEMS: NavItem[] = [
-  { key: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, roles: ['admin', 'manager'], group: 'operations' },
-  { key: 'sales', label: 'نقطة البيع', icon: TrendingUp, roles: ['admin', 'manager', 'cashier'], group: 'operations' },
-  { key: 'register', label: 'الورديات', icon: Banknote, roles: ['admin', 'manager'], group: 'operations' },
-  { key: 'products', label: 'المنتجات والمخزون', mobileLabel: 'المنتجات', icon: Package, roles: ['admin', 'manager'], group: 'inventory' },
-  { key: 'purchases', label: 'المشتريات', icon: ShoppingCart, roles: ['admin', 'manager'], group: 'inventory' },
-  { key: 'stock-adjustments', label: 'الجرد والتسويات', icon: ClipboardList, roles: ['admin', 'manager'], group: 'inventory' },
-  { key: 'returns', label: 'المرتجعات', icon: RotateCcw, roles: ['admin', 'manager'], group: 'operations' },
-  { key: 'sales-invoices', label: 'فواتير المبيعات', icon: Receipt, roles: ['admin', 'manager'], group: 'management' },
-  { key: 'suppliers', label: 'الموردون', icon: Users, roles: ['admin', 'manager'], group: 'people' },
-  { key: 'customers', label: 'العملاء', icon: User, roles: ['admin', 'manager'], group: 'people' },
-  { key: 'reports', label: 'التقارير', icon: BarChart3, roles: ['admin', 'manager'], group: 'management' },
-  { key: 'print-center', label: 'مركز الطباعة', icon: Printer, roles: ['admin', 'manager'], group: 'management' },
-  { key: 'accounting', label: 'المحاسبة', icon: Wallet, roles: ['admin', 'manager'], group: 'management' },
-  { key: 'sync', label: 'البيانات والنسخ', icon: RefreshCw, roles: ['admin', 'manager'], group: 'management' },
-  { key: 'audit', label: 'سجل العمليات', icon: FileClock, roles: ['admin'], group: 'management' },
-  { key: 'users', label: 'المستخدمون', icon: Users, roles: ['admin'], group: 'management' },
-  { key: 'settings', label: 'الإعدادات', icon: Settings, roles: ['admin'], group: 'management' },
-  { key: 'devices', label: 'الأجهزة والاتصال', icon: Usb, roles: ['admin', 'manager'], group: 'management' },
-  { key: 'launch', label: 'جاهزية البيع والإعداد', mobileLabel: 'الإعداد', icon: Rocket, roles: ['admin', 'manager'], group: 'management' },
-]
+const NAV_ITEMS: NavItem[] = NAV_ENTRIES.map((e) => ({ ...e, icon: NAV_ICONS[e.key] ?? Settings }))
 
-// Mobile bottom bar: نقطة البيع sits in the exact center, raised and
-// highlighted, flanked by the four everyday sections. Desktop/sidebar
-// order (NAV_ITEMS) is untouched.
-const MOBILE_NAV_KEYS: SectionKey[] = ['dashboard', 'register', 'sales', 'products', 'purchases']
+/** New online-store orders count for the main-menu badge (shared cache). */
+function useNewOrdersCount(enabled: boolean) {
+  const orders = useQuery<{ items: { status: string }[] }>({
+    queryKey: ['online-orders', ''],
+    queryFn: async () => {
+      const r = await fetch('/api/online-orders')
+      const j = await r.json().catch(() => null)
+      if (!r.ok) throw new Error(j?.error || 'تعذر تحميل الطلبات')
+      return j
+    },
+    retry: false,
+    refetchInterval: 60_000,
+    enabled: enabled && import.meta.env.VITE_API_MODE === 'server',
+  })
+  return (orders.data?.items ?? []).filter((o) => o.status === 'new').length
+}
 
 function BrandMark({ className }: { className?: string }) {
   return <KayanMark className={className} />
@@ -91,12 +90,13 @@ function NavList({ user, onNavigate }: { user: SessionUser; onNavigate?: () => v
   const activeSection = useAppStore((s) => s.activeSection)
   const setSection = useAppStore((s) => s.setSection)
   const items = NAV_ITEMS.filter((i) => i.roles.includes(user.role))
-  const groups = (Object.keys(GROUP_LABELS) as NavItem['group'][]).map(group => ({ group, items: items.filter(i => i.group === group) })).filter(g => g.items.length)
+  const groups = (Object.keys(NAV_GROUP_LABELS) as NavItem['group'][]).map(group => ({ group, items: items.filter(i => i.group === group) })).filter(g => g.items.length)
+  const newOrders = useNewOrdersCount(user.role !== 'cashier')
   return (
     <nav className="space-y-5 p-3" aria-label="القائمة الرئيسية">
       {groups.map(({ group, items }) => (
         <div key={group} className="kayan-nav-section">
-          <p className="kayan-nav-section__label">{GROUP_LABELS[group]}</p>
+          <p className="kayan-nav-section__label">{NAV_GROUP_LABELS[group]}</p>
           <div className="space-y-1">
             {items.map(item => {
               const Icon = item.icon
@@ -111,7 +111,7 @@ function NavList({ user, onNavigate }: { user: SessionUser; onNavigate?: () => v
                   <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg', active ? 'bg-[#f59e0b] text-white' : 'bg-[#eef3fb] text-[#0b2a5b]')}>
                     <Icon className="size-[17px]" />
                   </span>
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate">{item.label}</span>{item.key === 'store-orders' && newOrders > 0 && <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-[#dc2626] px-1 text-[10px] font-black text-white" aria-label={`${newOrders} طلب جديد`}>{newOrders}</span>}
                 </button>
               )
             })}
@@ -138,13 +138,8 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
     case 'stock-adjustments': return <StockAdjustmentsSection />
     case 'reports': return <ReportsSection />
     case 'accounting': return <AccountingSection />
-    case 'sync': return <SyncSection user={user} />
-    case 'audit': return <AuditLogSection />
-    case 'users': return <UsersSection />
-    case 'settings': return <StoreSettingsSection />
-    case 'print-center': return <PrintCenterSection />
-    case 'devices': return <DeviceSettingsSection />
-    case 'launch': return <SellableHubSection user={user} />
+    case 'store-orders': return <div className="space-y-4 pb-24"><div><h2 className="text-2xl font-black tracking-tight">طلبات المتجر</h2><p className="mt-1 text-sm leading-6 text-muted-foreground">شغل يومي: أكد الطلب وجهزه ونفذه، والمنفذ يفضل ظاهر مكتوب عليه «تم التنفيذ».</p></div><OnlineStorePanel mode="orders" /></div>
+    case 'settings': return <SettingsSection user={user} />
     default: return <DashboardSection />
   }
 }
@@ -164,6 +159,7 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
     if (user.role === 'cashier' && activeSection !== 'sales') setSection('sales')
   }, [user.role, activeSection, setSection])
 
+  const newOrders = useNewOrdersCount(user.role !== 'cashier')
   const currentLabel = useMemo(() => NAV_ITEMS.find(n => n.key === activeSection)?.label || 'الوردية', [activeSection])
 
   return (
@@ -182,7 +178,7 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
         <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="kayan-desktop-sidebar__scroll sticky top-14 h-[calc(100dvh-3.5rem)] overflow-y-auto"><div className="kayan-desktop-sidebar__brand border-b px-5 py-5"><KayanBrand /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p><div className="mt-3"><PwaInstallButton compact /></div></div><NavList user={user} /></div></aside>
         <main className="kayan-app-main min-w-0 flex-1"><div className={cn('kayan-app-content mx-auto w-full max-w-7xl p-3 sm:p-4 lg:p-6', activeSection === 'sales' && 'kayan-app-content--sales max-w-none p-0 lg:p-3')}><SectionErrorBoundary key={activeSection} sectionLabel={currentLabel}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></SectionErrorBoundary></div></main>
       </div>
-      <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon"><Icon className="size-5" /></span><span>{item.mobileLabel ?? item.label}</span></button> })}</div></nav>
+      <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon relative"><Icon className="size-5" />{item.key === 'store-orders' && newOrders > 0 && <span className="absolute -top-1.5 -end-2 inline-flex min-w-4 items-center justify-center rounded-full bg-[#dc2626] px-0.5 text-[9px] font-black text-white" aria-label={`${newOrders} طلب جديد`}>{newOrders}</span>}</span><span>{item.mobileLabel ?? item.label}</span></button> })}{user.role !== 'cashier' && <button type="button" onClick={() => setMobileOpen(true)} className="touch-bottom-nav__item" aria-label="المزيد — كل الأقسام"><span className="touch-bottom-nav__icon"><MoreHorizontal className="size-5" /></span><span>المزيد</span></button>}</div></nav>
       <footer className={cn('kayan-app-footer border-t py-3 text-center text-[10px] font-bold tracking-normal text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} كيان — نظام تشغيل المتاجر</footer>
     </div>
   )
