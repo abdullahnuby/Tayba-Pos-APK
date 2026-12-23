@@ -59,6 +59,25 @@ describe('pwa manifest and service worker contract', () => {
     expect(indexHtml).toContain('apple-mobile-web-app-title')
   })
 
+  it('install prompt is captured at app start, not when the button mounts', () => {
+    const main = readFileSync(resolve(root, 'src/main.tsx'), 'utf8')
+    const pwaLib = readFileSync(resolve(root, 'src/lib/pwa.ts'), 'utf8')
+    expect(main).toContain('initInstallPromptCapture()')
+    expect(main.indexOf('initInstallPromptCapture()')).toBeLessThan(main.indexOf('createRoot'))
+    expect(pwaLib).toContain("addEventListener('beforeinstallprompt'")
+    // Chrome's installability check must see the current manifest.
+    expect(sw).toContain("url.pathname === '/manifest.webmanifest'")
+  })
+
+  it('android POS fills the screen: no reserved band under the invoice', () => {
+    const styles = readFileSync(resolve(root, 'src/styles.css'), 'utf8')
+    // Cashier shell hides the bottom nav, so its POS is full-height.
+    expect(styles).toContain('.cashier-app-shell .cashier-pos')
+    expect(styles).toMatch(/\.cashier-app-shell \.cashier-pos \{[^}]*height: 100dvh !important/)
+    // Admin POS stops exactly at the 71px bottom nav (+ safe area).
+    expect(styles).toContain('calc(100dvh - 77px - env(safe-area-inset-bottom))')
+  })
+
   it('service worker never caches the API and is network-first for pages', () => {
     expect(sw).toContain("url.pathname.startsWith('/api/')")
     expect(sw).toContain('networkFirstNavigation')

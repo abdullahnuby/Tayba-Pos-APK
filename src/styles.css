@@ -2696,3 +2696,28 @@ input[type="checkbox"]::after, input[type="radio"]::after {
   }
 }
 .kayan-morning-brief .grid > div { line-height: 1.7; }
+
+/* ============================================================
+   ANDROID POS FULL-HEIGHT FIX (2026-12-23)
+   Abdullah's Android screenshot: a strange empty white band under
+   the invoice/checkout. Cause: the mobile POS reserved 84px for
+   the bottom nav (height: calc(100dvh - 84px)) even for the
+   CASHIER shell, whose bottom nav/header/footer are hidden — so
+   84px of nothing sat under the checkout. Admin POS also left a
+   gap: the real bottom nav is ~77px + safe-area, and main carried
+   an extra 94px bottom padding inside the pinned shell.
+   Cashier: POS fills the whole viewport. Admin: POS fills exactly
+   down to the bottom nav. Small cards + visible invoice unchanged.
+   ============================================================ */
+@media (max-width: 767px) {
+  .cashier-app-shell .cashier-pos {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+  }
+  .cashier-app-shell main { padding-bottom: 0 !important; }
+  .pos-embedded-shell main { padding-bottom: 0 !important; }
+  .pos-embedded-shell .cashier-pos {
+    height: calc(100dvh - 77px - env(safe-area-inset-bottom)) !important;
+    max-height: calc(100dvh - 77px - env(safe-area-inset-bottom)) !important;
+  }
+}

@@ -7,7 +7,7 @@ import '@fontsource-variable/cairo'
 import './styles.css'
 import './tablet-input-contract.css'
 import { NumericPadProvider } from './components/numeric-pad'
-import { registerServiceWorker } from './lib/pwa'
+import { initInstallPromptCapture, registerServiceWorker } from './lib/pwa'
 
 // Capacitor is intentionally imported only for native lifecycle compatibility.
 // The POS remains fully functional in the browser/PWA runtime as well.
@@ -23,6 +23,9 @@ try { localStorage.removeItem('tayba-theme') } catch { /* private mode */ }
 // Installable PWA. sw.js is network-first for the shell and never caches
 // /api/*, so deploys land on the next online load and money data is never
 // served stale; the cached shell is only an offline fallback.
+// Capture Chrome's one-shot install prompt before React mounts, so the
+// in-app install button works even when the seller lands in the POS.
+initInstallPromptCapture()
 registerServiceWorker()
 if (!serverMode) {
   // Local mode only: sql.js + the whole local API stay out of the server

@@ -76,6 +76,64 @@ export function currentStandaloneSignals(): StandaloneSignals {
   }
 }
 
+/* ---- Install prompt capture -------------------------------------------
+ * Chrome fires beforeinstallprompt ONCE, early, and only if a listener
+ * is already registered. The install button used to register its own
+ * listener when it mounted (login screen / drawer) — a seller who lands
+ * straight in the POS never mounted it in time, the event was lost, and
+ * the button fell back to "use the Chrome menu" steps even though the
+ * menu entry may not be offered. Capture at app start (main.tsx) and
+ * share the deferred prompt with every install button. */
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null
+let appInstalled = false
+const installListeners = new Set<() => void>()
+let installCaptureStarted = false
+
+function notifyInstallListeners() {
+  installListeners.forEach((listener) => listener())
+}
+
+export function initInstallPromptCapture(): void {
+  if (installCaptureStarted || typeof window === 'undefined') return
+  installCaptureStarted = true
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault()
+    deferredInstallPrompt = event as BeforeInstallPromptEvent
+    notifyInstallListeners()
+  })
+  window.addEventListener('appinstalled', () => {
+    appInstalled = true
+    deferredInstallPrompt = null
+    notifyInstallListeners()
+  })
+}
+
+export function subscribeInstallPrompt(listener: () => void): () => void {
+  initInstallPromptCapture()
+  installListeners.add(listener)
+  return () => { installListeners.delete(listener) }
+}
+
+export function installPromptState(): { canPrompt: boolean; installed: boolean } {
+  return { canPrompt: deferredInstallPrompt !== null, installed: appInstalled }
+}
+
+export async function promptAppInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
+  if (!deferredInstallPrompt) return 'unavailable'
+  const prompt = deferredInstallPrompt
+  deferredInstallPrompt = null
+  notifyInstallListeners()
+  try {
+    await prompt.prompt()
+    const choice = await prompt.userChoice
+    if (choice.outcome === 'accepted') appInstalled = true
+    notifyInstallListeners()
+    return choice.outcome
+  } catch {
+    return 'unavailable'
+  }
+}
+
 export const PWA_UPDATE_EVENT = 'kayan:pwa-update-ready'
 
 let waitingWorker: ServiceWorker | null = null

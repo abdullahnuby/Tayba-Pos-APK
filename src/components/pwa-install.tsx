@@ -11,65 +11,21 @@ import {
   detectInstallPlatform,
   hasWaitingPwaUpdate,
   installInstructions,
+  installPromptState,
   isStandaloneDisplay,
-  type BeforeInstallPromptEvent,
+  promptAppInstall,
+  subscribeInstallPrompt,
 } from '@/lib/pwa'
 
-/* The browser fires beforeinstallprompt once, possibly before React mounts
- * the login screen, so the deferred prompt lives at module level and every
- * install button instance subscribes to it. */
-let deferredPrompt: BeforeInstallPromptEvent | null = null
-let installedFlag = false
-const listeners = new Set<() => void>()
-let listening = false
-
-function notify() {
-  listeners.forEach((listener) => listener())
-}
-
-function ensureListening() {
-  if (listening || typeof window === 'undefined') return
-  listening = true
-  window.addEventListener('beforeinstallprompt', (event) => {
-    event.preventDefault()
-    deferredPrompt = event as BeforeInstallPromptEvent
-    notify()
-  })
-  window.addEventListener('appinstalled', () => {
-    installedFlag = true
-    deferredPrompt = null
-    notify()
-  })
-}
-
+/* The deferred install prompt is captured at app start in lib/pwa
+ * (initInstallPromptCapture in main.tsx) so it is never lost when this
+ * button mounts late (drawer) or not at all (seller lands in the POS). */
 function useInstallState() {
   const [, setTick] = useState(0)
-  useEffect(() => {
-    ensureListening()
-    const listener = () => setTick((tick) => tick + 1)
-    listeners.add(listener)
-    return () => {
-      listeners.delete(listener)
-    }
-  }, [])
+  useEffect(() => subscribeInstallPrompt(() => setTick((tick) => tick + 1)), [])
+  const { canPrompt, installed: installedFlag } = installPromptState()
   const installed = installedFlag || isStandaloneDisplay(currentStandaloneSignals())
-  return { installed, canPrompt: deferredPrompt !== null }
-}
-
-async function promptInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
-  if (!deferredPrompt) return 'unavailable'
-  const prompt = deferredPrompt
-  deferredPrompt = null
-  notify()
-  try {
-    await prompt.prompt()
-    const choice = await prompt.userChoice
-    if (choice.outcome === 'accepted') installedFlag = true
-    notify()
-    return choice.outcome
-  } catch {
-    return 'unavailable'
-  }
+  return { installed, canPrompt }
 }
 
 /**
@@ -105,7 +61,7 @@ export function PwaInstallButton({ compact = false, className }: { compact?: boo
   const onClick = async () => {
     if (canPrompt) {
       setBusy(true)
-      const outcome = await promptInstall()
+      const outcome = await promptAppInstall()
       setBusy(false)
       if (outcome === 'unavailable') setShowSteps(true)
       return

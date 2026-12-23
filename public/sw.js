@@ -124,10 +124,25 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(cacheFirstAsset(request))
     return
   }
+  if (url.pathname === '/manifest.webmanifest') {
+    // Network-first: Chrome's installability check must always see the
+    // CURRENT manifest, never a stale cached copy.
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone()
+            void caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy))
+          }
+          return response
+        })
+        .catch(async () => (await caches.match(request)) || Response.error()),
+    )
+    return
+  }
   if (
     url.pathname.startsWith('/icons/') ||
     url.pathname.startsWith('/splash/') ||
-    url.pathname === '/manifest.webmanifest' ||
     url.pathname === '/favicon.svg'
   ) {
     event.respondWith(staleWhileRevalidate(request))
