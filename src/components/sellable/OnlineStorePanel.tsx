@@ -20,7 +20,7 @@ interface OnlineOrder {
   id: string; orderNo: string; status: OnlineOrderStatus; fulfillment: 'delivery' | 'pickup'
   customerName: string; customerPhone: string; city: string | null; address: string | null
   notes: string | null; subtotal: number; deliveryFee: number; total: number
-  branchName: string | null; createdAt: string
+  branchName: string | null; createdAt: string; deliveredAt?: string | null; updatedAt?: string
   items: { id: string; productName: string; size: string | null; color: string | null; quantity: number; unitPrice: number; total: number }[]
 }
 
@@ -110,7 +110,9 @@ export function OnlineStorePanel() {
       qc.invalidateQueries({ queryKey: ['products'] })
       toast.success(vars.next === 'cancelled'
         ? 'الطلب اتلغى والمخزون رجع مكانه'
-        : `الطلب بقى «${ONLINE_ORDER_STATUS_LABELS[vars.next]}»`)
+        : vars.next === 'delivered'
+          ? 'الطلب اتنفذ ولسه ظاهر في القائمة مكتوب عليه «تم التنفيذ»'
+          : `الطلب بقى «${ONLINE_ORDER_STATUS_LABELS[vars.next]}»`)
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -335,7 +337,7 @@ export function OnlineStorePanel() {
           ) : (
             <div className="space-y-2">
               {orders.data.items.map(order => (
-                <article key={order.id} className="rounded-3xl border bg-card p-3">
+                <article key={order.id} className={cn('rounded-3xl border bg-card p-3', order.status === 'delivered' && 'border-[#86efac] bg-[#f0fdf4]')}>
                   <div className="flex flex-wrap items-center gap-2">
                     <b dir="ltr" className="text-sm">{order.orderNo}</b>
                     <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-black', STATUS_TONE[order.status])}>
@@ -366,6 +368,12 @@ export function OnlineStorePanel() {
                     )}
                   </ul>
                   {order.notes && <p className="mt-2 text-xs font-bold text-muted-foreground">ملاحظة العميل: {order.notes}</p>}
+                  {order.status === 'delivered' && (
+                    <p className="mt-2 flex items-center gap-1.5 rounded-2xl bg-[#dcfce7] px-3 py-2 text-xs font-black text-[#166534]">
+                      <PackageCheck className="size-4" />
+                      تم التنفيذ{(order.deliveredAt || order.updatedAt) ? ` — ${new Date(order.deliveredAt || order.updatedAt!).toLocaleString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}
+                    </p>
+                  )}
                   {ONLINE_ORDER_NEXT[order.status].length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       {ONLINE_ORDER_NEXT[order.status].map(next => (

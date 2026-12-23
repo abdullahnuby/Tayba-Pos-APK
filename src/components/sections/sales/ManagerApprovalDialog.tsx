@@ -55,14 +55,14 @@ export function ManagerApprovalDialog({ managerDialog, saveSalePending, setManag
                     value: managerPin,
                     title: 'PIN المدير — 4 أرقام',
                     decimal: false,
-                    maxLength: 4,
+                    maxLength: 6,
                     password: true,
                     onCommit: setManagerPin,
                   })
                 }
                 className="flex h-14 w-full items-center justify-center rounded-2xl border bg-background text-xl font-black tracking-[0.55em]"
               >
-                {managerPin ? '•'.repeat(managerPin.length) : 'أدخل PIN من 4 أرقام'}
+                {managerPin ? '•'.repeat(managerPin.length) : 'أدخل PIN من 6 أرقام'}
               </button>
             </div>
           </div>

@@ -2,8 +2,15 @@
 // (auth, roles, stock, money) is enforced here on the server against Postgres.
 // The client is never trusted for prices, totals, stock, or identity.
 import type { Db } from './db.js'
+import { createHash, randomInt, randomBytes } from 'node:crypto'
 import {
-  hashPin, verifyPin, createSession, sessionCookie, clearCookie,
+  driveConfig, driveAuthUrl, hashState, exchangeCode, googleEmail,
+  ensureKayanFolder, verifyDriveFolder, refreshAccessToken, encryptToken, decryptToken, revokeToken, runDriveBackup,
+} from './drive.js'
+import {
+  hashPin, verifyPin, hashSecret, verifySecret,
+  validateStrongPassword, validateCashierPin,
+  createSession, sessionCookie, clearCookie,
   userFromRequest, destroySession, MAX_FAILED_LOGINS, LOCK_MINUTES,
   type SessionUser,
 } from './auth.js'
@@ -33,7 +40,7 @@ const ALIASES: Record<string,string> = {
   user_name:'userName', category_name:'categoryName', brand_name:'brandName',
   register_session_id:'registerSessionId', loyalty_points:'loyaltyPoints', phone_normalized:'phoneNormalized', marketing_consent:'marketingConsent', consent_at:'consentAt', consent_source:'consentSource', last_visit_at:'lastVisitAt', bought_alternative:'boughtAlternative',
   organization_id:'organizationId', from_branch_id:'fromBranchId', to_branch_id:'toBranchId', plan_code:'planCode', trial_ends_at:'trialEndsAt', current_period_end:'currentPeriodEnd',
-  proof_reference:'proofReference', order_no:'orderNo', customer_phone:'customerPhone', delivery_fee:'deliveryFee', stock_reserved:'stockReserved', product_name:'productName', unit_price:'unitPrice', unit_cost:'unitCost', branch_name:'branchName', online_visible:'onlineVisible', sender_name:'senderName', sender_phone:'senderPhone', proof_note:'proofNote', submitted_at:'submittedAt', reviewed_at:'reviewedAt', review_note:'reviewNote', organization_name:'organizationName', organization_slug:'organizationSlug',
+  proof_reference:'proofReference', order_no:'orderNo', customer_phone:'customerPhone', delivery_fee:'deliveryFee', stock_reserved:'stockReserved', product_name:'productName', unit_price:'unitPrice', unit_cost:'unitCost', branch_name:'branchName', online_visible:'onlineVisible', sender_name:'senderName', sender_phone:'senderPhone', proof_note:'proofNote', submitted_at:'submittedAt', reviewed_at:'reviewedAt', review_note:'reviewNote', organization_name:'organizationName', organization_slug:'organizationSlug', shop_code:'shopCode', organization_shop_code:'organizationShopCode', delivered_at:'deliveredAt',
 }
 function aliasRow(row: any): any {
   if (!row || typeof row !== 'object') return row
@@ -97,12 +104,39 @@ async function internalBarcode(db: Db, organizationId: string): Promise<string> 
   return fail('تعذر توليد باركود داخلي فريد')
 }
 
+// ---- shop codes -----------------------------------------------------------
+// Random and unguessable: one letter from the shop name (or its Latin slug),
+// a hyphen, then 6 random symbols from an unambiguous alphabet (no 0/O, 1/I),
+// e.g. T-8F3K7Q. Generated once at shop creation, stable afterwards, unique
+// in the database. Separate from the public store slug (/shop/<slug>).
+const SHOP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+export function shopCodePrefix(organizationName: string, slug?: string): string {
+  const fromName = organizationName.replace(/[^A-Za-z]/g, '')
+  if (fromName) return fromName[0].toUpperCase()
+  if (slug && slug !== 'default' && !slug.startsWith('store-')) {
+    const fromSlug = slug.replace(/[^A-Za-z]/g, '')
+    if (fromSlug) return fromSlug[0].toUpperCase()
+  }
+  if (slug === 'default') return 'T' // Tayba
+  return 'K'
+}
+export function generateShopCode(prefix: string): string {
+  let out = prefix + '-'
+  for (let i = 0; i < 6; i++) out += SHOP_CODE_ALPHABET[randomInt(SHOP_CODE_ALPHABET.length)]
+  return out
+}
+export function normalizeShopCode(raw: unknown): string {
+  const v = String(raw || '').trim().toUpperCase().replace(/\s+/g, '')
+  const bare = v.match(/^([A-Z])([A-Z2-9]{6})$/)
+  return bare ? `${bare[1]}-${bare[2]}` : v
+}
+
 // ---- multi-tenant layer ---------------------------------------------------
 // Every authenticated request resolves the user's organization + subscription
 // first; all entity queries below are scoped by organization_id, and any
 // branch/entity id coming from the client is verified to belong to that org.
 interface Tenant {
-  organization_id: string; organization_name: string; slug: string; org_status: string
+  organization_id: string; organization_name: string; slug: string; shop_code: string; org_status: string
   plan_code: string; plan_name: string; sub_status: string
   trial_ends_at: any; current_period_start: any; current_period_end: any
   max_branches: number; max_users: number; max_products: number | null
@@ -111,7 +145,7 @@ interface Tenant {
 }
 async function loadTenant(db: Db, userId: string): Promise<Tenant | null> {
   const row = (await db.query(
-    `SELECT o.id AS organization_id, o.name AS organization_name, o.slug, o.status AS org_status,
+    `SELECT o.id AS organization_id, o.name AS organization_name, o.slug, o.shop_code, o.status AS org_status,
        s.plan_code, pl.name AS plan_name, s.status AS sub_status,
        s.trial_ends_at, s.current_period_start, s.current_period_end,
        pl.max_branches, pl.max_users, pl.max_products, pl.monthly_price_egp, pl.features
@@ -140,7 +174,7 @@ async function loadTenant(db: Db, userId: string): Promise<Tenant | null> {
   }
 }
 const tenantSummary = (t: Tenant) => ({
-  organization: { id: t.organization_id, name: t.organization_name, slug: t.slug, status: t.org_status },
+  organization: { id: t.organization_id, name: t.organization_name, slug: t.slug, shopCode: t.shop_code, status: t.org_status },
   subscription: {
     planCode: t.plan_code, planName: t.plan_name, status: t.effective_status,
     trialEndsAt: t.trial_ends_at, currentPeriodStart: t.current_period_start,
@@ -186,7 +220,7 @@ async function resolveBranch(db: Db, user: SessionUser, organizationId: string, 
   return own ? user.branch_id : null
 }
 async function createTenant(db: Db, input: {
-  organizationName: string; slug?: string; username: string; pin: string; name: string
+  organizationName: string; slug?: string; username: string; pin: string; password: string; name: string
   storeAddress?: string | null; storePhone?: string | null; planCode: string; trialDays?: number; platformAdmin?: boolean
 }) {
   let slug = String(input.slug || '').trim().toLowerCase()
@@ -205,9 +239,19 @@ async function createTenant(db: Db, input: {
     if (input.slug) fail('كود المتجر مستخدم بالفعل، اختر كودًا آخر', 409)
     if (attempt > 20) fail('تعذر إنشاء كود متجر فريد', 409)
   }
-  const org = (await db.query(
-    'INSERT INTO organizations(name, slug) VALUES ($1,$2) RETURNING id, name, slug, status',
-    [input.organizationName, slug]))[0]
+  // Random shop code, unique in DB; ON CONFLICT DO NOTHING + retry keeps
+  // the surrounding transaction alive if a generated code ever collides.
+  const prefix = shopCodePrefix(input.organizationName, input.slug ? slug : undefined)
+  let org: any = null
+  for (let attempt = 0; attempt < 20 && !org; attempt++) {
+    org = (await db.query(
+      `INSERT INTO organizations(name, slug, shop_code) VALUES ($1,$2,$3)
+       ON CONFLICT (shop_code) DO NOTHING
+       RETURNING id, name, slug, shop_code, status`,
+      [input.organizationName, slug, generateShopCode(prefix)]))[0] || null
+  }
+  if (!org) fail('تعذر توليد كود محل فريد، حاول مرة أخرى', 409)
+  org = { ...org, shopCode: org.shop_code }
   const isTrial = input.planCode !== 'legacy'
   await db.query(
     `INSERT INTO subscriptions(organization_id, plan_code, status, trial_ends_at, current_period_start)
@@ -218,9 +262,9 @@ async function createTenant(db: Db, input: {
     `INSERT INTO branches(organization_id, code, name, address, phone) VALUES ($1,'MAIN',$2,$3,$4) RETURNING id`,
     [org.id, input.organizationName, input.storeAddress || null, input.storePhone || null]))[0]
   const user = (await db.query(
-    `INSERT INTO users(organization_id, username, pin_hash, name, role, branch_id, platform_admin)
-     VALUES ($1,$2,$3,$4,'admin',$5,$6) RETURNING id, username, name, role, branch_id, organization_id, platform_admin`,
-    [org.id, input.username, hashPin(input.pin), input.name, branch.id, Boolean(input.platformAdmin)]))[0]
+    `INSERT INTO users(organization_id, username, pin_hash, password_hash, name, role, branch_id, platform_admin)
+     VALUES ($1,$2,$3,$4,$5,'admin',$6,$7) RETURNING id, username, name, role, branch_id, organization_id, platform_admin`,
+    [org.id, input.username, hashPin(input.pin), hashSecret(input.password), input.name, branch.id, Boolean(input.platformAdmin)]))[0]
   await db.query(
     'INSERT INTO user_branches(organization_id, user_id, branch_id) VALUES ($1,$2,$3)',
     [org.id, user.id, branch.id])
@@ -443,6 +487,57 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     }
 
 
+    // ---- per-shop Google Drive backup: OAuth callback + daily cron -------
+    if (p === '/drive/callback' && method === 'GET') {
+      const back = (status: string) => new Response(null, {
+        status: 302, headers: { Location: `${u.origin}/?drive=${status}` } })
+      const { config } = driveConfig()
+      const code = u.searchParams.get('code') || ''
+      const state = u.searchParams.get('state') || ''
+      if (!config || !code || !state) return back('error')
+      const stateRow = (await db.query(
+        `DELETE FROM drive_oauth_states WHERE state_hash = $1 AND expires_at > now()
+         RETURNING organization_id, user_id`, [hashState(state)]))[0]
+      if (!stateRow) return back('error')
+      try {
+        const tokens = await exchangeCode(config, code)
+        const email = await googleEmail(tokens.access_token)
+        const folderId = await ensureKayanFolder(tokens.access_token)
+        const existing = (await db.query(
+          'SELECT refresh_token_encrypted FROM drive_connections WHERE organization_id = $1',
+          [stateRow.organization_id]))[0]
+        const encrypted = tokens.refresh_token
+          ? encryptToken(tokens.refresh_token, config.encryptionKey)
+          : existing?.refresh_token_encrypted
+        if (!encrypted) return back('error')
+        await db.query(
+          `INSERT INTO drive_connections(organization_id, google_email, refresh_token_encrypted, folder_id, connected_by)
+           VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (organization_id) DO UPDATE SET google_email = EXCLUDED.google_email,
+             refresh_token_encrypted = EXCLUDED.refresh_token_encrypted, folder_id = EXCLUDED.folder_id,
+             connected_by = EXCLUDED.connected_by, connected_at = now(), updated_at = now()`,
+          [stateRow.organization_id, email, encrypted, folderId, stateRow.user_id])
+        return back('connected')
+      } catch { return back('error') }
+    }
+    if (p === '/cron/drive-backups' && method === 'GET') {
+      const secret = process.env.CRON_SECRET || ''
+      if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`)
+        return err('غير مصرح', 401)
+      const { config, missing } = driveConfig()
+      if (!config) return json({ ok: false, configured: false, missing })
+      const due = await db.query(
+        `SELECT organization_id FROM drive_connections
+         WHERE last_backup_at IS NULL
+            OR (last_backup_at AT TIME ZONE 'Africa/Cairo')::date < (now() AT TIME ZONE 'Africa/Cairo')::date`)
+      const results: any[] = []
+      for (const row of due) {
+        try { results.push({ organizationId: row.organization_id, ...(await runDriveBackup(db, config, row.organization_id, 'scheduled')) }) }
+        catch (e) { results.push({ organizationId: row.organization_id, ok: false, error: e instanceof Error ? e.message : 'failed' }) }
+      }
+      return json({ ok: true, due: due.length, results })
+    }
+
     // ---- shop page shell with per-shop share preview ----------------------
     // vercel.json rewrites /shop/<slug> and /store/<slug> here, and the site
     // root here too so a shop's own domain opens its storefront while the
@@ -650,16 +745,19 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     if (p === '/auth/setup' && method === 'POST') {
       const username = String(body.username || '').trim().toLowerCase()
       const pin = String(body.pin || '')
+      const password = String(body.password || '')
       const name = String(body.name || '').trim()
       const storeName = String(body.storeName || '').trim()
-      if (!username || !name || !storeName || !/^\d{4,8}$/.test(pin))
-        return err('اسم المستخدم والاسم واسم المحل وPIN من 4 إلى 8 أرقام مطلوبة')
+      const pwErr = validateStrongPassword(password, username)
+      const pinErr = validateCashierPin(pin)
+      if (!username || !name || !storeName || pwErr || pinErr)
+        return err(pwErr || pinErr || 'اسم المستخدم والاسم واسم المحل وكلمة مرور قوية وPIN تشغيلي 6 أرقام مطلوبة')
       return await db.tx(async (tx) => {
         const existing = await tx.query('SELECT 1 FROM users LIMIT 1')
         if (existing.length) fail('النظام مُهيأ بالفعل', 409)
         // First-run owner install: grandfathered legacy plan, no trial expiry.
         const { organization, user } = await createTenant(tx, {
-          organizationName: storeName, slug: body.slug, username, pin, name,
+          organizationName: storeName, slug: body.slug, username, pin, password, name,
           storeAddress: body.storeAddress, storePhone: body.storePhone, planCode: 'legacy', platformAdmin: true,
         })
         const token = await createSession(tx, user.id)
@@ -672,13 +770,16 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       const organizationName = String(body.organizationName || body.storeName || '').trim()
       const username = String(body.username || '').trim().toLowerCase()
       const pin = String(body.pin || '')
+      const password = String(body.password || '')
       const name = String(body.name || '').trim()
       const planCode = ['trial', 'basic', 'growth'].includes(body.planCode) ? body.planCode : 'trial'
-      if (!organizationName || !username || !name || !/^[a-z0-9._-]{3,40}$/.test(username) || !/^\d{4,8}$/.test(pin))
-        return err('اسم المتجر واسم مستخدم (حروف إنجليزية/أرقام) والاسم وPIN من 4 إلى 8 أرقام مطلوبة')
+      const pwErr = validateStrongPassword(password, username)
+      const pinErr = validateCashierPin(pin)
+      if (!organizationName || !username || !name || !/^[a-z0-9._-]{3,40}$/.test(username) || pwErr || pinErr)
+        return err(pwErr || pinErr || 'اسم المتجر واسم مستخدم (حروف إنجليزية/أرقام) والاسم وكلمة مرور قوية وPIN تشغيلي 6 أرقام مطلوبة')
       return await db.tx(async (tx) => {
         const { organization, user } = await createTenant(tx, {
-          organizationName, slug: body.slug, username, pin, name,
+          organizationName, slug: body.slug, username, pin, password, name,
           storeAddress: body.storeAddress, storePhone: body.storePhone, planCode, trialDays: 14,
         })
         const token = await createSession(tx, user.id)
@@ -689,38 +790,63 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
     }
 
     if (p === '/auth/login' && method === 'POST') {
+      // Store-bound login: store code + username + secret. The username is
+      // only unique inside its shop, so the shop code is always required.
       const username = String(body.username || '').trim().toLowerCase()
-      const pin = String(body.pin || '')
-      if (!username || !/^\d{4,8}$/.test(pin)) fail('بيانات الدخول غير صحيحة', 401)
-      const slug = String(body.organizationSlug || body.slug || '').trim().toLowerCase()
-      const candidates = await db.query(
-        `SELECT u.*, o.slug AS organization_slug, o.name AS organization_name
+      const secret = String(body.password || body.pin || '')
+      const shopCode = normalizeShopCode(body.shopCode || body.organizationShopCode || body.organizationSlug || body.slug || '')
+      if (!shopCode)
+        throw new HttpError('أدخل كود المحل للدخول', 400, { code: 'SHOP_CODE_REQUIRED' })
+      if (!username || !secret) fail('بيانات الدخول غير صحيحة', 401)
+      const ip = String(req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip') || 'local')
+        .split(',')[0].trim()
+      const attemptKey = createHash('sha256').update(`${ip}|${shopCode}|${username}`).digest('hex')
+      const attempt = (await db.query(
+        'SELECT failed_count, locked_until FROM login_attempts WHERE attempt_key = $1', [attemptKey]))[0]
+      if (attempt?.locked_until && new Date(attempt.locked_until) > new Date())
+        fail('محاولات كثيرة، حاول بعد قليل', 429)
+      const row = (await db.query(
+        `SELECT u.*, o.slug AS organization_slug, o.shop_code AS organization_shop_code, o.name AS organization_name
          FROM users u JOIN organizations o ON o.id = u.organization_id
-         WHERE lower(u.username) = $1 AND u.active AND ($2 = '' OR o.slug = $2)`,
-        [username, slug])
-      const matched = candidates.filter((c: any) => verifyPin(pin, c.pin_hash))
-      if (matched.length > 1)
-        throw new HttpError('اسم المستخدم موجود في أكثر من متجر؛ أدخل كود المتجر (slug) للدخول',
-          409, { code: 'ORGANIZATION_SLUG_REQUIRED' })
-      const row = matched[0] || null
-      if (!row) {
-        if (candidates.length === 1) { const row = candidates[0]
-          await db.query(
-            `UPDATE users SET failed_logins = failed_logins + 1,
-               locked_until = CASE WHEN failed_logins + 1 >= $2
-                 THEN now() + ($3 || ' minutes')::interval ELSE locked_until END
-             WHERE id = $1`,
-            [row.id, MAX_FAILED_LOGINS, String(LOCK_MINUTES)],
-          )
-        }
-        fail('بيانات الدخول غير صحيحة', 401)
+         WHERE lower(u.username) = $1 AND u.active
+           AND (upper(o.shop_code) = $2 OR o.slug = lower($2))`,
+        [username, shopCode]))[0]
+      const locked = row?.locked_until && new Date(row.locked_until) > new Date()
+      // Admins/managers: strong password once set; legacy PIN only until the
+      // forced upgrade. Cashiers: PIN (6 digits after upgrade).
+      const ok = !locked && row && (row.role === 'cashier'
+        ? verifyPin(secret, row.pin_hash)
+        : row.password_hash
+          ? verifySecret(secret, row.password_hash)
+          : verifyPin(secret, row.pin_hash))
+      if (!ok) {
+        if (row && !locked) await db.query(
+          `UPDATE users SET
+             failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END,
+             lock_count = CASE WHEN failed_logins + 1 >= $2 THEN lock_count + 1 ELSE lock_count END,
+             locked_until = CASE WHEN failed_logins + 1 >= $2
+               THEN now() + (($3 * power(2, LEAST(lock_count, 4))) || ' minutes')::interval
+               ELSE locked_until END
+           WHERE id = $1`,
+          [row.id, MAX_FAILED_LOGINS, LOCK_MINUTES])
+        await db.query(
+          `INSERT INTO login_attempts(attempt_key, failed_count, locked_until)
+           VALUES ($1, 1, NULL)
+           ON CONFLICT (attempt_key) DO UPDATE SET
+             failed_count = CASE WHEN login_attempts.failed_count + 1 >= 10 THEN 0
+                                 ELSE login_attempts.failed_count + 1 END,
+             locked_until = CASE WHEN login_attempts.failed_count + 1 >= 10
+                                 THEN now() + interval '15 minutes' ELSE login_attempts.locked_until END,
+             updated_at = now()`, [attemptKey])
+        fail(locked ? 'الحساب مقفل مؤقتًا بسبب محاولات كثيرة، حاول بعد قليل' : 'بيانات الدخول غير صحيحة',
+          locked ? 429 : 401)
       }
-      if (row.locked_until && new Date(row.locked_until) > new Date())
-        fail('الحساب مقفل مؤقتًا بسبب محاولات كثيرة، حاول بعد قليل', 429)
-      await db.query('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [row.id])
+      await db.query('UPDATE users SET failed_logins = 0, lock_count = 0, locked_until = NULL WHERE id = $1', [row.id])
+      await db.query('DELETE FROM login_attempts WHERE attempt_key = $1', [attemptKey])
       const token = await createSession(db, row.id)
       const user = { id: row.id, username: row.username, name: row.name, role: row.role, branch_id: row.branch_id,
-        organization_id: row.organization_id, organizationSlug: row.organization_slug, organizationName: row.organization_name }
+        organization_id: row.organization_id, organizationSlug: row.organization_slug, organizationShopCode: row.organization_shop_code, shopCode: row.organization_shop_code, organizationName: row.organization_name,
+        mustChangeCredential: Boolean(row.must_change_password || row.must_change_pin) }
       return json({ ok: true, user }, 200, { 'Set-Cookie': sessionCookie(token) })
     }
 
@@ -752,6 +878,49 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       await destroySession(db, req)
       return json({ ok: true }, 200, { 'Set-Cookie': clearCookie() })
     }
+    if (p === '/auth/change-credential' && method === 'POST') {
+      const me = (await db.query('SELECT * FROM users WHERE id = $1 AND organization_id = $2', [user.id, orgId]))[0]
+      if (!me) fail('المستخدم غير موجود', 404)
+      const current = String(body.currentSecret || body.currentPin || '')
+      const currentOk = me.role === 'cashier'
+        ? verifyPin(current, me.pin_hash)
+        : me.password_hash ? verifySecret(current, me.password_hash) : verifyPin(current, me.pin_hash)
+      if (!currentOk) fail('بيانات الدخول الحالية غير صحيحة', 403)
+      const newPin = String(body.newPin || '')
+      const pinErr = validateCashierPin(newPin)
+      if (pinErr) fail(pinErr)
+      if (me.role === 'cashier') {
+        if (verifyPin(newPin, me.pin_hash)) fail('اختر PIN جديد مختلف عن الحالي')
+        await db.query(
+          `UPDATE users SET pin_hash = $2, must_change_pin = false,
+             credential_version = credential_version + 1,
+             failed_logins = 0, lock_count = 0, locked_until = NULL
+           WHERE id = $1 AND organization_id = $3`,
+          [user.id, hashPin(newPin), orgId])
+      } else {
+        const newPassword = String(body.newPassword || '')
+        const pwErr = validateStrongPassword(newPassword, me.username)
+        if (pwErr) fail(pwErr)
+        if (me.password_hash && verifySecret(newPassword, me.password_hash))
+          fail('اختر كلمة مرور جديدة مختلفة عن الحالية')
+        await db.query(
+          `UPDATE users SET password_hash = $2, pin_hash = $3,
+             must_change_password = false, must_change_pin = false,
+             credential_version = credential_version + 1,
+             failed_logins = 0, lock_count = 0, locked_until = NULL
+           WHERE id = $1 AND organization_id = $4`,
+          [user.id, hashSecret(newPassword), hashPin(newPin), orgId])
+      }
+      // Every other session dies; this device gets a fresh bound session.
+      await db.query('DELETE FROM sessions WHERE user_id = $1', [user.id])
+      const token = await createSession(db, user.id)
+      return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(token) })
+    }
+    // Restricted session until the credential upgrade is done: the old PIN
+    // gets Abdullah in, but nothing in the shop is reachable before that.
+    if ((authed as any).mustChangeCredential &&
+        !['/auth/me', '/auth/logout', '/auth/change-credential'].includes(p))
+      throw new HttpError('لازم تحدّث بيانات الدخول أولًا', 403, { code: 'MUST_CHANGE_CREDENTIAL' })
 
     if (p === '/branches' && method === 'GET') {
       const rows = user.role === 'cashier'
@@ -809,7 +978,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       if (user.role !== 'admin') fail('صلاحية غير كافية', 403)
       return json(await db.query(
         `SELECT u.id, u.username, u.name, u.role, u.branch_id, u.active, u.created_at,
-           (u.pin_hash IS NOT NULL) AS "hasPin",
+           (u.pin_hash IS NOT NULL) AS "hasPin", (u.password_hash IS NOT NULL) AS "hasPassword", u.must_change_password AS "mustChangePassword", u.must_change_pin AS "mustChangePin",
            COALESCE((SELECT json_agg(ub.branch_id) FROM user_branches ub WHERE ub.user_id = u.id), '[]') AS "branchIds"
          FROM users u WHERE u.organization_id = $1 ORDER BY u.created_at`, [orgId]))
     }
@@ -817,9 +986,13 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       if (user.role !== 'admin') fail('صلاحية غير كافية', 403)
       const username = String(body.username || '').trim().toLowerCase()
       const pin = String(body.pin || '')
+      const password = String(body.password || '')
       const name = String(body.name || '').trim()
       const role = ['admin', 'manager', 'cashier'].includes(body.role) ? body.role : 'cashier'
-      if (!username || !name || !/^\d{4,8}$/.test(pin)) fail('اسم المستخدم والاسم وPIN مطلوبة')
+      const pinErr = validateCashierPin(pin)
+      const pwErr = role === 'cashier' ? null : validateStrongPassword(password, username)
+      if (!username || !name || pinErr || pwErr)
+        fail(pwErr || pinErr || 'اسم المستخدم والاسم مطلوبان')
       await assertPlanLimit(db, tenant, 'users')
       const targetBranch = isUuid(body.branchId) ? body.branchId : user.branch_id
       if (targetBranch) {
@@ -829,9 +1002,9 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       }
       return await db.tx(async (tx) => {
         const rows = await tx.query(
-          `INSERT INTO users(organization_id, username, pin_hash, name, role, branch_id)
-           VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, username, name, role, branch_id, active, organization_id`,
-          [orgId, username, hashPin(pin), name, role, targetBranch])
+          `INSERT INTO users(organization_id, username, pin_hash, password_hash, name, role, branch_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, username, name, role, branch_id, active, organization_id`,
+          [orgId, username, hashPin(pin), role === 'cashier' ? null : hashSecret(password), name, role, targetBranch])
         if (targetBranch) await tx.query(
           'INSERT INTO user_branches(organization_id, user_id, branch_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
           [orgId, rows[0].id, targetBranch])
@@ -2496,9 +2669,19 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       if (body.role !== undefined && ['admin','manager','cashier'].includes(body.role)) { vals.push(body.role); sets.push(`role=$${vals.length}`) }
       if (body.active !== undefined) { vals.push(Boolean(body.active)); sets.push(`active=$${vals.length}`) }
       if (body.pin !== undefined) {
-        if (!/^\d{4,8}$/.test(String(body.pin))) fail('PIN يجب أن يكون 4 إلى 8 أرقام')
+        const pinErr = validateCashierPin(String(body.pin))
+        if (pinErr) fail(pinErr)
         vals.push(hashPin(String(body.pin))); sets.push(`pin_hash=$${vals.length}`)
+        sets.push('must_change_pin=false')
       }
+      if (body.password !== undefined) {
+        const pwErr = validateStrongPassword(String(body.password))
+        if (pwErr) fail(pwErr)
+        vals.push(hashSecret(String(body.password))); sets.push(`password_hash=$${vals.length}`)
+        sets.push('must_change_password=false')
+      }
+      if (body.pin !== undefined || body.password !== undefined || body.role !== undefined)
+        sets.push('credential_version=credential_version+1')
       if (body.branchId !== undefined) {
         if (!isUuid(body.branchId)) fail('الفرع غير صالح')
         const branch = await db.query(
@@ -2515,8 +2698,8 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         'INSERT INTO user_branches(organization_id, user_id, branch_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
         [orgId, userMatch[1], body.branchId])
       if (!rows.length) fail('المستخدم غير موجود', 404)
-      if (body.pin !== undefined || body.role !== undefined || body.active === false)
-        await db.query('DELETE FROM sessions WHERE user_id=$1 AND user_id<>$2', [userMatch[1], user.id])
+      if (body.pin !== undefined || body.password !== undefined || body.role !== undefined || body.active === false)
+        await db.query('DELETE FROM sessions WHERE user_id=$1', [userMatch[1]])
       return json(aliasRow(rows[0]))
     }
 
@@ -2836,6 +3019,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
         await tx.query(
           `UPDATE online_orders SET status = $2,
              stock_reserved = CASE WHEN $2 = 'cancelled' THEN false ELSE stock_reserved END,
+             delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, now()) ELSE delivered_at END,
              updated_at = now() WHERE id = $1`, [order.id, next])
         await audit(tx, user, 'online_order_status', 'online_order', order.id,
           { orderNo: order.order_no, from: order.status, to: next })
@@ -3342,6 +3526,77 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
          body.error ? sanitizeClientText(body.error, 500) : null])
       if (!rows.length) fail('المهمة غير موجودة', 404)
       return json(aliasRow(rows[0]))
+    }
+
+    // ---- per-shop Google Drive backup -------------------------------------
+    if (p === '/drive/status' && method === 'GET') {
+      if (user.role !== 'admin') fail('ربط درايف لمالك المتجر فقط', 403)
+      const { config, missing } = driveConfig()
+      const conn = (await db.query(
+        `SELECT google_email, folder_name, connected_at, last_backup_at, last_backup_status,
+                last_backup_error, last_file_name
+         FROM drive_connections WHERE organization_id = $1`, [orgId]))[0] || null
+      return json({ configured: Boolean(config), missing: config ? [] : missing,
+        picker: { configured: Boolean(process.env.GOOGLE_PICKER_API_KEY && process.env.GOOGLE_CLOUD_PROJECT_NUMBER),
+          apiKey: process.env.GOOGLE_PICKER_API_KEY || null, appId: process.env.GOOGLE_CLOUD_PROJECT_NUMBER || null },
+        connected: Boolean(conn), connection: conn ? {
+          email: conn.google_email, folderName: conn.folder_name, connectedAt: conn.connected_at,
+          lastBackupAt: conn.last_backup_at, lastBackupStatus: conn.last_backup_status,
+          lastBackupError: conn.last_backup_error, lastFileName: conn.last_file_name } : null })
+    }
+    if (p === '/drive/connect' && method === 'POST') {
+      if (user.role !== 'admin') fail('ربط درايف لمالك المتجر فقط', 403)
+      const { config, missing } = driveConfig()
+      if (!config) throw new HttpError('ربط درايف لسه محتاج إعداد OAuth من إدارة المنصة', 503, { code: 'DRIVE_NOT_CONFIGURED', missing })
+      const state = randomBytes(32).toString('base64url')
+      await db.query('DELETE FROM drive_oauth_states WHERE expires_at <= now()')
+      await db.query(
+        `INSERT INTO drive_oauth_states(state_hash, organization_id, user_id, expires_at)
+         VALUES ($1,$2,$3, now() + interval '10 minutes')`, [hashState(state), orgId, user.id])
+      return json({ url: driveAuthUrl(config, state) })
+    }
+    if (p === '/drive/picker-token' && method === 'POST') {
+      if (user.role !== 'admin') fail('اختيار الفولدر لمالك المتجر فقط', 403)
+      const { config, missing } = driveConfig()
+      if (!config) throw new HttpError('ربط درايف لسه محتاج إعداد OAuth من إدارة المنصة', 503, { code: 'DRIVE_NOT_CONFIGURED', missing })
+      const conn = (await db.query(
+        'SELECT refresh_token_encrypted FROM drive_connections WHERE organization_id = $1', [orgId]))[0]
+      if (!conn) fail('اربط درايف محلك الأول', 409)
+      const accessToken = await refreshAccessToken(config, decryptToken(conn.refresh_token_encrypted, config.encryptionKey))
+      return json({ accessToken })
+    }
+    if (p === '/drive/folder' && method === 'POST') {
+      if (user.role !== 'admin') fail('اختيار الفولدر لمالك المتجر فقط', 403)
+      const { config, missing } = driveConfig()
+      if (!config) throw new HttpError('ربط درايف لسه محتاج إعداد OAuth من إدارة المنصة', 503, { code: 'DRIVE_NOT_CONFIGURED', missing })
+      const folderId = String(body.folderId || '').trim()
+      if (!folderId) fail('اختر فولدر من درايفك')
+      const conn = (await db.query(
+        'SELECT refresh_token_encrypted FROM drive_connections WHERE organization_id = $1', [orgId]))[0]
+      if (!conn) fail('اربط درايف محلك الأول', 409)
+      const accessToken = await refreshAccessToken(config, decryptToken(conn.refresh_token_encrypted, config.encryptionKey))
+      const folder = await verifyDriveFolder(accessToken, folderId)
+      await db.query(
+        'UPDATE drive_connections SET folder_id = $2, folder_name = $3, updated_at = now() WHERE organization_id = $1',
+        [orgId, folder.id, folder.name])
+      return json({ ok: true, folder })
+    }
+    if (p === '/drive/backup-now' && method === 'POST') {
+      if (user.role !== 'admin') fail('النسخ لمالك المتجر فقط', 403)
+      const { config, missing } = driveConfig()
+      if (!config) throw new HttpError('ربط درايف لسه محتاج إعداد OAuth من إدارة المنصة', 503, { code: 'DRIVE_NOT_CONFIGURED', missing })
+      return json(await runDriveBackup(db, config, orgId, 'manual'))
+    }
+    if (p === '/drive/connect' && method === 'DELETE') {
+      if (user.role !== 'admin') fail('فصل درايف لمالك المتجر فقط', 403)
+      const { config } = driveConfig()
+      const conn = (await db.query(
+        'SELECT refresh_token_encrypted FROM drive_connections WHERE organization_id = $1', [orgId]))[0]
+      if (conn && config) {
+        try { await revokeToken(decryptToken(conn.refresh_token_encrypted, config.encryptionKey)) } catch { /* still disconnect locally */ }
+      }
+      await db.query('DELETE FROM drive_connections WHERE organization_id = $1', [orgId])
+      return json({ ok: true, disconnected: true })
     }
 
     // ---- backups (metadata) + monitoring + client errors -----------------

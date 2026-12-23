@@ -61,5 +61,11 @@
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/drive-backups",
+      "schedule": "0 1 * * *"
+    }
   ]
 }

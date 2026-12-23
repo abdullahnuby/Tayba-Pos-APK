@@ -1,8 +1,8 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { DatabaseBackup, FileCheck2, FileDown, ShieldCheck } from 'lucide-react'
+import { DatabaseBackup, FileCheck2, FileDown, HardDrive, ShieldCheck, Unlink } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { useAppStore } from '@/lib/store'
@@ -100,6 +100,92 @@ export function BackupRestorePanel({ role }: { role: string }) {
     } catch (e) { toast.error(e instanceof Error ? e.message : 'تعذر تسجيل طلب النسخة') }
   }
 
+  const drive = useQuery<any>({
+    queryKey: ['drive-status'],
+    queryFn: async () => { const r = await fetch('/api/drive/status'); if (!r.ok) throw new Error('drive'); return r.json() },
+    enabled: serverMode && role === 'admin', retry: false,
+  })
+  const [driveBusy, setDriveBusy] = useState('')
+  useEffect(() => {
+    const v = new URLSearchParams(window.location.search).get('drive')
+    if (v === 'connected') toast.success('اتربط درايف محلك، النسخة اليومية هتروح لفولدر KAYAN عندك')
+    else if (v === 'error') toast.error('ربط درايف ما كملش، حاول تاني')
+    if (v) window.history.replaceState(null, '', window.location.pathname)
+  }, [])
+  async function driveConnect() {
+    setDriveBusy('connect')
+    try {
+      const r = await fetch('/api/drive/connect', { method: 'POST' })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok || !data.url) throw new Error(data.error || 'تعذر بدء ربط درايف')
+      window.location.href = data.url
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'تعذر ربط درايف'); setDriveBusy('') }
+  }
+  async function driveBackupNow() {
+    setDriveBusy('backup')
+    try {
+      const r = await fetch('/api/drive/backup-now', { method: 'POST' })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || 'فشلت النسخة')
+      toast.success(`اترفعت نسخة محلك لدرايفك: ${data.fileName}`)
+      drive.refetch()
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'فشلت النسخة') }
+    finally { setDriveBusy('') }
+  }
+  async function driveChooseFolder() {
+    const picker = drive.data?.picker
+    if (!picker?.configured) { toast.error('اختيار فولدر معين مستني إعداد Google Picker من إدارة المنصة؛ النسخ بتروح لفولدر KAYAN دلوقتي'); return }
+    setDriveBusy('folder')
+    try {
+      const r = await fetch('/api/drive/picker-token', { method: 'POST' })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok || !data.accessToken) throw new Error(data.error || 'تعذر فتح اختيار الفولدر')
+      await new Promise<void>((resolve, reject) => {
+        const w = window as any
+        const open = () => {
+          const view = new w.google.picker.DocsView(w.google.picker.ViewId.FOLDERS)
+            .setSelectFolderEnabled(true).setMimeTypes('application/vnd.google-apps.folder')
+          new w.google.picker.PickerBuilder()
+            .setAppId(picker.appId).setOAuthToken(data.accessToken).setDeveloperKey(picker.apiKey)
+            .addView(view).setTitle('اختر فولدر النسخ في درايفك')
+            .setCallback(async (res: any) => {
+              if (res.action === w.google.picker.Action.PICKED && res.docs?.[0]) {
+                const doc = res.docs[0]
+                const save = await fetch('/api/drive/folder', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ folderId: doc.id, folderName: doc.name }),
+                })
+                const saved = await save.json().catch(() => ({}))
+                if (save.ok) { toast.success(`النسخ هتروح لفولدر: ${saved.folder?.name || doc.name}`); drive.refetch() }
+                else toast.error(saved.error || 'تعذر حفظ الفولدر')
+              }
+              resolve()
+            }).build().setVisible(true)
+        }
+        if (w.gapi?.load) w.gapi.load('picker', open)
+        else {
+          const script = document.createElement('script')
+          script.src = 'https://apis.google.com/js/api.js'
+          script.onload = () => w.gapi.load('picker', open)
+          script.onerror = () => reject(new Error('تعذر تحميل اختيار فولدر جوجل'))
+          document.body.appendChild(script)
+        }
+      })
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'تعذر اختيار الفولدر') }
+    finally { setDriveBusy('') }
+  }
+  async function driveDisconnect() {
+    if (!window.confirm('فصل درايف محلك؟ النسخ اليومية هتقف، والملفات اللي اترفعت قبل كده هتفضل في درايفك.')) return
+    setDriveBusy('disconnect')
+    try {
+      const r = await fetch('/api/drive/connect', { method: 'DELETE' })
+      if (!r.ok) throw new Error('تعذر فصل درايف')
+      toast.success('اتفصل درايف محلك')
+      drive.refetch()
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'تعذر فصل درايف') }
+    finally { setDriveBusy('') }
+  }
+
   async function backupNow() {
     setBusy(true)
     try {
@@ -132,6 +218,46 @@ export function BackupRestorePanel({ role }: { role: string }) {
           <HonestNote>
             سجلات النسخ على السيرفر وصفية لحد ما عامل نسخ مربوط يكملها ويتحقق منها؛ لا تُعد نسخة قابلة للاستعادة قبل حالة restore_tested بعد اختبار فعلي. نسخة JSON الموقعة تحت شغالة دلوقتي من جداول الـAPI.
           </HonestNote>
+          <div className="space-y-2 rounded-2xl border bg-card p-3">
+            <div className="flex items-center gap-2 text-sm font-black">
+              <HardDrive className="size-4 text-[#0b2a5b]" /> درايف محلك (Google Drive)
+            </div>
+            {drive.data?.connected ? (
+              <>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  مربوط بـ <b dir="ltr">{drive.data.connection.email || 'حساب جوجل'}</b> — نسخة يومية لبيانات محلك بس بتترفع لفولدر <b>{drive.data.connection.folderName || 'KAYAN'}</b> في درايفك.
+                  {drive.data.connection.lastBackupAt
+                    ? <> آخر نسخة: {new Date(drive.data.connection.lastBackupAt).toLocaleString('ar-EG')} — {drive.data.connection.lastBackupStatus === 'completed' ? 'ناجحة' : 'فشلت'}{drive.data.connection.lastFileName ? <> (<span dir="ltr">{drive.data.connection.lastFileName}</span>)</> : null}</>
+                    : ' لسه ما اتعملتش نسخة.'}
+                  {drive.data.connection.lastBackupError ? <span className="block font-bold text-destructive">{drive.data.connection.lastBackupError}</span> : null}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button className="h-11 rounded-xl font-black" onClick={() => void driveBackupNow()} disabled={Boolean(driveBusy) || role !== 'admin'}>
+                    {driveBusy === 'backup' ? 'جارٍ الرفع…' : 'نسخة الآن'}
+                  </Button>
+                  <Button variant="outline" className="h-11 rounded-xl" onClick={() => void driveChooseFolder()} disabled={Boolean(driveBusy) || role !== 'admin'}>
+                    اختيار/تغيير الفولدر
+                  </Button>
+                  <Button variant="outline" className="h-11 rounded-xl" onClick={() => void driveDisconnect()} disabled={Boolean(driveBusy) || role !== 'admin'}>
+                    <Unlink className="size-4" /> فصل الربط
+                  </Button>
+                </div>
+              </>
+            ) : drive.data && !drive.data.configured ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                ربط درايف جاهز في البرنامج ومستني إعداد OAuth من إدارة المنصة، فالربط لسه مش شغال. أول ما يتفعل هيظهر زرار الربط هنا.
+              </p>
+            ) : (
+              <>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  اربط Google Drive الخاص بمحلك، وكل يوم نسخة من بيانات محلك بس هتترفع لفولدر KAYAN عندك. البرنامج يقدر يشوف الملفات اللي هو عملها بس.
+                </p>
+                <Button className="h-11 rounded-xl font-black" onClick={() => void driveConnect()} disabled={Boolean(driveBusy) || role !== 'admin'}>
+                  {driveBusy === 'connect' ? 'جارٍ التحويل لجوجل…' : 'ربط Google Drive'}
+                </Button>
+              </>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button className="h-11 rounded-xl font-black" onClick={() => void requestServerBackup()} disabled={role !== 'admin'}>
               <ShieldCheck className="size-4" /> طلب نسخة سحابية

@@ -12,7 +12,7 @@ export const ONLINE_ORDER_STATUS_LABELS: Record<OnlineOrderStatus, string> = {
   preparing: 'بيتجهز',
   ready: 'جاهز',
   shipped: 'طلع للتوصيل',
-  delivered: 'اتسلم',
+  delivered: 'تم التنفيذ',
   cancelled: 'ملغي',
 }
 

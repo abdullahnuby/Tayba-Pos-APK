@@ -81,6 +81,7 @@ export function UsersSection() {
     name: '',
     role: 'cashier',
     pin: '',
+    password: '',
   })
 
   const [pinTarget, setPinTarget] = useState<AppUser | null>(null)
@@ -109,7 +110,7 @@ export function UsersSection() {
       qc.invalidateQueries({ queryKey: ['users'] })
 
       toast.success(
-        'تم إنشاء المستخدم — الدخول باسم المستخدم وPIN من 4 أرقام'
+        'تم إنشاء المستخدم — الدخول بكود المحل واسم المستخدم وكلمة المرور أو PIN الكاشير 6 أرقام'
       )
 
       setAddOpen(false)
@@ -119,6 +120,7 @@ export function UsersSection() {
         name: '',
         role: 'cashier',
         pin: '',
+        password: '',
       })
     },
 
@@ -181,8 +183,8 @@ export function UsersSection() {
   function submitPin() {
     if (!pinTarget) return
 
-    if (!/^\d{4}$/.test(pinValue)) {
-      toast.error('الـPIN لازم يكون 4 أرقام بالضبط')
+    if (!/^\d{6}$/.test(pinValue)) {
+      toast.error('الـPIN لازم يكون 6 أرقام بالضبط')
       return
     }
 
@@ -215,7 +217,7 @@ export function UsersSection() {
           </h2>
 
           <p className="text-sm text-muted-foreground mt-1">
-            إدارة حسابات الدخول للنظام — اسم المستخدم وPIN من 4 أرقام والصلاحيات
+            إدارة حسابات الدخول المربوطة بالمحل — كلمة مرور قوية للأدمن وPIN 6 أرقام للكاشير
           </p>
         </div>
 
@@ -239,7 +241,7 @@ export function UsersSection() {
               </DialogTitle>
 
               <DialogDescription>
-                يسجل الدخول باسم المستخدم وPIN من 4 أرقام فقط
+                يسجل الدخول بكود المحل واسم المستخدم وكلمة المرور أو PIN الكاشير 6 أرقام فقط
               </DialogDescription>
             </DialogHeader>
 
@@ -288,9 +290,9 @@ export function UsersSection() {
                   onClick={() =>
                     openNumericPad({
                       value: newUser.pin,
-                      title: 'PIN المستخدم — 4 أرقام',
+                      title: 'PIN المستخدم — 6 أرقام',
                       decimal: false,
-                      maxLength: 4,
+                      maxLength: 6,
                       password: true,
 
                       onCommit: (pin) =>
@@ -303,9 +305,18 @@ export function UsersSection() {
                 >
                   {newUser.pin
                     ? '•'.repeat(newUser.pin.length)
-                    : 'أدخل PIN من 4 أرقام'}
+                    : 'أدخل PIN من 6 أرقام'}
                 </button>
               </div>
+
+              {newUser.role !== 'cashier' && (
+                <div className="space-y-2">
+                  <Label>كلمة مرور قوية *</Label>
+                  <Input type="password" value={newUser.password}
+                    onChange={(e) => setNewUser((s) => ({ ...s, password: e.target.value }))}
+                    placeholder="10 حروف على الأقل، حروف وأرقام" autoComplete="new-password" />
+                </div>
+              )}
 
               {/* الصلاحية */}
               <div className="space-y-2">
@@ -348,7 +359,8 @@ export function UsersSection() {
                 disabled={
                   createMutation.isPending ||
                   !newUser.username ||
-                  !newUser.pin ||
+                  newUser.pin.length !== 6 ||
+                  (newUser.role !== 'cashier' && newUser.password.length < 10) ||
                   !newUser.name
                 }
               >
@@ -532,7 +544,7 @@ export function UsersSection() {
                             <div className="space-y-2 py-2">
 
                               <Label>
-                                PIN (4 أرقام بالضبط)
+                                PIN (6 أرقام بالضبط)
                               </Label>
 
                               <button
@@ -541,9 +553,9 @@ export function UsersSection() {
                                 onClick={() =>
                                   openNumericPad({
                                     value: pinValue,
-                                    title: 'PIN الجديد — 4 أرقام',
+                                    title: 'PIN الجديد — 6 أرقام',
                                     decimal: false,
-                                    maxLength: 4,
+                                    maxLength: 6,
                                     password: true,
                                     onCommit: setPinValue,
                                   })
@@ -551,7 +563,7 @@ export function UsersSection() {
                               >
                                 {pinValue
                                   ? '•'.repeat(pinValue.length)
-                                  : 'أدخل PIN من 4 أرقام'}
+                                  : 'أدخل PIN من 6 أرقام'}
                               </button>
 
                             </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { LoginSection } from './components/login-section'
+import { LoginSection, ChangeCredentialSection } from './components/login-section'
 import { SetupSection } from './components/setup-section'
 import { AppShell } from './components/app-shell'
 import { LicenseGate } from './components/license-gate'
@@ -22,7 +22,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
 }
 
 type View = 'loading' | 'setup' | 'login' | 'app'
-interface SessionUser extends User { role: 'admin'|'manager'|'cashier' }
+interface SessionUser extends User { role: 'admin'|'manager'|'cashier'; mustChangeCredential?: boolean; organizationSlug?: string; organizationShopCode?: string; shopCode?: string }
 
 export default function App() {
   const shopSlug = typeof window !== 'undefined'
@@ -43,7 +43,7 @@ function PosApp() {
       if (setupData.needsSetup) { setView('setup'); return }
       const res = await fetch('/api/auth/me')
       const data = await res.json()
-      if (res.ok && data.user) { setUser(data.user); setView('app') }
+      if (res.ok && data.user) { setUser({ ...data.user, organizationShopCode: data.organization?.shopCode }); setView('app') }
       else setView('login')
     } catch { setView('login') }
   }, [])
@@ -57,6 +57,7 @@ function PosApp() {
       {view === 'loading' ? <div className="min-h-screen flex items-center justify-center"><div className="size-8 animate-pulse rounded-full bg-primary/30" /></div>
       : view === 'setup' ? <SetupSection onSetupComplete={checkSession} />
       : (view === 'login' || !user) ? <LoginSection onLogin={checkSession} />
+      : user.mustChangeCredential ? <ChangeCredentialSection user={user} onDone={checkSession} />
       : <AppErrorBoundary><AppShell user={user} onLogout={async () => { try { await fetch('/api/auth/logout', { method: 'POST' }) } catch { /* clear locally anyway */ } finally { queryClient.clear(); setUser(null); setView('login') } }} /></AppErrorBoundary>}
     </LicenseGate>
   )

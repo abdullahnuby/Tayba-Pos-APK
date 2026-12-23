@@ -11,7 +11,7 @@ import { subscriptionView } from '@/lib/sellable'
 import { HonestNote, PanelCard, StateBadge } from './status-bits'
 
 interface ServerSubscription {
-  organization: { id: string; name: string; slug: string; status: string }
+  organization: { id: string; name: string; slug: string; shopCode?: string; status: string }
   subscription: {
     planCode: string; planName: string; status: string
     trialEndsAt: string | null; currentPeriodEnd: string | null
@@ -169,7 +169,8 @@ export function SubscriptionPanel({ role }: { role: string }) {
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="rounded-2xl border bg-card p-3 text-xs leading-5">
               <div className="text-sm font-black">{org.data.organization.name}</div>
-              <div className="text-muted-foreground">كود المتجر: <span dir="ltr" className="font-mono font-bold">{org.data.organization.slug}</span></div>
+              <div className="text-muted-foreground">كود المحل للدخول: <span dir="ltr" className="font-mono text-base font-black tracking-widest text-foreground">{org.data.organization.shopCode || '—'}</span></div>
+              <div className="text-muted-foreground">رابط المتجر: <span dir="ltr" className="font-mono font-bold">/shop/{org.data.organization.slug}</span></div>
               <div className="text-muted-foreground">الخطة: <b className="text-foreground">{sub.planName || sub.planCode}</b>{sub.monthlyPriceEgp ? ` — ${sub.monthlyPriceEgp} ج/شهر` : ''}</div>
               {sub.trialEndsAt && sub.status === 'trial' && <div className="text-muted-foreground">التجربة تنتهي {new Date(sub.trialEndsAt).toLocaleDateString('ar-EG')}</div>}
               {sub.currentPeriodEnd && sub.status !== 'trial' && <div className="text-muted-foreground">الفترة الحالية تنتهي {new Date(sub.currentPeriodEnd).toLocaleDateString('ar-EG')}</div>}

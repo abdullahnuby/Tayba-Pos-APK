@@ -12,6 +12,8 @@ let cookie = ''
 let branchId = ''
 let variantId = ''
 let customerId = ''
+let orgSlug = ''
+let orgShopCode = ''
 
 function wrap(pg: PGlite): Db {
   const self: Db = {
@@ -55,7 +57,7 @@ async function callRaw(p: string, host = 'kayan-pos.vercel.app') {
 
 beforeAll(async () => {
   const pg = new PGlite()
-  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql']) {
+  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql','0007_auth_hardening.sql','0008_drive_backup.sql','0009_online_order_delivered_at.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)
@@ -69,23 +71,34 @@ describe('cloud API', () => {
 
   it('setup creates admin + branch and sets httpOnly cookie', async () => {
     const r = await call('POST', '/api/auth/setup', {
-      username: 'abdullah', pin: '1234', name: 'عبدالله', storeName: 'طيبه ستور',
+      username: 'abdullah', pin: '135790', password: 'KayanTest2026', name: 'عبدالله', storeName: 'طيبه ستور', slug: 'tayba-test',
     }, false)
     expect(r.status).toBe(201)
     expect(r.data.user.role).toBe('admin')
     branchId = r.data.user.branch_id
+    orgSlug = r.data.organization.slug
+    orgShopCode = r.data.organization.shopCode
+    expect(orgShopCode).toMatch(/^T-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/)
     expect(cookie).toContain('tayba_session=')
     const again = await call('POST', '/api/auth/setup', {
-      username: 'x', pin: '1234', name: 'x', storeName: 'x',
+      username: 'x', pin: '135790', password: 'KayanTest2026', name: 'x', storeName: 'x',
     }, false)
     expect(again.status).toBe(409)
   })
 
   it('wrong PIN is rejected, right PIN logs in', async () => {
-    const bad = await call('POST', '/api/auth/login', { username: 'abdullah', pin: '9999' }, false)
+    const noSlug = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026' }, false)
+    expect(noSlug.status).toBe(400)
+    expect(noSlug.data.code).toBe('SHOP_CODE_REQUIRED')
+    const bad = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'WrongPass2026', organizationSlug: orgSlug }, false)
     expect(bad.status).toBe(401)
-    const good = await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234' }, false)
+    const pinOnly = await call('POST', '/api/auth/login', { username: 'abdullah', pin: '135790', organizationSlug: orgSlug }, false)
+    expect(pinOnly.status).toBe(401) // admin login is password-only now
+    const good = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgShopCode.toLowerCase() }, false)
     expect(good.status).toBe(200)
+    expect(good.data.user.shopCode).toBe(orgShopCode)
+    const wrongCode = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: 'T-ZZZZZZ' }, false)
+    expect(wrongCode.status).toBe(401)
   })
 
   it('creates catalog with branch stock', async () => {
@@ -108,7 +121,7 @@ describe('cloud API', () => {
       idempotencyKey: 'sale-1',
     })
     expect(noShift.status).toBe(409)
-    const shift = await call('POST', '/api/register-sessions', { openingFloat: 500, pin: '1234' })
+    const shift = await call('POST', '/api/register-sessions', { openingFloat: 500, pin: '135790' })
     expect(shift.status).toBe(201)
     const sale = await call('POST', '/api/sales', {
       items: [{ variantId, quantity: 2 }], paymentMethod: 'cash', paid: 1000,
@@ -382,16 +395,16 @@ describe('cloud API', () => {
 
   it('cashier cannot create products or big discounts', async () => {
     const cashier = await call('POST', '/api/users', {
-      username: 'cashier1', pin: '5555', name: 'كاشير', role: 'cashier', branchId,
+      username: 'cashier1', pin: '246810', name: 'كاشير', role: 'cashier', branchId,
     })
     expect(cashier.status).toBe(201)
     const adminCookie = cookie
-    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '5555' }, false)
+    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', organizationSlug: orgSlug }, false)
     expect((await call('GET','/api/customers/export.csv')).status).toBe(403)
     expect((await call('GET','/api/intelligence')).status).toBe(403)
     const cat = await call('POST', '/api/categories', { name: 'ممنوع' })
     expect(cat.status).toBe(403)
-    await call('POST', '/api/register-sessions', { openingFloat: 0, pin: '5555' })
+    await call('POST', '/api/register-sessions', { openingFloat: 0, pin: '246810' })
     const bigDiscount = await call('POST', '/api/sales', {
       items: [{ variantId, quantity: 1 }], paymentMethod: 'cash',
       discount: 100, paid: 250, idempotencyKey: 'sale-disc',
@@ -553,7 +566,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(partial.data.results.map((r: any) => r.status)).toEqual(['applied', 'rejected'])
     expect(await qtyMain()).toBe(0)
 
-    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '5555' }, false)
+    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', organizationSlug: orgSlug }, false)
     const cashierOverride = await call('POST', '/api/sync/sales-batch', {
       deviceId: 'dev-1',
       sales: [{ idempotencyKey: 'sync-7', paymentMethod: 'cash', allowNegativeStock: true,
@@ -699,7 +712,7 @@ describe('multi-tenant, branches, offline sync', () => {
   it('second tenant is fully isolated (same username/SKU/phone allowed)', async () => {
     const signup = await call('POST', '/api/auth/signup', {
       organizationName: 'متجر تاني', slug: 'tenant-b',
-      username: 'abdullah', pin: '1234', name: 'مالك تاني',
+      username: 'abdullah', pin: '135790', password: 'KayanTest2026', name: 'مالك تاني',
     }, false)
     expect(signup.status).toBe(201)
     expect(signup.data.subscription.status).toBe('trial')
@@ -751,11 +764,11 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(third.data.code).toBe('PLAN_LIMIT')
 
     // Same username + same PIN in two tenants: slug disambiguates login.
-    const ambiguous = await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234' }, false)
-    expect(ambiguous.status).toBe(409)
-    expect(ambiguous.data.code).toBe('ORGANIZATION_SLUG_REQUIRED')
+    const ambiguous = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026' }, false)
+    expect(ambiguous.status).toBe(400)
+    expect(ambiguous.data.code).toBe('SHOP_CODE_REQUIRED')
     const withSlug = await call('POST', '/api/auth/login',
-      { username: 'abdullah', pin: '1234', organizationSlug: 'tenant-b' }, false)
+      { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
     expect(withSlug.status).toBe(200)
     expect(withSlug.data.user.organizationSlug).toBe('tenant-b')
     cookieB = cookie
@@ -792,7 +805,7 @@ describe('multi-tenant, branches, offline sync', () => {
 
   it('manual InstaPay proof is reviewed and activated by platform admin only', async () => {
     // Tenant B (expired trial) submits transfer proof.
-    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: 'tenant-b' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
     const instructions = await call('GET', '/api/billing/instapay')
     expect(instructions.data.instructions.method).toBe('manual_instapay')
     expect(instructions.data.isPlatformAdmin).toBe(false)
@@ -815,7 +828,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect((await call('GET', '/api/subscription')).data.subscription.status).toBe('expired')
 
     // Platform admin (original legacy shop owner) approves -> active basic.
-    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: 'store-1' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'store-1' }, false)
       .catch(() => null)
     let org = await call('GET', '/api/organization')
     if (!org.data.isPlatformAdmin) {
@@ -827,7 +840,7 @@ describe('multi-tenant, branches, offline sync', () => {
         `SELECT o.slug FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
          WHERE s.plan_code = 'legacy' LIMIT 1`)
       await call('POST', '/api/auth/login',
-        { username: 'abdullah', pin: '1234', organizationSlug: rows[0].slug }, false)
+        { username: 'abdullah', password: 'KayanTest2026', organizationSlug: rows[0].slug }, false)
       org = await call('GET', '/api/organization')
     }
     expect(org.data.isPlatformAdmin).toBe(true)
@@ -841,7 +854,7 @@ describe('multi-tenant, branches, offline sync', () => {
       { action: 'approve' })
     expect(again.status).toBe(409)
 
-    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: 'tenant-b' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
     const sub = await call('GET', '/api/subscription')
     expect(sub.data.subscription.planCode).toBe('basic')
     expect(sub.data.subscription.status).toBe('active')
@@ -853,7 +866,7 @@ describe('multi-tenant, branches, offline sync', () => {
     const [{ slug }] = await db.query(
       `SELECT o.slug FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
        WHERE s.plan_code = 'legacy' LIMIT 1`)
-    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: slug }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: slug }, false)
     const save = await call('POST', '/api/store-settings', { settings: {
       onlineStoreEnabled: 'true', onlineDeliveryFee: '50', onlineFreeDeliveryAbove: '1000',
       onlineStoreTagline: 'ملابس بيتي ومفروشات',
@@ -915,6 +928,24 @@ describe('multi-tenant, branches, offline sync', () => {
     const shopRestocked = await call('GET', `/api/shop/${slug}`, undefined, false)
     expect(shopRestocked.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity).toBe(stockBefore)
 
+    // Executed order stays visible, labelled delivered with execution time.
+    const order2 = await call('POST', `/api/shop/${slug}/orders`,
+      { ...orderBody, idempotencyKey: 'web-order-delivered', items: [{ variantId, quantity: 1 }] }, false)
+    expect(order2.status).toBe(201)
+    for (const st of ['confirmed', 'preparing', 'ready']) {
+      expect((await call('PATCH', `/api/online-orders/${order2.data.id}`, { status: st })).data.status).toBe(st)
+    }
+    const delivered = await call('PATCH', `/api/online-orders/${order2.data.id}`, { status: 'delivered' })
+    expect(delivered.data.status).toBe('delivered')
+    expect(delivered.data.deliveredAt).toBeTruthy()
+    const defaultList = await call('GET', '/api/online-orders')
+    const inDefault = defaultList.data.items.find((o: any) => o.id === order2.data.id)
+    expect(inDefault).toBeTruthy()
+    expect(inDefault.status).toBe('delivered')
+    expect(inDefault.deliveredAt).toBeTruthy()
+    const deliveredList = await call('GET', '/api/online-orders?status=delivered')
+    expect(deliveredList.data.items.map((o: any) => o.id)).toContain(order2.data.id)
+
     // Customer joined the shop customer base once.
     const customers = await call('GET', '/api/customers?q=01009998877')
     expect(customers.data).toHaveLength(1)
@@ -971,7 +1002,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(missing.text).toContain('المتجر غير موجود')
 
     // Another tenant never sees this shop's orders.
-    await call('POST', '/api/auth/login', { username: 'abdullah', pin: '1234', organizationSlug: 'tenant-b' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
     const otherOrders = await call('GET', '/api/online-orders')
     expect(otherOrders.data.items.find((x: any) => x.id === order.data.id)).toBeUndefined()
     const otherShop = await call('GET', '/api/shop/tenant-b', undefined, false)
@@ -979,5 +1010,171 @@ describe('multi-tenant, branches, offline sync', () => {
     // A custom domain can belong to one shop only.
     const dupDomain = await call('POST', '/api/store-settings', { settings: { onlineStoreDomain: 'tayba-store.vercel.app' } })
     expect(dupDomain.status).toBe(409)
+  })
+
+  it('auth hardening: guessing locks, legacy PIN upgrades without lockout, shops stay isolated', async () => {
+    // Current session: tenant-b admin.
+    const legacy = await call('POST', '/api/users', {
+      username: 'legacy-admin', name: 'مدير قديم', role: 'admin',
+      password: 'LegacyPass2026', pin: '975310',
+    })
+    expect(legacy.status).toBe(201)
+    // Simulate a pre-migration account: no strong password, 4-digit-era PIN hash.
+    await db.query(
+      `UPDATE users SET password_hash = NULL, must_change_password = true
+        WHERE username = 'legacy-admin'`)
+    const legacyLogin = await call('POST', '/api/auth/login',
+      { username: 'legacy-admin', pin: '975310', organizationSlug: 'tenant-b' }, false)
+    expect(legacyLogin.status).toBe(200)
+    expect(legacyLogin.data.user.mustChangeCredential).toBe(true)
+    // Restricted session: shop data unreachable until upgrade.
+    const blocked = await call('GET', '/api/products')
+    expect(blocked.status).toBe(403)
+    expect(blocked.data.code).toBe('MUST_CHANGE_CREDENTIAL')
+    const upgraded = await call('POST', '/api/auth/change-credential', {
+      currentSecret: '975310', newPassword: 'BrandNewPass2026', newPin: '864209',
+    })
+    expect(upgraded.status).toBe(200)
+    expect((await call('GET', '/api/products')).status).toBe(200)
+    // Old PIN no longer logs the admin in; new password does, bound to the shop.
+    expect((await call('POST', '/api/auth/login',
+      { username: 'legacy-admin', pin: '975310', organizationSlug: 'tenant-b' }, false)).status).toBe(401)
+    expect((await call('POST', '/api/auth/login',
+      { username: 'legacy-admin', password: 'BrandNewPass2026', organizationSlug: 'tayba-test' }, false)).status).toBe(401)
+    expect((await call('POST', '/api/auth/login',
+      { username: 'legacy-admin', password: 'BrandNewPass2026', organizationSlug: 'tenant-b' }, false)).status).toBe(200)
+
+    // Cashier guessing: 5 wrong PINs lock the account, correct PIN is refused while locked.
+    const lockme = await call('POST', '/api/users', {
+      username: 'lockme', name: 'كاشير قفل', role: 'cashier', pin: '864209',
+    })
+    expect(lockme.status).toBe(201)
+    for (let i = 0; i < 5; i++) {
+      const wrong = await call('POST', '/api/auth/login',
+        { username: 'lockme', pin: '111111', organizationSlug: 'tenant-b' }, false)
+      expect(wrong.status).toBe(401)
+    }
+    const lockedOut = await call('POST', '/api/auth/login',
+      { username: 'lockme', pin: '864209', organizationSlug: 'tenant-b' }, false)
+    expect(lockedOut.status).toBe(429)
+    await db.query(`UPDATE users SET locked_until = now() - interval '1 minute' WHERE username = 'lockme'`)
+    await db.query(`DELETE FROM login_attempts`)
+    expect((await call('POST', '/api/auth/login',
+      { username: 'lockme', pin: '864209', organizationSlug: 'tenant-b' }, false)).status).toBe(200)
+    // Cashier of one shop cannot log into another shop.
+    expect((await call('POST', '/api/auth/login',
+      { username: 'lockme', pin: '864209', organizationSlug: 'tayba-test' }, false)).status).toBe(401)
+    // Weak credentials are refused at creation.
+    await call('POST', '/api/auth/login',
+      { username: 'legacy-admin', password: 'BrandNewPass2026', organizationSlug: 'tenant-b' }, false)
+    expect((await call('POST', '/api/users', {
+      username: 'weak-admin', name: 'ضعيف', role: 'admin', password: 'short1', pin: '864209',
+    })).status).toBe(400)
+    expect((await call('POST', '/api/users', {
+      username: 'weak-cashier', name: 'ضعيف', role: 'cashier', pin: '1234',
+    })).status).toBe(400)
+  })
+
+  it('random shop codes: same prefix shops differ, Arabic name falls back to K, login by code', async () => {
+    const mk = (organizationName: string, username: string) => call('POST', '/api/auth/signup', {
+      organizationName, username, pin: '135790', password: 'KayanTest2026', name: 'مالك',
+    }, false)
+    const a = await mk('Noor Store', 'noor-admin')
+    const b = await mk('Nour Fashion', 'nour-admin')
+    const c = await mk('محل النور', 'arabic-admin')
+    for (const r of [a, b, c]) expect(r.status).toBe(201)
+    const codeA = a.data.organization.shopCode
+    const codeB = b.data.organization.shopCode
+    const codeC = c.data.organization.shopCode
+    expect(codeA).toMatch(/^N-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/)
+    expect(codeB).toMatch(/^N-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/)
+    expect(codeC).toMatch(/^K-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/)
+    expect(new Set([codeA, codeB, codeC, orgShopCode]).size).toBe(4)
+    // Login by the random code, any letter case; another shop's code fails.
+    const login = await call('POST', '/api/auth/login',
+      { username: 'noor-admin', password: 'KayanTest2026', shopCode: codeA.toLowerCase() }, false)
+    expect(login.status).toBe(200)
+    expect(login.data.user.shopCode).toBe(codeA)
+    expect((await call('POST', '/api/auth/login',
+      { username: 'noor-admin', password: 'KayanTest2026', shopCode: codeB }, false)).status).toBe(401)
+    // Code is visible to the owner in the admin/organization summary.
+    const org = await call('GET', '/api/organization')
+    expect(org.data.organization.shopCode).toBe(codeA)
+    // Public store slug is untouched by the shop code.
+    expect(a.data.organization.slug).toBe('noor-store')
+  })
+
+  it('per-shop Google Drive: connect, encrypted token, backup of own data only, disconnect', async () => {
+    process.env.GOOGLE_OAUTH_CLIENT_ID = 'test-client'
+    process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'test-secret'
+    process.env.GOOGLE_OAUTH_REDIRECT_URI = 'https://kayan-pos.vercel.app/api/drive/callback'
+    process.env.DRIVE_TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+    process.env.CRON_SECRET = 'cron-test-secret'
+    const realFetch = globalThis.fetch
+    let uploaded = ''
+    globalThis.fetch = (async (url: any, init: any = {}) => {
+      const u = String(url)
+      const jsonRes = (obj: any) => new Response(JSON.stringify(obj), { headers: { 'Content-Type': 'application/json' } })
+      if (u.includes('oauth2.googleapis.com/token')) {
+        const body = String(init.body)
+        return jsonRes(body.includes('authorization_code')
+          ? { access_token: 'access-1', refresh_token: 'refresh-plain-secret' }
+          : { access_token: 'access-2' })
+      }
+      if (u.includes('userinfo')) return jsonRes({ email: 'owner@noor.example' })
+      if (u.includes('drive/v3/files?q=')) return jsonRes({ files: [] })
+      if (u.includes('drive/v3/files/folder-kayan') || u.includes('drive/v3/files/chosen-folder')) return jsonRes({ id: u.includes('chosen-folder') ? 'chosen-folder' : 'folder-kayan', name: 'نسخ المحل', mimeType: 'application/vnd.google-apps.folder', trashed: false })
+      if (u.endsWith('drive/v3/files')) return jsonRes({ id: 'folder-kayan' })
+      if (u.includes('upload/drive/v3/files')) { uploaded = String(init.body); return jsonRes({ id: 'file-1', name: 'backup.json' }) }
+      if (u.includes('oauth2.googleapis.com/revoke')) return jsonRes({})
+      throw new Error('unexpected fetch ' + u)
+    }) as any
+    try {
+      // Noor admin from the shop-code test is logged in (cookie from login).
+      const status0 = await call('GET', '/api/drive/status')
+      expect(status0.data).toMatchObject({ configured: true, connected: false })
+      const connect = await call('POST', '/api/drive/connect')
+      expect(connect.status).toBe(200)
+      const authUrl = new URL(connect.data.url)
+      expect(authUrl.searchParams.get('scope')).toContain('drive.file')
+      const state = authUrl.searchParams.get('state')
+      const cb = await handleRequest(db, new Request(
+        `http://test/api/drive/callback?code=auth-code&state=${state}`))
+      expect(cb.status).toBe(302)
+      expect(cb.headers.get('location')).toContain('drive=connected')
+      const status1 = await call('GET', '/api/drive/status')
+      expect(status1.data.connected).toBe(true)
+      expect(status1.data.connection.email).toBe('owner@noor.example')
+      // Refresh token is encrypted at rest, never plaintext.
+      const rows = await db.query('SELECT refresh_token_encrypted FROM drive_connections')
+      expect(rows).toHaveLength(1)
+      expect(rows[0].refresh_token_encrypted).not.toContain('refresh-plain-secret')
+      // Owner can choose a specific folder in their Drive.
+      const chosen = await call('POST', '/api/drive/folder', { folderId: 'chosen-folder', folderName: 'نسخ المحل' })
+      expect(chosen.status).toBe(200)
+      expect((await call('GET', '/api/drive/status')).data.connection.folderName).toBe('نسخ المحل')
+      // Backup now: uploads this shop only (Noor), not Tayba/tenant data.
+      const backup = await call('POST', '/api/drive/backup-now')
+      expect(backup.status, JSON.stringify(backup.data)).toBe(200)
+      expect(backup.data.fileName).toMatch(/^kayan-N-[A-Z2-9]{6}-/)
+      expect(uploaded).toContain('Noor Store')
+      expect(uploaded).not.toContain('بيجامة قطيفة')
+      expect(uploaded).not.toContain('pin_hash')
+      expect(uploaded).not.toContain('refresh-plain-secret')
+      const status2 = await call('GET', '/api/drive/status')
+      expect(status2.data.connection.lastBackupStatus).toBe('completed')
+      // Daily cron requires the secret and skips shops already backed up today.
+      const noSecret = await handleRequest(db, new Request('http://test/api/cron/drive-backups'))
+      expect(noSecret.status).toBe(401)
+      const cron = await handleRequest(db, new Request('http://test/api/cron/drive-backups',
+        { headers: { authorization: 'Bearer cron-test-secret' } }))
+      expect(cron.status).toBe(200)
+      expect((await cron.json()).due).toBe(0)
+      // Disconnect removes the connection.
+      expect((await call('DELETE', '/api/drive/connect')).status).toBe(200)
+      expect((await call('GET', '/api/drive/status')).data.connected).toBe(false)
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 })
