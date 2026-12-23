@@ -38,6 +38,8 @@ export interface LabelCalibration {
   offsetYMm: number
   /** 1 = current type sizes. */
   fontScale: number
+  /** Scales the whole label content (text + bars + spacing), 1 = 100%. */
+  contentScale: number
   barcodeHeightMm: number
 }
 
@@ -51,35 +53,100 @@ const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
 }
 
+
+export interface LabelPrinterPreset {
+  id: string
+  name: string
+  description: string
+  profileName: string
+  calibration: LabelCalibration
+}
+
+/**
+ * Ready preset for Abdullah's Xprinter XP-233B on a 50×30 roll.
+ * The driver only offers USER / 2x4 and USER ended up defined swapped
+ * (1.18×1.97 in = 30×50 mm portrait). Sending a 50×30 landscape page
+ * against that portrait paper made Chrome/driver rotate and shrink the
+ * label to a tiny strip in the middle of the sticker (seen 2026-12-23).
+ * So the preset sends a page that matches the driver paper exactly —
+ * 30×50 mm — and rotates the readable 50×30 content 90° inside it.
+ * No printer-driver edit needed; in Chrome pick USER, margins None,
+ * scale 100%. If the sticker comes out upside down use rotation 270.
+ */
+export const XP233B_50X30_PRESET: LabelPrinterPreset = {
+  id: 'xp233b-50x30-user',
+  name: 'XP-233B — ملصق 50×30 (جاهز)',
+  description: 'ورق USER بالعكس 30×50 · دوران 90° · محتوى 100% — من غير تعديل في الطابعة',
+  profileName: 'XP-233B 50x30',
+  calibration: {
+    rotation: 90, widthMm: 30, heightMm: 50,
+    marginXMm: 2, marginYMm: 1, offsetXMm: 0, offsetYMm: 0,
+    fontScale: 1.05, contentScale: 1, barcodeHeightMm: 8.5,
+  },
+}
+
+export function labelPrinterPresets(labelSize: LabelSizeId): LabelPrinterPreset[] {
+  if (labelSize !== '50x30') return []
+  return [
+    XP233B_50X30_PRESET,
+    {
+      id: 'xp233b-50x30-flipped', name: 'XP-233B — لو طالع مقلوب',
+      description: 'نفس البريسيت بدوران 270° لو الملصق طلع رأسًا على عقب',
+      profileName: 'XP-233B 50x30',
+      calibration: { ...XP233B_50X30_PRESET.calibration, rotation: 270 },
+    },
+    {
+      id: 'generic-50x30-landscape', name: 'طابعة تانية — 50×30 بالعرض',
+      description: 'صفحة 50×30 دوران 0° للطابعات اللي عارضة المقاس صح',
+      profileName: 'الطابعة الافتراضية',
+      calibration: {
+        rotation: 0, widthMm: 50, heightMm: 30,
+        marginXMm: 2, marginYMm: 1, offsetXMm: 0, offsetYMm: 0,
+        fontScale: 1.05, contentScale: 1, barcodeHeightMm: 8.5,
+      },
+    },
+  ]
+}
+
+/** Match a detected/typed printer name to a ready preset, if we know it. */
+export function presetForPrinterName(name: string | null | undefined, labelSize: LabelSizeId): LabelPrinterPreset | null {
+  const n = String(name || '').toLowerCase()
+  if (!n) return null
+  if (/xp[- ]?233|xprinter|xp[- ]?2/.test(n)) return labelPrinterPresets(labelSize)[0] || null
+  return null
+}
+
 export function defaultLabelCalibration(labelSize: LabelSizeId): LabelCalibration {
   const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[1]
-  const standard = size.id === '50x30'
+  if (size.id === '50x30') return { ...XP233B_50X30_PRESET.calibration }
   return {
     rotation: 0,
     widthMm: size.w || 50,
     heightMm: size.h || 30,
-    marginXMm: standard ? 3 : 2.5,
-    marginYMm: standard ? 1.2 : 1,
+    marginXMm: 2.5,
+    marginYMm: 1,
     offsetXMm: 0,
     offsetYMm: 0,
     fontScale: 1,
-    barcodeHeightMm: size.h >= 40 ? 12 : size.h <= 25 && size.h > 0 ? 7 : 7.5,
+    contentScale: 1,
+    barcodeHeightMm: size.h >= 40 ? 12 : 7,
   }
 }
 
 export function normalizeLabelCalibration(raw: unknown, labelSize: LabelSizeId): LabelCalibration {
   const d = defaultLabelCalibration(labelSize)
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const rotation = [0, 90, 180, 270].includes(Number(r.rotation)) ? (Number(r.rotation) as LabelCalibration['rotation']) : 0
+  const rotation = [0, 90, 180, 270].includes(Number(r.rotation)) ? (Number(r.rotation) as LabelCalibration['rotation']) : d.rotation
   return {
     rotation,
     widthMm: clampNum(r.widthMm, 15, 120, d.widthMm),
     heightMm: clampNum(r.heightMm, 10, 120, d.heightMm),
     marginXMm: clampNum(r.marginXMm, 0, 12, d.marginXMm),
     marginYMm: clampNum(r.marginYMm, 0, 12, d.marginYMm),
-    offsetXMm: clampNum(r.offsetXMm, -20, 20, 0),
-    offsetYMm: clampNum(r.offsetYMm, -20, 20, 0),
-    fontScale: clampNum(r.fontScale, 0.6, 1.6, 1),
+    offsetXMm: clampNum(r.offsetXMm, -20, 20, d.offsetXMm),
+    offsetYMm: clampNum(r.offsetYMm, -20, 20, d.offsetYMm),
+    fontScale: clampNum(r.fontScale, 0.6, 1.6, d.fontScale),
+    contentScale: clampNum(r.contentScale, 0.5, 1.8, d.contentScale),
     barcodeHeightMm: clampNum(r.barcodeHeightMm, 3, 30, d.barcodeHeightMm),
   }
 }
@@ -255,7 +322,7 @@ function barcodeSymbol(rawCode: string | null | undefined, id: string) {
   }
 }
 
-export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: LabelSizeId, calibration?: Partial<LabelCalibration> | null) {
+export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: LabelSizeId, calibration?: Partial<LabelCalibration> | null, options?: { testPattern?: boolean }) {
   const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[1]
   const printable = items
     .map(item => ({ ...item, copies: wholeLabelCopies(item.copies) }))
@@ -267,7 +334,7 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   const symbols = printable.map((item, index) => barcodeSymbol(item.barcode, `barcode-${index}`))
   const defs = `<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><defs>${symbols.map(symbol => `<symbol id="${symbol.id}" viewBox="${symbol.viewBox}">${symbol.content}</symbol>`).join('')}</defs></svg>`
   const labels = printable.flatMap((item, index) => Array.from({ length: item.copies }).map(() => `
-      <div class="label"><div class="label-inner">
+      <div class="label"><div class="label-inner">${options?.testPattern ? '<div class="test-frame"></div><div class="test-top">▲ أعلى الملصق</div>' : '' }
         <div class="name">${escapeHtml(item.productName)}</div>
         <div class="meta">${escapeHtml(item.size || 'مقاس عام')}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
         <div class="bars"><svg xmlns="http://www.w3.org/2000/svg" viewBox="${symbols[index].viewBox}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="باركود ${escapeHtml(normalizeBarcode(item.barcode))}"><use href="#${symbols[index].id}"/></svg></div>
@@ -303,5 +370,5 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   const contentW = swapped ? cal.heightMm : cal.widthMm
   const contentH = swapped ? cal.widthMm : cal.heightMm
   const padding = `${mm(cal.marginYMm)}mm ${mm(cal.marginXMm)}mm`
-  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg);padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}</style></head><body>${defs}${labels}</body></html>`
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}.test-top{position:absolute;top:0.8mm;left:0;right:0;font-size:6px;font-weight:800}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}</style></head><body>${defs}${labels}</body></html>`
 }

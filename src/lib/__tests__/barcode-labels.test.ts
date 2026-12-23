@@ -30,6 +30,9 @@ import {
   normalizeBarcode,
   normalizeLabelCalibration,
   parseLabelCalibrationProfiles,
+  labelPrinterPresets,
+  presetForPrinterName,
+  XP233B_50X30_PRESET,
   validEAN13,
   validUPCA,
   wholeLabelCopies,
@@ -84,21 +87,21 @@ describe('barcode label quantities', () => {
   it('keeps every roll label on its own page without blank labels or clipping', () => {
     for (const size of LABEL_SIZES.filter(x => x.id !== 'a4')) {
       const html = buildBarcodeLabelsHtml([item(3)], size.id)
-      // Page is exactly the physical label, with no printer margins added.
-      expect(html).toContain(`@page{size:${size.w}mm ${size.h}mm;margin:0}`)
+      // Page matches the driver paper (XP-233B USER is swapped 30×50 for
+      // the 50×30 roll), with no printer margins added.
+      const page = size.id === '50x30' ? { w: 30, h: 50 } : size
+      expect(html).toContain(`@page{size:${page.w}mm ${page.h}mm;margin:0}`)
       expect(html).toContain('html,body{margin:0;padding:0}')
-      // Label box is a hair smaller than the page in both directions so
-      // rounding cannot overflow onto a blank label between stickers.
+      // Content box is the readable label, a hair smaller so rounding
+      // cannot overflow onto a blank label between stickers.
       expect(html).toContain(`width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm)`)
-      expect(html).not.toContain(`width:${size.w}mm;`)
-      expect(html).not.toContain(`height:${size.h}mm;`)
       expect(html).toContain('break-inside:avoid')
       expect(html).toContain('break-after:page')
       expect(html).toContain('.label:last-child{break-after:auto;page-break-after:auto}')
       expect(html.match(/class="label"/g)).toHaveLength(3)
       // Content stays inside safe margins instead of touching the edges.
       // 50×30 gets wider margins: it printed too big on the XP-233B roll.
-      expect(html).toContain(size.id === '50x30' ? 'padding:1.2mm 3mm' : 'padding:1mm 2.5mm')
+      expect(html).toContain(size.id === '50x30' ? 'padding:1mm 2mm' : 'padding:1mm 2.5mm')
       // The page box is anchored top-left (LTR) so a driver paper wider
       // than the label cannot push the label flush to the right edge and
       // crop it; the Arabic text inside the label stays RTL.
@@ -124,11 +127,14 @@ describe('barcode label quantities', () => {
     const html = buildBarcodeLabelsHtml([item(1)], '50x30')
     // Smaller type and bars than the old 10px/9mm/11px layout that crowded
     // the sticker and clipped the digits under the bars.
-    expect(html).toContain('.name{font-weight:800;font-size:9px')
-    expect(html).toContain('.meta{font-size:7px')
+    // Default 50×30 is the XP-233B ready preset: 30×50 page, rotated 90°.
+    expect(html).toContain('@page{size:30mm 50mm;margin:0}')
+    expect(html).toContain('rotate(90deg) scale(1)')
+    expect(html).toContain('.name{font-weight:800;font-size:9.5px')
+    expect(html).toContain('.meta{font-size:7.4px')
     expect(html).toContain('.bars{margin:.3mm 1.5mm}')
-    expect(html).toContain('.bars svg{width:100%;height:7.5mm')
-    expect(html).toContain('.price{font-weight:800;font-size:10px')
+    expect(html).toContain('.bars svg{width:100%;height:8.5mm')
+    expect(html).toContain('.price{font-weight:800;font-size:10.5px')
     // Digits sit inside the SVG viewBox, not on its bottom edge.
     expect(html).toContain('height="34"')
     expect(html).toContain('y="42"')
@@ -199,11 +205,11 @@ describe('in-app label calibration', () => {
 
   it('clamps wild calibration values and defaults per size', () => {
     const cal = normalizeLabelCalibration({ rotation: 45, widthMm: 999, offsetXMm: -99, fontScale: 9 }, '50x30')
-    expect(cal.rotation).toBe(0)
+    expect(cal.rotation).toBe(90) // invalid -> XP-233B preset default
     expect(cal.widthMm).toBe(120)
     expect(cal.offsetXMm).toBe(-20)
     expect(cal.fontScale).toBe(1.6)
-    expect(defaultLabelCalibration('50x30')).toMatchObject({ widthMm: 50, heightMm: 30, barcodeHeightMm: 7.5 })
+    expect(defaultLabelCalibration('50x30')).toMatchObject({ rotation: 90, widthMm: 30, heightMm: 50, barcodeHeightMm: 8.5, contentScale: 1 })
   })
 
   it('parses saved per-printer profiles and picks the active one', () => {
@@ -215,5 +221,28 @@ describe('in-app label calibration', () => {
     expect(parsed.active).toBe('XP-233B')
     expect(activeLabelCalibration(raw, '50x30').rotation).toBe(270)
     expect(parseLabelCalibrationProfiles('مش JSON', '50x30').active).toBe('الطابعة الافتراضية')
+  })
+})
+
+describe('XP-233B ready preset + printer detection', () => {
+  it('matches the swapped USER paper so Chrome does not shrink/rotate', () => {
+    expect(XP233B_50X30_PRESET.calibration).toMatchObject({ rotation: 90, widthMm: 30, heightMm: 50, contentScale: 1 })
+    const html = buildBarcodeLabelsHtml([item(1)], '50x30', XP233B_50X30_PRESET.calibration, { testPattern: true })
+    expect(html).toContain('@page{size:30mm 50mm;margin:0}')
+    expect(html).toContain('width:calc(50mm - 0.4mm);height:calc(30mm - 0.4mm)')
+    expect(html).toContain('test-frame')
+    expect(html).toContain('أعلى الملصق')
+  })
+  it('content scale enlarges the whole label, clamped', () => {
+    const html = buildBarcodeLabelsHtml([item(1)], '50x30', { contentScale: 1.25 })
+    expect(html).toContain('scale(1.25)')
+    expect(normalizeLabelCalibration({ contentScale: 9 }, '50x30').contentScale).toBe(1.8)
+  })
+  it('recognizes XP-233B by name and stays honest for unknown printers', () => {
+    expect(presetForPrinterName('Xprinter XP-233B', '50x30')?.id).toBe('xp233b-50x30-user')
+    expect(presetForPrinterName('HP LaserJet', '50x30')).toBeNull()
+    expect(presetForPrinterName('', '50x30')).toBeNull()
+    expect(labelPrinterPresets('50x30')).toHaveLength(3)
+    expect(labelPrinterPresets('38x25')).toHaveLength(0)
   })
 })

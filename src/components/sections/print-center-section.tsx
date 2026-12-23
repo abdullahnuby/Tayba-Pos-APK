@@ -106,7 +106,7 @@ export function PrintCenterSection() {
   const calibrationSample: BarcodeLabelItem = labelItems[0] || { productName: 'دفاية رجالي مونتاليزا', sku: 'TAY-20261010-0006-D2', barcode: '2010000000236', size: 'XL', color: null, sellPrice: 590, copies: 1 }
   const openTestLabelPreview = () => setPreview({
     title: 'ملصق اختبار واحد — تظبيط الباركود',
-    html: buildBarcodeLabelsHtml([{ ...calibrationSample, copies: 1 }], labelSize, calibration),
+    html: buildBarcodeLabelsHtml([{ ...calibrationSample, copies: 1 }], labelSize, calibration, { testPattern: true }),
     hint: labelPrintHint(labelSize),
   })
   const saveCalibration = async (profileName: string) => {
@@ -144,6 +144,7 @@ export function PrintCenterSection() {
       <div className="no-print">
         <LabelCalibrationPanel
           calibration={calibration}
+          labelSize={labelSize}
           onChange={cal => { setCalibration(cal); setCalibrationTouched(true); setCalibrationMessage('') }}
           profiles={calibrationProfiles?.profiles || { 'الطابعة الافتراضية': calibration }}
           activeProfile={calibrationProfiles?.active || 'الطابعة الافتراضية'}
