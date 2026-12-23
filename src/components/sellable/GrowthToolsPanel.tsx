@@ -19,7 +19,8 @@ import {
   buildMorningBrief, buildSupplierStatement, catalogImportPayload,
   catalogRowsFromInvoiceText, catalogRowsFromSheet, dataHealthChecks,
   flattenExistingVariants, offerPrice, previewCatalog, priceImpact,
-  renderWhatsappTemplate, suggestSellPrice, whatsappQueueCsv, whatsappSegment,
+  addDaysISO, cairoDateString, cairoDayOf, renderWhatsappTemplate, suggestSellPrice,
+  whatsappQueueCsv, whatsappSegment,
   type CatalogDraftRow, type HealthIssue, type SegmentKind,
 } from '@/lib/growth-tools'
 import { HonestNote, PanelCard, StateBadge } from './status-bits'
@@ -31,6 +32,24 @@ async function fetchJson(url: string) {
   return j
 }
 const itemsOf = (j: any): any[] => (Array.isArray(j) ? j : Array.isArray(j?.items) ? j.items : [])
+
+/** Page through ALL customers (item 19) instead of silently stopping at
+ *  the first 1000 — WhatsApp segments must see the whole base. */
+async function fetchAllCustomers(): Promise<any[]> {
+  const pageSize = 500
+  const all: any[] = []
+  for (let page = 1; page <= 40; page++) {
+    const r = await fetch(`/api/customers?page=${page}&pageSize=${pageSize}`)
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(j.error || 'تعذر تحميل العملاء')
+    const items = itemsOf(j)
+    all.push(...items)
+    const total = Number(r.headers.get('x-total-count') || 0)
+    if (items.length < pageSize || (total > 0 && all.length >= total)) break
+    if (page === 40) throw new Error('قاعدة العملاء أكبر من حد التحميل — الشريحة مش كاملة')
+  }
+  return all
+}
 
 function downloadText(text: string, filename: string, type = 'text/csv;charset=utf-8') {
   const url = URL.createObjectURL(new Blob([text], { type }))
@@ -52,11 +71,12 @@ type TabKey = typeof TABS[number]['key']
 
 export function GrowthToolsPanel() {
   const [tab, setTab] = useState<TabKey>('catalog')
-  const products = useQuery({ queryKey: ['products'], queryFn: () => fetchJson('/api/products?pageSize=1000').then(itemsOf), retry: false })
-  const customers = useQuery({ queryKey: ['customers', 'growth'], queryFn: () => fetchJson('/api/customers').then(itemsOf), retry: false })
+  const products = useQuery({ queryKey: ['products'], queryFn: async () => (await (await import('@/lib/pagination')).fetchAllPages('/api/products', { pageSize: 500 })).items, retry: false })
+  const customers = useQuery({ queryKey: ['customers', 'growth'], queryFn: fetchAllCustomers, retry: false })
   const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => fetchJson('/api/suppliers').then(itemsOf), retry: false })
-  const purchases = useQuery({ queryKey: ['purchases'], queryFn: () => fetchJson('/api/purchases?pageSize=200').then(itemsOf), retry: false })
-  const sales = useQuery({ queryKey: ['sales', 'growth'], queryFn: () => fetchJson('/api/sales?status=completed&pageSize=500').then(itemsOf), retry: false })
+  const purchases = useQuery({ queryKey: ['purchases'], queryFn: async () => (await (await import('@/lib/pagination')).fetchAllPages('/api/purchases', { pageSize: 500 })).items, retry: false })
+  const yesterday = addDaysISO(cairoDateString(), -1)
+  const sales = useQuery({ queryKey: ['sales', 'growth', yesterday], queryFn: () => fetchJson(`/api/sales?status=completed&from=${yesterday}&to=${yesterday}&pageSize=1000`).then(itemsOf), retry: false })
   const intelligence = useQuery({ queryKey: ['intelligence', 60], queryFn: () => fetchJson('/api/intelligence?stagnantDays=60'), retry: false })
   const settings = useQuery<Record<string, string>>({ queryKey: ['store-settings'], queryFn: () => fetchJson('/api/store-settings').catch(() => ({})), retry: false })
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => fetchJson('/api/categories').then(itemsOf).catch(() => []), retry: false })
@@ -95,7 +115,8 @@ export function GrowthToolsPanel() {
           {tab === 'tour' && <SampleTour />}
           {tab === 'health' && <HealthChecks products={data.products} customers={data.customers} />}
           {tab === 'price' && <PriceImpactTool products={data.products} />}
-          {tab === 'morning' && <MorningBriefTool sales={data.sales} intelligence={data.intelligence} suppliers={data.suppliers} purchases={data.purchases} />}
+          {tab === 'morning' && <MorningBriefTool sales={data.sales} intelligence={data.intelligence} suppliers={data.suppliers} purchases={data.purchases}
+            loadError={sales.isError || suppliers.isError || purchases.isError} />}
           {tab === 'whatsapp' && <WhatsappTool customers={data.customers} storeName={data.settings.storeName || 'المحل'} />}
           {tab === 'supplier' && <SupplierTool suppliers={data.suppliers} purchases={data.purchases} />}
         </>
@@ -631,7 +652,7 @@ function PriceImpactTool({ products }: { products: any[] }) {
 }
 
 // ---------------------------------------------------------------------------
-function MorningBriefTool({ sales, intelligence, suppliers, purchases }: { sales: any[]; intelligence: any; suppliers: any[]; purchases: any[] }) {
+function MorningBriefTool({ sales, intelligence, suppliers, purchases, loadError }: { sales: any[]; intelligence: any; suppliers: any[]; purchases: any[]; loadError?: boolean }) {
   const setSection = useAppStore(s => s.setSection)
   const [termsDays, setTermsDays] = useState(() => Number(localStorage.getItem('kayan-supplier-terms-days') || 14))
   const dues = useMemo(() => suppliers.flatMap((s: any) => {
@@ -642,16 +663,13 @@ function MorningBriefTool({ sales, intelligence, suppliers, purchases }: { sales
     // balance per invoice is approximated from the invoice paid field so the
     // brief stays one screen. The full FIFO statement is in «كشف مورد».
     return own
-      .filter((p: any) => (!p.status || p.status === 'completed') && Number(p.total || 0) > Number(p.paid || 0))
+      .filter((p: any) => (!p.status || p.status === 'completed')
+        && Number(p.remaining ?? (Number(p.total || 0) - Number(p.returnedAmount || 0) - Number(p.paid || 0))) > 0)
       .map((p: any) => ({
         supplierName: String(s.name || ''),
-        amount: Number(p.total || 0) - Number(p.paid || 0),
-        dueDate: (() => {
-          const day = String(p.date || p.createdAt || p.created_at || '').slice(0, 10)
-          const d = new Date(`${day}T12:00:00Z`)
-          d.setUTCDate(d.getUTCDate() + termsDays)
-          return d.toISOString().slice(0, 10)
-        })(),
+        amount: Number(p.remaining ?? (Number(p.total || 0) - Number(p.returnedAmount || 0) - Number(p.paid || 0))),
+        dueDate: p.dueDate ? String(p.dueDate).slice(0, 10)
+          : addDaysISO(cairoDayOf(p.date || p.createdAt || p.created_at), termsDays),
       }))
   }), [suppliers, purchases, termsDays])
   const brief = useMemo(
@@ -659,10 +677,13 @@ function MorningBriefTool({ sales, intelligence, suppliers, purchases }: { sales
     [sales, intelligence, dues],
   )
 
+  if (loadError) {
+    return <HonestNote>تعذر تحميل أرقام التنبيه الصباحي — مش هنعرض أصفار بدل أرقام حقيقية. حدّث الصفحة وحاول تاني.</HonestNote>
+  }
   return (
     <div className="space-y-3">
       <div className="rounded-3xl border border-[#cbd8ea] bg-[#eef3fb] p-4">
-        <div className="flex items-center gap-2 text-sm font-black text-[#0b2a5b]"><Sunrise className="size-5" /> صباح الخير — ملخص محلك</div>
+        <div className="flex items-center gap-2 text-sm font-black text-[#0b2a5b]"><Sunrise className="size-5" /> صباح الخير — ملخص محلك{brief.branchName ? ` (فرع ${brief.branchName})` : ''}</div>
         <p className="mt-1 text-base font-black leading-7">{brief.headline}</p>
         <label className="mt-2 flex items-center gap-2 text-[11px] font-black text-muted-foreground">
           مهلة سداد الموردين
@@ -676,9 +697,9 @@ function MorningBriefTool({ sales, intelligence, suppliers, purchases }: { sales
         </label>
       </div>
       <div className="grid gap-2 md:grid-cols-2">
-        <BriefList title="قرب ينفد" empty="مفيش أصناف قربت تنفد." rows={brief.lowStock.map(x => [`${x.name}`, `${x.quantity} قطعة${x.coverageDays != null ? ` · تكفي ${x.coverageDays} يوم` : ''}`])} />
-        <BriefList title="عملاء سألوا — اشتري اللي بيطلبوه" empty="مفيش طلبات مسجلة." rows={brief.requested.map(x => [x.query, `${x.requests} مرة`])} />
-        <BriefList title="واقف — ما تعيدش شراه" empty="مفيش مخزون واقف ظاهر." rows={brief.stagnant.map(x => [x.name, `${x.quantity} قطعة · ${formatEGP(x.tiedValue)} ج.م محبوسة`])} />
+        <BriefList title={`قرب ينفد${brief.lowStockTotal > brief.lowStock.length ? ` (${brief.lowStockTotal})` : ''}`} empty="مفيش أصناف قربت تنفد." rows={brief.lowStock.map(x => [`${x.name}`, `${x.quantity} قطعة${x.coverageDays != null ? ` · تكفي ${x.coverageDays} يوم` : ''}`])} />
+        <BriefList title="عملاء سألوا — اشتري اللي بيطلبوه" empty="مفيش طلبات مسجلة." rows={brief.requested.map(x => [x.query, `${x.requests} مرة${x.customers.find(c => c.phone) ? ` · ${x.customers.find(c => c.phone)!.phone}` : ''}`])} />
+        <BriefList title={`واقف — ما تعيدش شراه${brief.stagnantTotal > brief.stagnant.length ? ` (${brief.stagnantTotal})` : ''}`} empty="مفيش مخزون واقف ظاهر." rows={brief.stagnant.map(x => [x.name, `${x.quantity} قطعة · ${formatEGP(x.tiedValue)} ج.م محبوسة`])} />
         <BriefList title="اقتراح إعادة شراء" empty="مفيش اقتراحات شراء دلوقتي." rows={brief.reorderSuppliers.map(x => [x.supplierName, `${x.items} صنف · حوالي ${formatEGP(x.estimatedCost)} ج.م`])} />
       </div>
       {brief.supplierDueSoon.length > 0 && (
@@ -767,7 +788,7 @@ function WhatsappTool({ customers, storeName }: { customers: any[]; storeName: s
       <Textarea value={template} onChange={e => setTemplate(e.target.value)} rows={3} className="rounded-2xl text-sm" aria-label="نص رسالة الواتساب" />
       <p className="text-[11px] text-muted-foreground">استخدم {'{name}'} لاسم العميل و{'{store}'} لاسم المحل. مثال: {queue[0]?.message || '—'}</p>
       <div className="rounded-2xl border bg-card p-3">
-        <div className="text-sm font-black">الشريحة: {audience.length} عميل موافق</div>
+        <div className="text-sm font-black">الشريحة: {audience.length} عميل موافق (من {customers.length} عميل في القاعدة كلها — أرقام موبايل سليمة بس ومن غير تكرار)</div>
         <div className="mt-2 max-h-44 space-y-1.5 overflow-y-auto">
           {audience.slice(0, 30).map(c => (
             <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl bg-muted/60 px-2.5 py-1.5 text-xs">

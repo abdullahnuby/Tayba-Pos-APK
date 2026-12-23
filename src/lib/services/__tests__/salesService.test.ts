@@ -120,3 +120,60 @@ describe('voidSale', () => {
     expect(customer.balance).toBe(0) // debt reversed
   })
 })
+
+describe('completeSale — split / partial payment', () => {
+  it('records allocations, drawer cash only, and the remainder on the customer', async () => {
+    const { db, variantId, userId, sessionId } = await seedBasics()
+    const customerId = uuid()
+    run(db, `INSERT INTO customers(id,name,balance) VALUES(?,?,0)`, [customerId, 'عميل تجريبي'])
+
+    const result = await completeSale({
+      userId, registerSessionId: sessionId, customerId,
+      cart: [{ variantId, quantity: 10, price: 20 } as any],
+      discount: 0, paid: 150, paymentMethod: 'card', role: 'cashier',
+      payments: [{ method: 'cash', amount: 50 }, { method: 'card', amount: 100 }],
+    })
+
+    expect(result.total).toBe(200)
+    expect(result.paid).toBe(150)
+    expect(result.paymentMethod).toBe('card')
+    expect(result.payments).toEqual([
+      { method: 'card', amount: 100 },
+      { method: 'cash', amount: 50 },
+    ])
+    const customer = query<any>(db, 'SELECT balance FROM customers WHERE id=?', [customerId])[0]
+    expect(customer.balance).toBe(50)
+    const cash = query<any>(db, "SELECT COALESCE(SUM(amount_in),0) amount FROM cash_ledger WHERE entry_type='SALE'")[0]
+    expect(cash.amount).toBe(50) // only the cash portion entered the drawer
+  })
+
+  it('rejects partial payment without a customer and card overpayment', async () => {
+    const { variantId, userId, sessionId } = await seedBasics()
+    await expect(completeSale({
+      userId, registerSessionId: sessionId,
+      cart: [{ variantId, quantity: 5, price: 20 } as any],
+      discount: 0, paid: 40, paymentMethod: 'cash', role: 'cashier',
+      payments: [{ method: 'cash', amount: 40 }],
+    })).rejects.toThrow(/الدفع الجزئي/)
+    await expect(completeSale({
+      userId, registerSessionId: sessionId,
+      cart: [{ variantId, quantity: 5, price: 20 } as any],
+      discount: 0, paid: 120, paymentMethod: 'card', role: 'cashier',
+      payments: [{ method: 'card', amount: 120 }],
+    })).rejects.toThrow(/أكبر من إجمالي/)
+  })
+
+  it('stock is shared across units of the same variant', async () => {
+    const { db, variantId, userId, sessionId } = await seedBasics()
+    run(db, 'UPDATE product_variants SET quantity=13 WHERE id=?', [variantId])
+    await expect(completeSale({
+      userId, registerSessionId: sessionId,
+      cart: [
+        { variantId, quantity: 12, price: 83.33, unit: 'dozen', factor: 12, lineTotalCents: 100000 } as any,
+        { variantId, quantity: 6, price: 90, unit: 'half_dozen', factor: 6, lineTotalCents: 54000 } as any,
+      ],
+      discount: 0, paid: 1540, paymentMethod: 'cash', role: 'manager',
+      payments: [{ method: 'cash', amount: 1540 }],
+    })).rejects.toThrow(/المخزون غير كافٍ/)
+  })
+})

@@ -1,10 +1,33 @@
 import { describe, expect, it } from 'vitest'
+import { BinaryBitmap, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } from '@zxing/library'
+
+/** Render label bits (with quiet zones) and decode them like the camera scanner does. */
+function decodeLabelBits(bits: string): string {
+  const scale = 3
+  const quiet = 12
+  const width = (bits.length + quiet * 2) * scale
+  const height = 60
+  const luminances = new Uint8ClampedArray(width * height).fill(255)
+  for (let y = 0; y < height; y++) {
+    for (let i = 0; i < bits.length; i++) {
+      if (bits[i] !== '1') continue
+      for (let dx = 0; dx < scale; dx++) luminances[y * width + (quiet + i) * scale + dx] = 0
+    }
+  }
+  const bitmap = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(luminances, width, height)))
+  return new MultiFormatReader().decode(bitmap).getText()
+}
 import {
+  barcodeBits,
+  barcodeLabelProblem,
   buildBarcodeLabelsHtml,
   countBarcodeLabels,
+  isScannableBarcodeLabel,
   labelPrintHint,
   LABEL_SIZES,
+  normalizeBarcode,
   validEAN13,
+  validUPCA,
   wholeLabelCopies,
   type BarcodeLabelItem,
 } from '../barcode-labels'
@@ -92,9 +115,45 @@ describe('barcode label quantities', () => {
     }
   })
 
-  it('validates EAN-13 including a normalized 12-digit code', () => {
+  it('validates EAN-13 and UPC-A check digits strictly', () => {
     expect(validEAN13('2010000000236')).toBe(true)
-    expect(validEAN13('201000000023')).toBe(true)
+    expect(validEAN13('2010000000237')).toBe(false)
+    expect(validEAN13('201000000023')).toBe(false)
+    expect(validUPCA('012345678905')).toBe(true)
+    expect(validUPCA('012345678906')).toBe(false)
     expect(validEAN13('3003')).toBe(false)
+  })
+
+  it('prints a valid UPC-A in EAN-13 form instead of appending a check digit', () => {
+    expect(normalizeBarcode('012345678905')).toBe('0012345678905')
+    const { code, bits } = barcodeBits('012345678905')
+    expect(code).toBe('0012345678905')
+    expect(bits).toHaveLength(95)
+    expect(validEAN13(code)).toBe(true)
+  })
+
+  it('never draws an EAN with a wrong check digit; Code 128 carries the exact digits', () => {
+    const { code, bits } = barcodeBits('2010000000237')
+    expect(code).toBe('2010000000237')
+    // Code 128: start + 13 digits + checksum + stop, 11 modules each + 13.
+    expect(bits).toHaveLength(11 * 15 + 13)
+    expect(isScannableBarcodeLabel('2010000000237')).toBe(true)
+  })
+
+  it('Code 128 keeps characters Code 39 used to drop silently', () => {
+    for (const code of ['abc_123', 'SKU-9/x', '3003']) {
+      const { code: printed, bits } = barcodeBits(code)
+      expect(printed).toBe(code)
+      expect(bits).toHaveLength(11 * (code.length + 2) + 13)
+      expect(isScannableBarcodeLabel(code)).toBe(true)
+    }
+    // The printed bars really decode back to the stored code.
+    expect(decodeLabelBits(barcodeBits('abc_123').bits)).toBe('abc_123')
+    expect(decodeLabelBits(barcodeBits('2010000000237').bits)).toBe('2010000000237')
+    expect(decodeLabelBits(barcodeBits('012345678905').bits)).toBe('012345678905') // ZXing reads the EAN form back as UPC-A
+    expect(decodeLabelBits(barcodeBits('2010000000236').bits)).toBe('2010000000236')
+    expect(barcodeLabelProblem('بيجامة-1')).toContain('لا تُطبع')
+    expect(barcodeBits('بيجامة-1').bits).toBe('')
+    expect(isScannableBarcodeLabel('')).toBe(false)
   })
 })

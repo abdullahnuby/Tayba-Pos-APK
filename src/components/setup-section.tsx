@@ -36,6 +36,14 @@ export function SetupSection({ onSetupComplete }: SetupProps) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
+    // Enter inside a step-1/2 input implicitly submits the form. That used
+    // to create the whole system immediately, skipping the tax step the
+    // owner never saw. Advance a step instead; only step 3 creates.
+    if (step < 3) { next(); return }
+    if (form.vatEnabled && (!Number.isFinite(form.vatRate) || form.vatRate < 0 || form.vatRate > 100)) {
+      toast.error('نسبة الضريبة يجب أن تكون بين 0 و100')
+      return
+    }
     if (!form.username || !form.pin || !form.name || !form.storeName) {
       toast.error('كل الحقول المطلوبة يجب أن تُملأ')
       return

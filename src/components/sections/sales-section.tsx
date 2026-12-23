@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { openNumericPad } from '@/components/numeric-pad'
+import { NUMERIC_PAD_CLOSED_EVENT, openNumericPad } from '@/components/numeric-pad'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
@@ -49,7 +49,7 @@ import { SalesDialogs } from './sales/SalesDialogs'
 import { ShiftDialogs } from './sales/ShiftDialogs'
 import { UnitPickerDialog } from './sales/UnitPickerDialog'
 import { VariantPickerDialog } from './sales/VariantPickerDialog'
-import { CheckoutDialog } from './sales/CheckoutDialog'
+import { CheckoutDialog, type CheckoutPayment } from './sales/CheckoutDialog'
 import { QuickCustomerDialog } from './sales/QuickCustomerDialog'
 import { ManagerApprovalDialog } from './sales/ManagerApprovalDialog'
 import { ProductsPane } from './sales/ProductsPane'
@@ -59,8 +59,10 @@ import { VoiceSearchDialog } from './sales/VoiceSearchDialog'
 import { CustomerAskedDialog } from './sales/CustomerAskedDialog'
 import type { ApiError, CartItem, Customer, PaymentMethod, Product, Sale, SessionUser, Variant } from './sales/sales-types'
 import { attemptCheckout } from '@/lib/offline/checkout-offline'
-import { barcodeCodesMatch, normalizeBarcodeCode } from '@/lib/barcode-scan'
-import { enqueueOfflineSale } from '@/components/sellable/offline-runtime'
+import { findByBarcodeCode, normalizeBarcodeCode } from '@/lib/barcode-scan'
+import { stableIdempotencyKey } from '@/lib/idempotency'
+import { catalogCache, enqueueOfflineSale, getOfflineScope } from '@/components/sellable/offline-runtime'
+import { loadOfflineShift, saveOfflineShift } from '@/lib/offline/session'
 
 function normalizePaymentMethod(value: string | null | undefined, fallback: PaymentMethod): PaymentMethod {
   return value === 'cash' || value === 'card' || value === 'transfer' || value === 'credit' ? value : fallback
@@ -95,6 +97,9 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
 
   const [customerId, setCustomerId] = useState('')
+  // Cashier customer lookup is search-only on the server (no bulk list),
+  // so remember the picked customer for the cart/checkout labels.
+  const [pickedCustomer, setPickedCustomer] = useState<Customer | null>(null)
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false)
   const [customerSearch, setCustomerSearch] = useState('')
   const [customerDialog, setCustomerDialog] = useState(false)
@@ -150,16 +155,32 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 }>({
     queryKey: ['register-sessions'],
     queryFn: async () => {
-      const r = await fetch('/api/register-sessions')
-      if (!r.ok) throw new Error('register')
-      return r.json()
+      const scope = getOfflineScope() ?? {
+        organizationId: user.organizationId ?? user.organization_id ?? null,
+        userId: user.id,
+        branchId: user.branchId ?? user.branch_id ?? null,
+      }
+      try {
+        const r = await fetch('/api/register-sessions')
+        if (!r.ok) throw new Error('register')
+        const data = await r.json()
+        const mine = (data.items ?? []).find((x: OpenShift) => x.status === 'open' && x.userId === user.id)
+        saveOfflineShift(mine ?? null, scope)
+        return data
+      } catch {
+        // Offline reopen: the last known open shift keeps selling possible;
+        // queued sales carry its id and the server verifies on sync.
+        const cached = loadOfflineShift(scope)
+        if (cached) return { items: [cached as unknown as OpenShift] }
+        throw new Error('register')
+      }
     },
     refetchInterval: 30000,
   })
 
   const openShift = shiftData?.items?.find(x => x.status === 'open' && x.userId === user.id)
 
-  type ShiftReport = { invoiceCount:number; cashSales:number; cardSales:number; transferSales:number; creditSales:number; customerCash:number; cashRefunds:number; openingFloat:number; expectedCash:number; closingFloat:number; difference:number; totalSales:number; cashIn?:number; cashOut?:number; expenses?:number; openedAt?:string; closedAt:string }
+  type ShiftReport = { invoiceCount:number; cashSales:number; cardSales:number; transferSales:number; creditSales:number; customerCash:number; cashRefunds:number; openingFloat:number; expectedCash:number; closingFloat:number; difference:number; totalSales:number; cashIn?:number; cashOut?:number; otherCashNet?:number; expenses?:number; openedAt?:string; closedAt:string }
   const [shiftOpenDialog,setShiftOpenDialog]=useState(false)
   const [shiftCloseDialog,setShiftCloseDialog]=useState(false)
   const [shiftReport,setShiftReport]=useState<ShiftReport|null>(null)
@@ -170,23 +191,50 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   const openShiftMutation=useMutation({mutationFn:async()=>{const r=await fetch('/api/register-sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({openingFloat,pin:shiftPin,notes:shiftNotes})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل فتح الوردية');return j},onSuccess:()=>{qc.invalidateQueries({queryKey:['register-sessions']});setShiftOpenDialog(false);setShiftPin('');setShiftNotes('');toast.success('تم فتح الوردية — يمكنك بدء البيع')},onError:(e:Error)=>toast.error(e.message)})
   const closeShiftMutation=useMutation({mutationFn:async()=>{if(!openShift)throw new Error('لا توجد وردية مفتوحة');const r=await fetch('/api/register-sessions',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:openShift.id,closingFloat,pin:shiftPin,notes:shiftNotes})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل إغلاق الوردية');return j},onSuccess:(j)=>{qc.invalidateQueries({queryKey:['register-sessions']});setShiftPin('');setShiftNotes('');setShiftCloseDialog(false);setShiftReport(j.report||null);toast.success('تم إغلاق الوردية بنجاح')},onError:(e:Error)=>toast.error(e.message)})
 
-  const productsQuery = useQuery<{ items: Product[] }>({
+  const productsQuery = useQuery<{ items: Product[]; total: number }>({
     queryKey: ['pos-products'],
     queryFn: async () => {
-      const r = await fetch('/api/products?pageSize=500')
-      if (!r.ok) throw new Error('products')
-      return r.json()
+      try {
+        const { fetchAllPages } = await import('@/lib/pagination')
+        return await fetchAllPages<Product>('/api/products', { pageSize: 500 })
+      } catch (error) {
+        // Offline: sell from the scoped catalog cache (prices/stock as of
+        // last prime). Another shop's cache is never returned here.
+        const snap = catalogCache.load({ allowStale: true })
+        if (!snap) throw error
+        const items: Product[] = snap.products.map(p => ({
+          id: p.id,
+          name: p.name,
+          category: p.categoryId ? { id: p.categoryId, name: p.categoryName || '' } : null,
+          variants: p.variants.map(v => ({
+            id: v.id, sku: v.sku, barcode: v.barcode, size: v.size, color: v.color,
+            sellPrice: v.sellPrice, quantity: v.quantity,
+            product: { id: p.id, name: p.name },
+          })),
+        }))
+        return { items, total: items.length }
+      }
     },
     staleTime: 30000,
   })
 
-  const customersQuery = useQuery<Customer[]>({
-    queryKey: ['customers'],
+  const customerQueryText = user.role === 'cashier' ? customerSearch.trim() : ''
+  const customersQuery = useQuery<{ items: Customer[]; total: number }>({
+    queryKey: ['customers', user.role === 'cashier' ? customerQueryText : 'pos'],
     queryFn: async () => {
-      const r = await fetch('/api/customers')
-      if (!r.ok) throw new Error('customers')
-      return r.json()
+      // Cashier: search-scoped lookup only (no bulk customer pull).
+      // Manager: page through the whole base so nobody is silently cut off.
+      if (user.role === 'cashier') {
+        const r = await fetch(`/api/customers?q=${encodeURIComponent(customerQueryText)}`)
+        if (!r.ok) throw new Error('customers')
+        const j = await r.json()
+        const items = Array.isArray(j) ? j : (j.items ?? [])
+        return { items, total: items.length }
+      }
+      const { fetchAllPages } = await import('@/lib/pagination')
+      return fetchAllPages<Customer>('/api/customers', { pageSize: 500 })
     },
+    enabled: user.role !== 'cashier' || customerQueryText.length >= 2,
     staleTime: 30000,
   })
 
@@ -220,11 +268,9 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     variants: Array.isArray(p.variants) ? p.variants : [],
   }))
 
-  const customers: Customer[] = Array.isArray(customersQuery.data)
-    ? customersQuery.data
-    : Array.isArray((customersQuery.data as any)?.items)
-      ? ((customersQuery.data as any).items as Customer[])
-      : []
+  const customers: Customer[] = Array.isArray(customersQuery.data?.items)
+    ? customersQuery.data.items
+    : []
 
   const sales = (Array.isArray(salesQuery.data?.items) ? salesQuery.data.items : []).map(s => ({
     ...s,
@@ -263,6 +309,11 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
 
   const selectedCustomer = customers.find(c => c.id === customerId)
+    || (pickedCustomer && pickedCustomer.id === customerId ? pickedCustomer : undefined)
+  const pickCustomer = (id: string) => {
+    setCustomerId(id)
+    setPickedCustomer(customers.find(c => c.id === id) || null)
+  }
   const visibleCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase()
     if (!q) return customers
@@ -274,12 +325,20 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   // because of floating-point arithmetic or pack-price division.
   const subtotalCents = cart.reduce((sum, item) => sum + Math.round((Number(item.price) || 0) * 100) * item.quantity, 0)
   const discountCents = Math.max(0, Math.round((Number(discount) || 0) * 100))
-  const totalCents = Math.max(0, subtotalCents - discountCents)
+  const netCents = Math.max(0, subtotalCents - discountCents)
+  // Mirror the server tax rule exactly: inclusive prices already contain
+  // VAT (extract for display), exclusive prices get it added on top.
+  const vatEnabled = String(deviceSettings.data?.vatEnabled) === 'true'
+  const vatRate = vatEnabled ? Math.max(0, Number(deviceSettings.data?.vatRate) || 0) : 0
+  const vatInclusive = String(deviceSettings.data?.vatInclusive) === 'true'
+  const taxCents = vatRate > 0
+    ? (vatInclusive
+        ? netCents - Math.round(netCents / (1 + vatRate / 100))
+        : Math.round(netCents * vatRate / 100))
+    : 0
+  const totalCents = vatInclusive ? netCents : netCents + taxCents
   const subtotal = subtotalCents / 100
   const total = totalCents / 100
-  const paidCentsUi = Math.max(0, Math.round((Number(paid) || 0) * 100))
-  const change = Math.max(0, (paidCentsUi - totalCents) / 100)
-  const remaining = Math.max(0, (totalCents - paidCentsUi) / 100)
 
   /**
    * Customer creation.
@@ -300,6 +359,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     onSuccess: c => {
       qc.invalidateQueries({ queryKey: ['customers'] })
       setCustomerId(c.id)
+      setPickedCustomer(c)
       setCustomerDialog(false)
       setCustomerForm({ name: '', phone: '', marketingConsent: false })
       toast.success(c.duplicate ? 'الرقم مسجل قبل كده — اخترنا العميل الموجود' : 'تمت إضافة العميل')
@@ -339,7 +399,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         ? { kind: 'queued', deduped: outcome.deduped }
         : { kind: 'online', sale: outcome.sale }
     },
-    onSuccess: result => {
+    onSuccess: (result, variables) => {
       qc.invalidateQueries({ queryKey: ['sales'] })
       qc.invalidateQueries({ queryKey: ['pos-products'] })
       qc.invalidateQueries({ queryKey: ['register-sessions'] })
@@ -351,7 +411,11 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         // Explicit offline confirmation: saved on this device, will sync
         // by itself, must not be rung up again. No invoice number or
         // printout yet — the server has not confirmed this sale.
-        void openConfiguredCashDrawer(paymentMethod)
+        void openConfiguredCashDrawer(
+          Array.isArray(variables.payments) && (variables.payments as CheckoutPayment[]).some(p => p.method === 'cash' && p.amount > 0)
+            ? 'cash'
+            : normalizePaymentMethod(String(variables.paymentMethod || ''), 'credit'),
+        )
         resetSale()
         toast.warning(
           result.deduped
@@ -392,11 +456,23 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     },
   })
 
+  const anyDialogOpen = scannerOpen || checkout || managerDialog || Boolean(unitPickerFor)
+    || Boolean(selectedProduct) || historyOpen || Boolean(viewing) || Boolean(printing)
+    || customerPickerOpen || customerDialog || voiceOpen || askedOpen
+    || shiftOpenDialog || shiftCloseDialog || Boolean(shiftReport) || searchOpen
+  const anyDialogOpenRef = useRef(false)
+  anyDialogOpenRef.current = anyDialogOpen
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      barcodeRef.current?.focus()
-    }, 150)
+    if (anyDialogOpen) return
+    const timer = window.setTimeout(() => barcodeRef.current?.focus(), 80)
     return () => window.clearTimeout(timer)
+  }, [anyDialogOpen])
+  useEffect(() => {
+    const reclaim = () => {
+      if (!anyDialogOpenRef.current) window.setTimeout(() => barcodeRef.current?.focus(), 30)
+    }
+    window.addEventListener(NUMERIC_PAD_CLOSED_EVENT, reclaim)
+    return () => window.removeEventListener(NUMERIC_PAD_CLOSED_EVENT, reclaim)
   }, [])
 
   function resetSale() {
@@ -428,7 +504,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   ) {
     const factor = pack?.factor ?? (Number(v.saleUnitFactor) || 1)
     const unitLabel = pack?.label || (v.saleUnit && v.saleUnit !== 'piece' ? v.saleUnit : 'قطعة')
-    const maxQty = Math.floor(v.quantity / factor)
+    const inCartPieces = cart.filter(i => i.variantId === v.id).reduce((sum, i) => sum + i.quantity * i.factor, 0)
+    const maxQty = Math.floor((v.quantity - inCartPieces) / factor)
 
     if (maxQty < 1) return toast.error('لا يوجد مخزون كافٍ لهذه الوحدة')
 
@@ -479,24 +556,25 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     productName = v.product.name,
     pack?: { factor: number; price: number; unit: string; label: string },
     requestedQuantity = 1,
-  ) {
-    if (v.quantity <= 0) return toast.error('الصنف غير متوفر')
+  ): boolean {
+    if (v.quantity <= 0) { toast.error('الصنف غير متوفر'); return false }
 
     const factor = pack?.factor ?? (Number(v.saleUnitFactor) || 1)
     const unit = pack?.unit ?? (v.saleUnit || 'piece')
     const price = pack?.price ?? v.sellPrice
     const quantity = Math.max(1, Math.floor(Number(requestedQuantity) || 1))
 
-    if (v.quantity < quantity * factor) return toast.error('لا يوجد مخزون كافٍ لهذه الكمية')
+    // Stock is shared across units: piece + half-dozen + dozen lines of the
+    // same variant must not add up past what is on the shelf.
+    const inCartPieces = cart.filter(i => i.variantId === v.id).reduce((sum, i) => sum + i.quantity * i.factor, 0)
+    if (inCartPieces + quantity * factor > v.quantity) {
+      toast.error(`المخزون ${v.quantity} قطعة والسلة فيها ${inCartPieces} — لا يوجد مخزون كافٍ`)
+      return false
+    }
 
     setCart(prev => {
       const found = prev.find(i => i.variantId === v.id && i.unit === unit)
-
       if (found) {
-        if ((found.quantity + quantity) * factor > v.quantity) {
-          toast.error('لا يوجد مخزون كافٍ')
-          return prev
-        }
         return prev.map(i => (i === found ? { ...i, quantity: i.quantity + quantity } : i))
       }
 
@@ -520,10 +598,10 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
     setUnitPickerFor(null)
     setSearch('')
-
-    setTimeout(() => {
-      barcodeRef.current?.focus()
-    }, 50)
+    if (!scannerOpen) {
+      setTimeout(() => barcodeRef.current?.focus(), 50)
+    }
+    return true
   }
 
   // Cart rows are targeted by their own stable identity (variantId+unit),
@@ -538,11 +616,14 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
   function changeQty(key: string, delta: number) {
     setCart(c =>
-      c.map(x =>
-        lineKey(x) === key
-          ? { ...x, quantity: Math.max(1, Math.min(Math.floor(x.max / x.factor), x.quantity + delta)) }
-          : x
-      )
+      c.map(x => {
+        if (lineKey(x) !== key) return x
+        const otherPieces = c
+          .filter(other => other.variantId === x.variantId && lineKey(other) !== key)
+          .reduce((sum, other) => sum + other.quantity * other.factor, 0)
+        const maxQty = Math.max(1, Math.floor((x.max - otherPieces) / x.factor))
+        return { ...x, quantity: Math.max(1, Math.min(maxQty, x.quantity + delta)) }
+      })
     )
   }
 
@@ -560,16 +641,21 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     if (hasPackPricing(v) && qty === 1) { setUnitPickerFor({v,productName:name}); return }
     addVariant(v, name, undefined, qty)
   }
-  function scanBarcode(code: string) {
+  function scanBarcode(code: string): boolean {
     const normalized = normalizeBarcodeCode(code)
-    if (!normalized) return
+    if (!normalized) return false
 
-    const found = products
-      .flatMap(p => p.variants.map(v => ({ v, name: p.name })))
-      .find(x => barcodeCodesMatch(x.v.barcode, normalized) || barcodeCodesMatch(x.v.sku, normalized))
+    const flat = products.flatMap(p => p.variants.map(v => ({ v, name: p.name })))
+    const found = findByBarcodeCode(flat, normalized, x => x.v.barcode, x => x.v.sku)
 
-    if (found) handlePickVariant(found.v, found.name)
-    else toast.error(`اتقرأ الباركود ${normalized} بس مش موجود في المنتجات`)
+    if (!found) {
+      toast.error(`اتقرأ الباركود ${normalized} بس مش موجود في المنتجات`)
+      return false
+    }
+    // A scan is a piece in hand: add the default unit immediately instead
+    // of opening the unit picker after every label. Dozens are still one
+    // tap away on the product card.
+    return addVariant(found.v, found.name)
   }
 
   function roundMoney(value: number) {
@@ -580,18 +666,23 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     return Math.round((Number(value) || 0) * 100)
   }
 
-  function buildSalePayload(status: 'completed' | 'draft'): Record<string, unknown> {
-    const safePaid = status === 'draft' || paymentMethod === 'credit' ? 0 : roundMoney(paid)
+  function buildSalePayload(status: 'completed' | 'draft', payments: CheckoutPayment[] = []): Record<string, unknown> {
+    const allocations = status === 'draft'
+      ? []
+      : payments.filter(payment => payment.amount > 0).map(payment => ({ method: payment.method, amount: roundMoney(payment.amount) }))
+    const safePaid = roundMoney(allocations.reduce((sum, payment) => sum + payment.amount, 0))
+    const primary = [...allocations].sort((a, b) => b.amount - a.amount)[0]?.method
 
     const branchId = user.branchId || user.branch_id || undefined
-    return {
+    const payload: Record<string, unknown> = {
       registerSessionId: openShift?.id || undefined,
       branchId: branchId && /^[0-9a-f-]{36}$/i.test(branchId) ? branchId : undefined,
       customerId: customerId || undefined,
       date: status === 'completed' && historical && user.role !== 'cashier' ? saleDate : undefined,
       discount: roundMoney(discount),
       paid: safePaid,
-      paymentMethod: status === 'draft' ? (paymentMethod === 'credit' ? 'credit' : 'cash') : paymentMethod,
+      payments: allocations,
+      paymentMethod: status === 'draft' ? 'cash' : (primary || 'credit'),
       status,
       items: cart.map(i => ({
         variantId: i.variantId,
@@ -606,9 +697,12 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         lineTotalCents: Math.max(0, Math.round(i.price * i.quantity * 100)),
         lineTotal: roundMoney(i.price * i.quantity),
       })),
-      idempotencyKey: `${user.id}-${status}-${cartIdemKey}`,
       resumeDraftId: status === 'completed' ? (resumedDraftId || undefined) : undefined,
     }
+    // Same cart + same payload retries with the same key (no duplicate
+    // invoice after a network failure); editing the cart changes the key.
+    payload.idempotencyKey = stableIdempotencyKey(`${user.id}-${status}`, cartIdemKey, payload)
+    return payload
   }
 
   function holdSale() {
@@ -658,11 +752,6 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     }
   }
 
-  function quickPay(m: PaymentMethod) {
-    setPaymentMethod(m)
-    setPaid(m === 'credit' ? 0 : total)
-  }
-
   /**
    * Re-submit the EXACT rejected sale payload after manager approval.
    */
@@ -672,8 +761,8 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       return
     }
 
-    if (!managerUsername.trim() || !/^\d{4}$/.test(managerPin)) {
-      toast.error('أدخل اسم المدير وPIN من 4 أرقام')
+    if (!managerUsername.trim() || !/^\d{4}$|^\d{6}$/.test(managerPin)) {
+      toast.error('أدخل اسم المدير وPIN المدير (6 أرقام سحابي / 4 محلي)')
       return
     }
 
@@ -691,25 +780,21 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     saveSale.mutate(approvedPayload)
   }
 
-  function submit() {
+  function submit(payments: CheckoutPayment[]) {
     if (!openShift?.id) return toast.error('لا يمكن إنشاء فاتورة قبل فتح وردية. افتح الوردية ثم أعد المحاولة.')
     if (!cart.length) return toast.error('أضف صنفًا أولًا')
     if (discount > subtotal) return toast.error('الخصم أكبر من الإجمالي')
-    if (paymentMethod === 'credit' && !customerId) return toast.error('اختر العميل للبيع الآجل')
 
-    const safeTotal = totalCents / 100
-    const safePaid = paymentMethod === 'credit' ? 0 : roundMoney(paid)
-    const safePaidCents = moneyCents(safePaid)
-
-    if (paymentMethod !== 'credit' && safePaidCents < totalCents) {
-      return toast.error(`المبلغ المدفوع (${safePaid.toFixed(2)}) أقل من الإجمالي (${safeTotal.toFixed(2)})`)
+    const paidCents = payments.reduce((sum, payment) => sum + moneyCents(payment.amount), 0)
+    const nonCashCents = payments.filter(payment => payment.method !== 'cash')
+      .reduce((sum, payment) => sum + moneyCents(payment.amount), 0)
+    if (nonCashCents > totalCents) return toast.error('البطاقة/التحويل أكبر من إجمالي الفاتورة')
+    if (paidCents > totalCents) return toast.error('المستلم أكبر من إجمالي الفاتورة — الباقي يرجع للعميل نقدًا')
+    if (paidCents < totalCents && !customerId) {
+      return toast.error('الدفع الجزئي/الآجل يحتاج اختيار عميل عشان المتبقي يتسجل عليه')
     }
 
-    // Use the exact cent-rounded total that is shown in the POS.
-    // If the cashier entered the displayed total, never let a sub-cent
-    // floating-point residue turn it into an underpayment.
-    const normalizedPaid = safePaidCents >= totalCents ? safePaid : safePaid
-    const payload = { ...buildSalePayload('completed'), paid: normalizedPaid }
+    const payload = buildSalePayload('completed', payments)
 
     /**
      * CRITICAL:
@@ -831,7 +916,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" onClick={() => setHistoryOpen(true)} aria-label="سجل الفواتير"><History className="size-4" /></Button>
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" disabled={!cart.length || saveSale.isPending} onClick={holdSale} aria-label="تعليق الفاتورة"><Pause className="size-4" /></Button>
             {user.role !== 'cashier' && <Button type="button" variant="outline" size="sm" className="hidden h-10 rounded-xl font-bold md:inline-flex" onClick={() => setHistorical(v => !v)}>{historical ? 'بيع عادي' : 'مبيعات سابقة'}</Button>}
-            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }}><Square className="size-3.5" /> <span className="sm:hidden">إغلاق</span><span className="hidden sm:inline">إغلاق الوردية</span></Button>
+            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }} aria-label="إغلاق الوردية" title="إغلاق الوردية"><Square className="size-3.5" /> <span className="sm:hidden">إغلاق</span><span className="hidden sm:inline">إغلاق الوردية</span></Button>
           </div>
         </div>
 
@@ -848,23 +933,23 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           {searchOpen ? (
             <div className="kayan-search-shell flex min-w-0 flex-1 items-center gap-1.5 p-1">
               <Search className="ms-2 size-5 shrink-0 text-muted-foreground" />
-              <input ref={searchInputRef} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const code = e.currentTarget.value.trim(); if (!code) return; const found = products.flatMap(p => p.variants.map(v => ({ v, name: p.name }))).find(x => barcodeCodesMatch(x.v.barcode, code) || barcodeCodesMatch(x.v.sku, code)); if (found) { scanBarcode(code); setSearch('') } } }} className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-sm font-bold outline-none placeholder:text-muted-foreground/80 focus:bg-secondary/40" placeholder="ابحث باسم الصنف أو SKU أو الباركود" />
+              <input ref={searchInputRef} value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const code = e.currentTarget.value.trim(); if (!code) return; if (scanBarcode(code)) { setSearch(''); setSearchOpen(false) } } }} className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-sm font-bold outline-none placeholder:text-muted-foreground/80 focus:bg-secondary/40" placeholder="ابحث باسم الصنف أو SKU أو الباركود" />
               <Button type="button" variant="ghost" size="icon" className="size-10 shrink-0 rounded-xl" onClick={() => { setSearch(''); setSearchOpen(false) }} aria-label="إغلاق البحث"><X className="size-4" /></Button>
             </div>
           ) : (
-            <Button type="button" variant="outline" className="h-11 flex-1 justify-start gap-2 rounded-xl px-4 font-black" onClick={() => setSearchOpen(true)} aria-label="فتح البحث">
+            <Button type="button" variant="outline" className="h-11 min-w-0 flex-1 shrink justify-start gap-2 rounded-xl px-3 font-black" onClick={() => setSearchOpen(true)} aria-label="فتح البحث">
               <Search className="size-4" /> <span>بحث عن صنف</span>
             </Button>
           )}
           <input ref={barcodeRef} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); scanBarcode((e.target as HTMLInputElement).value); ;(e.target as HTMLInputElement).value = '' } }} inputMode="none" autoComplete="off" className="absolute size-px opacity-0" tabIndex={-1} aria-hidden />
           <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => { searchInputRef.current?.blur(); setSearchOpen(false); setScannerOpen(true) }} aria-label="مسح باركود بالكاميرا"><Barcode className="size-5" /></Button>
           <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 rounded-xl" onClick={() => setVoiceOpen(true)} aria-label="بحث بالصوت"><Mic className="size-5" /></Button>
-          <Button type="button" variant="outline" className="h-11 shrink-0 rounded-xl px-2 text-[11px] font-black" onClick={() => setAskedOpen(true)}><MessageCircleQuestion className="size-4" /> عميل سأل</Button>
+          <Button type="button" variant="outline" className="h-11 shrink-0 rounded-xl px-2 text-xs font-black" onClick={() => setAskedOpen(true)}><MessageCircleQuestion className="size-4" /> عميل سأل</Button>
         </div>
         <div className="pos-categories mt-2 flex gap-2 overflow-x-auto pb-0.5">
           {categories.map(c => (
             <button key={c.id} type="button" onClick={() => setCategory(c.id)} className={`flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[11px] font-black transition ${category === c.id ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'bg-card text-muted-foreground hover:text-foreground'}`}>
-              <span>{c.name}</span><span className={category === c.id ? 'opacity-65' : 'opacity-60'}>{c.count}</span>
+              <span>{c.name}</span><span className="tabular-nums">{c.count}</span>
             </button>
           ))}
         </div>
@@ -878,15 +963,15 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
           </div>
           <ProductsPane loading={productsQuery.isLoading} visible={visible} chooseProduct={chooseProduct} money={money} />
         </div>
-        <CartPanel cart={cart} setCart={setCart} selectedCustomer={selectedCustomer} customerPickerOpen={customerPickerOpen} setCustomerPickerOpen={setCustomerPickerOpen} setCustomerDialog={setCustomerDialog} customerSearch={customerSearch} setCustomerSearch={setCustomerSearch} customerId={customerId} setCustomerId={setCustomerId} visibleCustomers={visibleCustomers} lineKey={lineKey} removeItem={removeItem} changeQty={changeQty} money={money} discount={discount} setDiscount={setDiscount} subtotal={subtotal} total={total} user={user} saveSalePending={saveSale.isPending} setPaid={setPaid} setCheckout={setCheckout} />
+        <CartPanel cart={cart} setCart={setCart} selectedCustomer={selectedCustomer} customerPickerOpen={customerPickerOpen} setCustomerPickerOpen={setCustomerPickerOpen} setCustomerDialog={setCustomerDialog} customerSearch={customerSearch} setCustomerSearch={setCustomerSearch} customerId={customerId} setCustomerId={pickCustomer} visibleCustomers={visibleCustomers} lineKey={lineKey} removeItem={removeItem} changeQty={changeQty} money={money} discount={discount} setDiscount={setDiscount} subtotal={subtotal} total={total} user={user} saveSalePending={saveSale.isPending} setPaid={setPaid} setCheckout={setCheckout} />
       </div>
 
       <VoiceSearchDialog open={voiceOpen} onOpenChange={setVoiceOpen} products={products} total={total} onPick={pickVoice} />
       <CustomerAskedDialog open={askedOpen} onOpenChange={setAskedOpen} customerId={customerId} />
-      <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} />
+      <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} continuous successLabel="اتضافت للسلة" hint="وجّه الكاميرا للباركود — كل قطعة تتضاف للسلة والكاميرا تفضل مفتوحة" />
       <VariantPickerDialog selectedProduct={selectedProduct} money={money} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
       <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} onAddUnit={(v, name, pack) => addVariant(v, name, pack, 1)} money={money} />
-      <CheckoutDialog checkout={checkout} saveSalePending={saveSale.isPending} setCheckout={setCheckout} subtotal={subtotal} discount={discount} total={total} paymentMethod={paymentMethod} quickPay={quickPay} paid={paid} setPaid={setPaid} change={change} remaining={remaining} selectedCustomer={selectedCustomer} submit={submit} money={money} />
+      <CheckoutDialog checkout={checkout} saveSalePending={saveSale.isPending} setCheckout={setCheckout} subtotal={subtotal} discount={discount} taxAmount={taxCents / 100} taxRate={vatRate} taxInclusive={vatInclusive} total={total} selectedCustomer={selectedCustomer} submit={submit} money={money} />
       <QuickCustomerDialog customerDialog={customerDialog} setCustomerDialog={setCustomerDialog} customerForm={customerForm} setCustomerForm={setCustomerForm} saveCustomerPending={saveCustomer.isPending} onSave={() => saveCustomer.mutate(customerForm)} />
       <ManagerApprovalDialog managerDialog={managerDialog} saveSalePending={saveSale.isPending} setManagerDialog={setManagerDialog} managerUsername={managerUsername} setManagerUsername={setManagerUsername} managerPin={managerPin} setManagerPin={setManagerPin} pendingSalePayload={pendingSalePayload} setPendingSalePayload={setPendingSalePayload} approveAndRetry={approveAndRetry} />
       <SalesDialogs printing={printing} viewing={viewing} historyOpen={historyOpen} sales={sales} salesLoading={salesQuery.isLoading} onPrintingChange={open => !open && setPrinting(null)} onViewingChange={setViewing} onHistoryChange={setHistoryOpen} onResumeDraft={resumeDraft} onShareReceipt={shareReceipt} onWhatsApp={sendReceiptWhatsApp} />

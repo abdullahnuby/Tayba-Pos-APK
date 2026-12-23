@@ -1,27 +1,27 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from 'react'
 import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { useAppStore, type SectionKey } from '@/lib/store'
-import { DashboardSection } from '@/components/sections/dashboard-section'
-import { ProductsSection } from '@/components/sections/products-section'
-import { PurchasesSection } from '@/components/sections/purchases-section'
-import { SalesSection } from '@/components/sections/sales-section'
-import { SuppliersSection } from '@/components/sections/suppliers-section'
-import { CustomersSection } from '@/components/sections/customers-section'
-import { ReportsSection } from '@/components/sections/reports-section'
-import { AccountingSection } from '@/components/sections/accounting-section'
-import { SalesInvoicesSection } from '@/components/sections/sales-invoices-section'
-import { ReturnsSection } from '@/components/sections/returns-section'
-import { RegisterSection } from '@/components/sections/register-section'
-import { StockAdjustmentsSection } from '@/components/sections/stock-adjustments-section'
-import { SettingsSection } from '@/components/settings-section'
-import { PrintCenterSection } from '@/components/sections/print-center-section'
-import { OnlineStorePanel } from '@/components/sellable/OnlineStorePanel'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 import { NAV_ENTRIES, NAV_GROUP_LABELS, MOBILE_NAV_KEYS } from '@/lib/navigation'
 import { BranchSwitcher } from '@/components/sellable/BranchSwitcher'
 import { ReportProblemButton } from '@/components/sellable/ReportProblem'
@@ -30,6 +30,24 @@ import { installOfflineRuntime } from '@/components/sellable/offline-runtime'
 import { KayanBrand, KayanMark } from '@/components/kayan-brand'
 import { SectionErrorBoundary } from '@/components/section-error-boundary'
 import { PwaInstallButton } from '@/components/pwa-install'
+
+// Each section is its own chunk: the cashier opening POS does not download
+// reports/accounting/settings (recharts, xlsx, …) and vice versa.
+const DashboardSection = lazy(() => import('@/components/sections/dashboard-section').then(m => ({ default: m.DashboardSection })))
+const ProductsSection = lazy(() => import('@/components/sections/products-section').then(m => ({ default: m.ProductsSection })))
+const PurchasesSection = lazy(() => import('@/components/sections/purchases-section').then(m => ({ default: m.PurchasesSection })))
+const SalesSection = lazy(() => import('@/components/sections/sales-section').then(m => ({ default: m.SalesSection })))
+const SuppliersSection = lazy(() => import('@/components/sections/suppliers-section').then(m => ({ default: m.SuppliersSection })))
+const CustomersSection = lazy(() => import('@/components/sections/customers-section').then(m => ({ default: m.CustomersSection })))
+const ReturnsSection = lazy(() => import('@/components/sections/returns-section').then(m => ({ default: m.ReturnsSection })))
+const SalesInvoicesSection = lazy(() => import('@/components/sections/sales-invoices-section').then(m => ({ default: m.SalesInvoicesSection })))
+const RegisterSection = lazy(() => import('@/components/sections/register-section').then(m => ({ default: m.RegisterSection })))
+const StockAdjustmentsSection = lazy(() => import('@/components/sections/stock-adjustments-section').then(m => ({ default: m.StockAdjustmentsSection })))
+const ReportsSection = lazy(() => import('@/components/sections/reports-section').then(m => ({ default: m.ReportsSection })))
+const AccountingSection = lazy(() => import('@/components/sections/accounting-section').then(m => ({ default: m.AccountingSection })))
+const PrintCenterSection = lazy(() => import('@/components/sections/print-center-section').then(m => ({ default: m.PrintCenterSection })))
+const SettingsSection = lazy(() => import('@/components/settings-section').then(m => ({ default: m.SettingsSection })))
+const OnlineStorePanel = lazy(() => import('@/components/sellable/OnlineStorePanel').then(m => ({ default: m.OnlineStorePanel })))
 
 export interface SessionUser {
   id: string
@@ -179,10 +197,10 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
       </header>
       <div className="flex flex-1 min-h-0">
         <aside className="kayan-desktop-sidebar hidden w-64 shrink-0 border-s lg:block"><div className="kayan-desktop-sidebar__scroll sticky top-14 h-[calc(100dvh-3.5rem)] overflow-y-auto"><div className="kayan-desktop-sidebar__brand border-b px-5 py-5"><KayanBrand /><p className="mt-3 text-[11px] leading-5 text-muted-foreground">تشغيل أبسط. قرارات أسرع. رؤية أوضح.</p><div className="mt-3"><PwaInstallButton compact /></div></div><NavList user={user} /></div></aside>
-        <main className="kayan-app-main min-w-0 flex-1"><div className={cn('kayan-app-content mx-auto w-full max-w-7xl p-3 sm:p-4 lg:p-6', activeSection === 'sales' && 'kayan-app-content--sales max-w-none p-0 lg:p-3')}><SectionErrorBoundary key={activeSection} sectionLabel={currentLabel}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></SectionErrorBoundary></div></main>
+        <main className="kayan-app-main min-w-0 flex-1"><div className={cn('kayan-app-content mx-auto w-full max-w-7xl p-3 sm:p-4 lg:p-6', activeSection === 'sales' && 'kayan-app-content--sales max-w-none p-0 lg:p-3')}><SectionErrorBoundary key={activeSection} sectionLabel={currentLabel}><Suspense fallback={<div className="flex min-h-40 items-center justify-center"><div className="size-8 animate-pulse rounded-full bg-primary/30" /></div>}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></Suspense></SectionErrorBoundary></div></main>
       </div>
       <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon relative"><Icon className="size-5" />{item.key === 'store-orders' && newOrders > 0 && <span className="absolute -top-1.5 -end-2 inline-flex min-w-4 items-center justify-center rounded-full bg-[#dc2626] px-0.5 text-[9px] font-black text-white" aria-label={`${newOrders} طلب جديد`}>{newOrders}</span>}</span><span>{item.mobileLabel ?? item.label}</span></button> })}{user.role !== 'cashier' && <button type="button" onClick={() => setMobileOpen(true)} className="touch-bottom-nav__item" aria-label="المزيد — كل الأقسام"><span className="touch-bottom-nav__icon"><MoreHorizontal className="size-5" /></span><span>المزيد</span></button>}</div></nav>
-      <footer className={cn('kayan-app-footer border-t py-3 text-center text-[10px] font-bold tracking-normal text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} كيان — نظام تشغيل المتاجر</footer>
+      <footer className={cn('kayan-app-footer border-t py-3 text-center text-[11px] font-bold tracking-normal text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} كيان — نظام تشغيل المتاجر</footer>
     </div>
   )
 }

@@ -43,35 +43,94 @@ const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000
 const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100']
 const EAN_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL']
 
-const CODE39: Record<string, string> = {
-  '0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn',
-  A:'wnnnnwnnw',B:'nnwnnwnnw',C:'wnwnnwnnn',D:'nnnnwwnnw',E:'wnnnwwnnn',F:'nnwnwwnnn',G:'nnnnnwwnw',H:'wnnnnwwnn',I:'nnwnnwwnn',J:'nnnnwwwnn',
-  K:'wnnnnnnww',L:'nnwnnnnww',M:'wnwnnnnwn',N:'nnnnwnnww',O:'wnnnwnnwn',P:'nnwnwnnwn',Q:'nnnnnnwww',R:'wnnnnnwwn',S:'nnwnnnwwn',T:'nnnnwnwwn',
-  U:'wwnnnnnnw',V:'nwwnnnnnw',W:'wwwnnnnnn',X:'nwnnwnnnw',Y:'wwnnwnnnn',Z:'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','$':'nwnwnwnnn','/':'nwnwnnnwn','+':'nwnnnwnwn','%':'nnnwnwnwn','*':'nwnnwnwnn',
+// Code 128 width patterns for values 0..106 (start B = 104, stop = 106).
+// Every non-EAN code is printed as Code 128 subset B, which carries the
+// exact stored text (lowercase, underscore, symbols). The old Code 39
+// fallback silently dropped characters it could not represent, so the
+// printed label scanned back as a different code than the one stored.
+const CODE128_PATTERNS = (
+  '212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 ' +
+  '221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 ' +
+  '221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 ' +
+  '212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 ' +
+  '231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 ' +
+  '231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 ' +
+  '314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 ' +
+  '112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 ' +
+  '111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 ' +
+  '214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 ' +
+  '114131 311141 411131 211412 211214 211232 2331112'
+).split(' ')
+
+function code128Bits(raw: string): string {
+  // Subset B covers printable ASCII 32..126. Anything else (Arabic,
+  // control characters) cannot be printed faithfully: return no bars so
+  // the label shows an explicit warning instead of a wrong code.
+  if (!raw || [...raw].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) > 126)) return ''
+  const values = [104, ...[...raw].map(ch => ch.charCodeAt(0) - 32)]
+  const checksum = values.reduce((sum, value, i) => sum + value * (i === 0 ? 1 : i), 0) % 103
+  values.push(checksum, 106)
+  return values
+    .map(value => CODE128_PATTERNS[value].split('').map((width, i) => (i % 2 === 0 ? '1' : '0').repeat(Number(width))).join(''))
+    .join('')
 }
 
-function code39Bits(raw: string) {
-  const clean = raw.toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '')
-  if (!clean) return ''
-  return `*${clean}*`.split('').map(ch => CODE39[ch].split('').map((w, i) => (i % 2 === 0 ? '1' : '0').repeat(w === 'w' ? 3 : 1)).join('') + '0').join('')
+function eanCheckDigit(first12: string): number {
+  const sum = first12.split('').reduce((acc, digit, i) => acc + Number(digit) * (i % 2 ? 3 : 1), 0)
+  return (10 - (sum % 10)) % 10
 }
 
+function upcCheckDigit(first11: string): number {
+  const sum = first11.split('').reduce((acc, digit, i) => acc + Number(digit) * (i % 2 ? 1 : 3), 0)
+  return (10 - (sum % 10)) % 10
+}
+
+/**
+ * The code as it will be printed/scanned. A valid UPC-A (12 digits,
+ * check digit included) is printed in its EAN-13 form with a leading
+ * zero — appending a fresh check digit to it (the old behavior) produced
+ * a 13-digit code that matched nothing in the catalog. Every other code
+ * prints exactly as stored.
+ */
 export function normalizeBarcode(code: string | null | undefined) {
   const clean = String(code || '').replace(/\s+/g, '')
-  if (/^\d{12}$/.test(clean)) {
-    const digits = clean.split('').map(Number)
-    const check = (10 - (digits.reduce((sum, digit, i) => sum + digit * (i % 2 ? 3 : 1), 0) % 10)) % 10
-    return clean + check
+  if (/^\d{12}$/.test(clean) && upcCheckDigit(clean.slice(0, 11)) === Number(clean[11])) {
+    return `0${clean}`
   }
   return clean
 }
 
 export function validEAN13(code: string | null | undefined) {
-  const normalized = normalizeBarcode(code)
-  if (!/^\d{13}$/.test(normalized)) return false
-  const digits = normalized.split('').map(Number)
-  const check = digits.slice(0, 12).reduce((sum, digit, i) => sum + digit * (i % 2 ? 3 : 1), 0)
-  return (10 - (check % 10)) % 10 === digits[12]
+  const clean = String(code || '').replace(/\s+/g, '')
+  if (!/^\d{13}$/.test(clean)) return false
+  return eanCheckDigit(clean.slice(0, 12)) === Number(clean[12])
+}
+
+export function validUPCA(code: string | null | undefined) {
+  const clean = String(code || '').replace(/\s+/g, '')
+  if (!/^\d{12}$/.test(clean)) return false
+  return upcCheckDigit(clean.slice(0, 11)) === Number(clean[11])
+}
+
+/**
+ * Why a label would not scan back as the stored code, or null when it
+ * will. EAN-13/UPC-A print as EAN; other printable-ASCII codes print as
+ * Code 128 with the exact text; anything else must be fixed in the
+ * product data instead of printing a label that lies.
+ */
+export function barcodeLabelProblem(code: string | null | undefined): string | null {
+  const clean = String(code || '').replace(/\s+/g, '')
+  if (!clean) return 'بدون باركود'
+  if (validEAN13(clean) || validUPCA(clean)) return null
+  if (/^\d{13}$/.test(clean)) return null // printed as Code 128, exact digits
+  if ([...clean].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) > 126)) {
+    return 'باركود فيه حروف لا تُطبع — غيّره لأرقام/حروف إنجليزية'
+  }
+  return null
+}
+
+export function isScannableBarcodeLabel(code: string | null | undefined): boolean {
+  return barcodeLabelProblem(code) === null
 }
 
 /** Labels are physical pieces: never print a fraction or a negative stock balance. */
@@ -86,7 +145,10 @@ export function countBarcodeLabels(items: BarcodeLabelItem[]) {
 
 export function barcodeBits(rawCode: string | null | undefined) {
   const code = normalizeBarcode(rawCode)
-  if (!/^\d{13}$/.test(code)) return { code, bits: code39Bits(code) }
+  // A 13-digit code with a wrong check digit must not be drawn as EAN:
+  // every scanner rejects it on checksum. Code 128 carries the exact
+  // digits instead, so the label still scans back as the stored code.
+  if (!validEAN13(code)) return { code, bits: code128Bits(code) }
   const digits = code.split('').map(Number)
   const bits = `101${digits.slice(1, 7).map((digit, i) => EAN_PARITY[digits[0]][i] === 'L' ? EAN_L[digit] : EAN_G[digit]).join('')}01010${digits.slice(7).map(digit => EAN_R[digit]).join('')}101`
   return { code, bits }

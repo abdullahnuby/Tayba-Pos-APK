@@ -5,6 +5,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
+import { gunzipSync } from 'node:zlib'
 import type { Db } from '../db'
 
 let db: Db
@@ -14,6 +15,7 @@ let variantId = ''
 let customerId = ''
 let orgSlug = ''
 let orgShopCode = ''
+let orgBShopCode = ''
 
 function wrap(pg: PGlite): Db {
   const self: Db = {
@@ -57,7 +59,7 @@ async function callRaw(p: string, host = 'kayan-pos.vercel.app') {
 
 beforeAll(async () => {
   const pg = new PGlite()
-  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql','0007_auth_hardening.sql','0008_drive_backup.sql','0009_online_order_delivered_at.sql']) {
+  for (const f of ['0001_init.sql','0002_legacy_history.sql','0003_customers_intelligence.sql','0004_multi_tenant.sql','0005_manual_instapay_subscriptions.sql','0006_online_store.sql','0007_auth_hardening.sql','0008_drive_backup.sql','0009_online_order_delivered_at.sql','0010_sale_payments.sql','0011_accounts_fixes.sql','0012_store_customers_fixes.sql']) {
     await pg.exec(readFileSync(path.join(process.cwd(), 'db/migrations', f), 'utf8'))
   }
   db = wrap(pg)
@@ -90,9 +92,9 @@ describe('cloud API', () => {
     const noSlug = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026' }, false)
     expect(noSlug.status).toBe(400)
     expect(noSlug.data.code).toBe('SHOP_CODE_REQUIRED')
-    const bad = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'WrongPass2026', organizationSlug: orgSlug }, false)
+    const bad = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'WrongPass2026', shopCode: orgShopCode }, false)
     expect(bad.status).toBe(401)
-    const pinOnly = await call('POST', '/api/auth/login', { username: 'abdullah', pin: '135790', organizationSlug: orgSlug }, false)
+    const pinOnly = await call('POST', '/api/auth/login', { username: 'abdullah', pin: '135790', shopCode: orgShopCode }, false)
     expect(pinOnly.status).toBe(401) // admin login is password-only now
     const good = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgShopCode.toLowerCase() }, false)
     expect(good.status).toBe(200)
@@ -265,8 +267,10 @@ describe('cloud API', () => {
     expect(expenses.data.items.some((e:any)=>e.category==='إيجار' && e.expense_type==='fixed')).toBe(true)
     const recurring = await call('POST', '/api/recurring-expenses', { name: 'إيجار المحل', category: 'إيجار', amount: 1000, dayOfMonth: 1 })
     expect(recurring.status).toBe(201)
+    // Auto-posts on creation/read now; manual generate is a no-op after.
+    expect(recurring.data.generated).toBe(1)
     const generated = await call('POST', '/api/recurring-expenses/generate-due', {})
-    expect(generated.data.created).toBe(1)
+    expect(generated.data.created).toBe(0)
     const generatedAgain = await call('POST', '/api/recurring-expenses/generate-due', {})
     expect(generatedAgain.data.created).toBe(0)
     const owner = await call('POST', '/api/owner-transactions', { type: 'contribution', amount: 5000, date: today })
@@ -301,6 +305,8 @@ describe('cloud API', () => {
     expect(reimport.data.updated).toBe(1)
     const socks = await call('GET', '/api/products?q=SK-001')
     expect(socks.data.items[0].variants[0].quantity).toBe(25)
+    // Re-import without a barcode column keeps the printed label barcode.
+    expect(socks.data.items[0].variants[0].barcode).toBe('622000000001')
     const stale = await call('POST', '/api/stock-adjustments', { items:[{ variantId, actualQuantity:8, expectedQuantity:999 }] })
     expect(stale.status).toBe(409)
   })
@@ -393,13 +399,62 @@ describe('cloud API', () => {
     expect(exported.status).toBe(200); expect(await exported.text()).toContain('01012345678')
   })
 
+  it('split/partial sale records allocations and the return refunds each portion', async () => {
+    const socks = await call('GET', '/api/products?q=PJ-001')
+    const sockVariant = socks.data.items[0].variants[0]
+    const balanceBefore = Number((await db.query(
+      'SELECT balance FROM customers WHERE id = $1', [customerId]))[0].balance)
+    const sale = await call('POST', '/api/sales', {
+      items: [{ variantId: sockVariant.id, quantity: 2 }],
+      customerId, paid: 300, paymentMethod: 'card',
+      payments: [{ method: 'cash', amount: 100 }, { method: 'card', amount: 200 }],
+      idempotencyKey: 'sale-split-1',
+    })
+    expect(sale.status, JSON.stringify(sale.data)).toBe(201)
+    expect(Number(sale.data.total)).toBe(700)
+    expect(Number(sale.data.paid)).toBe(300)
+    expect(sale.data.payments).toEqual([
+      { method: 'card', amount: 200 },
+      { method: 'cash', amount: 100 },
+    ])
+    const balanceAfter = Number((await db.query(
+      'SELECT balance FROM customers WHERE id = $1', [customerId]))[0].balance)
+    expect(balanceAfter).toBe(balanceBefore + 400)
+    const drawer = await db.query(
+      `SELECT COALESCE(SUM(amount_in),0) AS amount FROM cash_ledger
+       WHERE reference_id = $1 AND entry_type = 'SALE'`, [sale.data.id])
+    expect(Number(drawer[0].amount)).toBe(100) // cash portion only, not the bill total
+
+    const detail = await call('GET', `/api/sales/${sale.data.id}`)
+    expect(detail.data.payments).toHaveLength(2)
+    const wrongMethod = await call('POST', '/api/sale-returns', {
+      saleId: sale.data.id, refundMethod: 'cash', idempotencyKey: 'ret-split-wrong',
+      items: [{ saleItemId: detail.data.items[0].id, quantity: 2 }],
+    })
+    expect(wrongMethod.status).toBe(403) // security: refund method is locked to the original payment
+    const ret = await call('POST', '/api/sale-returns', {
+      saleId: sale.data.id, refundMethod: 'mixed', idempotencyKey: 'ret-split-1',
+      items: [{ saleItemId: detail.data.items[0].id, quantity: 2 }],
+    })
+    expect(ret.status).toBe(201)
+    expect(Number(ret.data.total)).toBe(700)
+    expect(ret.data.portions).toEqual([
+      { method: 'credit', amount: 400 },
+      { method: 'card', amount: 200 },
+      { method: 'cash', amount: 100 },
+    ])
+    const balanceFinal = Number((await db.query(
+      'SELECT balance FROM customers WHERE id = $1', [customerId]))[0].balance)
+    expect(balanceFinal).toBe(balanceBefore)
+  })
+
   it('cashier cannot create products or big discounts', async () => {
     const cashier = await call('POST', '/api/users', {
       username: 'cashier1', pin: '246810', name: 'كاشير', role: 'cashier', branchId,
     })
     expect(cashier.status).toBe(201)
     const adminCookie = cookie
-    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', organizationSlug: orgSlug }, false)
+    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', shopCode: orgShopCode }, false)
     expect((await call('GET','/api/customers/export.csv')).status).toBe(403)
     expect((await call('GET','/api/intelligence')).status).toBe(403)
     const cat = await call('POST', '/api/categories', { name: 'ممنوع' })
@@ -566,7 +621,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(partial.data.results.map((r: any) => r.status)).toEqual(['applied', 'rejected'])
     expect(await qtyMain()).toBe(0)
 
-    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', organizationSlug: orgSlug }, false)
+    await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', shopCode: orgShopCode }, false)
     const cashierOverride = await call('POST', '/api/sync/sales-batch', {
       deviceId: 'dev-1',
       sales: [{ idempotencyKey: 'sync-7', paymentMethod: 'cash', allowNegativeStock: true,
@@ -717,6 +772,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(signup.status).toBe(201)
     expect(signup.data.subscription.status).toBe('trial')
     expect(signup.data.subscription.daysLeft).toBe(14)
+    orgBShopCode = signup.data.organization.shopCode
     cookieB = cookie
     const branchB = signup.data.user.branch_id
 
@@ -763,14 +819,22 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(third.status).toBe(403)
     expect(third.data.code).toBe('PLAN_LIMIT')
 
-    // Same username + same PIN in two tenants: slug disambiguates login.
+    // Same username + same PIN in two tenants: the random shop code
+    // disambiguates login. The public store slug must NOT work as a
+    // login factor — it is printed on every storefront link.
     const ambiguous = await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026' }, false)
     expect(ambiguous.status).toBe(400)
     expect(ambiguous.data.code).toBe('SHOP_CODE_REQUIRED')
     const withSlug = await call('POST', '/api/auth/login',
+      { username: 'abdullah', password: 'KayanTest2026', shopCode: 'tenant-b' }, false)
+    expect(withSlug.status).toBe(401)
+    const withSlugField = await call('POST', '/api/auth/login',
       { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
-    expect(withSlug.status).toBe(200)
-    expect(withSlug.data.user.organizationSlug).toBe('tenant-b')
+    expect(withSlugField.status).toBe(400)
+    const withCode = await call('POST', '/api/auth/login',
+      { username: 'abdullah', password: 'KayanTest2026', shopCode: orgBShopCode }, false)
+    expect(withCode.status).toBe(200)
+    expect(withCode.data.user.organizationSlug).toBe('tenant-b')
     cookieB = cookie
   })
 
@@ -805,7 +869,7 @@ describe('multi-tenant, branches, offline sync', () => {
 
   it('manual InstaPay proof is reviewed and activated by platform admin only', async () => {
     // Tenant B (expired trial) submits transfer proof.
-    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgBShopCode }, false)
     const instructions = await call('GET', '/api/billing/instapay')
     expect(instructions.data.instructions.method).toBe('manual_instapay')
     expect(instructions.data.isPlatformAdmin).toBe(false)
@@ -828,7 +892,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect((await call('GET', '/api/subscription')).data.subscription.status).toBe('expired')
 
     // Platform admin (original legacy shop owner) approves -> active basic.
-    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'store-1' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgShopCode }, false)
       .catch(() => null)
     let org = await call('GET', '/api/organization')
     if (!org.data.isPlatformAdmin) {
@@ -837,10 +901,10 @@ describe('multi-tenant, branches, offline sync', () => {
       // username exists in both, so use the slug recorded in DB via org list
       // is unavailable; fall back to direct session switch below.
       const rows = await db.query(
-        `SELECT o.slug FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
+        `SELECT o.shop_code FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
          WHERE s.plan_code = 'legacy' LIMIT 1`)
       await call('POST', '/api/auth/login',
-        { username: 'abdullah', password: 'KayanTest2026', organizationSlug: rows[0].slug }, false)
+        { username: 'abdullah', password: 'KayanTest2026', shopCode: rows[0].shop_code }, false)
       org = await call('GET', '/api/organization')
     }
     expect(org.data.isPlatformAdmin).toBe(true)
@@ -854,7 +918,7 @@ describe('multi-tenant, branches, offline sync', () => {
       { action: 'approve' })
     expect(again.status).toBe(409)
 
-    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgBShopCode }, false)
     const sub = await call('GET', '/api/subscription')
     expect(sub.data.subscription.planCode).toBe('basic')
     expect(sub.data.subscription.status).toBe('active')
@@ -866,7 +930,7 @@ describe('multi-tenant, branches, offline sync', () => {
     const [{ slug }] = await db.query(
       `SELECT o.slug FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
        WHERE s.plan_code = 'legacy' LIMIT 1`)
-    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: slug }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgShopCode }, false)
     const save = await call('POST', '/api/store-settings', { settings: {
       onlineStoreEnabled: 'true', onlineDeliveryFee: '50', onlineFreeDeliveryAbove: '1000',
       onlineStoreTagline: 'ملابس بيتي ومفروشات',
@@ -912,7 +976,12 @@ describe('multi-tenant, branches, offline sync', () => {
     const big = await call('POST', `/api/shop/${slug}/orders`, {
       ...orderBody, idempotencyKey: 'web-order-big', items: [{ variantId, quantity: 99 }],
     }, false)
-    expect(big.status).toBe(409)
+    expect(big.status).toBe(400) // per-variant cap (item 17)
+    const oversell = await call('POST', `/api/shop/${slug}/orders`, {
+      ...orderBody, idempotencyKey: 'web-order-oversell',
+      items: [{ variantId, quantity: Math.min(30, stockBefore + 5) }],
+    }, false)
+    expect(oversell.status).toBe(409)
 
     // Order is inside the program; status flow enforced; cancel restocks.
     const orders = await call('GET', '/api/online-orders')
@@ -1020,7 +1089,7 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(missing.text).toContain('المتجر غير موجود')
 
     // Another tenant never sees this shop's orders.
-    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', organizationSlug: 'tenant-b' }, false)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: orgBShopCode }, false)
     const otherOrders = await call('GET', '/api/online-orders')
     expect(otherOrders.data.items.find((x: any) => x.id === order.data.id)).toBeUndefined()
     const otherShop = await call('GET', '/api/shop/tenant-b', undefined, false)
@@ -1028,6 +1097,134 @@ describe('multi-tenant, branches, offline sync', () => {
     // A custom domain can belong to one shop only.
     const dupDomain = await call('POST', '/api/store-settings', { settings: { onlineStoreDomain: 'tayba-store.vercel.app' } })
     expect(dupDomain.status).toBe(409)
+  })
+
+  it('store fixes: delivered= sale+cash once, return undoes, expiry+rate+phone guards, asked loop closes', async () => {
+    const [{ slug, shop_code: shopCode }] = await db.query(
+      `SELECT o.slug, o.shop_code FROM organizations o JOIN subscriptions s ON s.organization_id = o.id
+       WHERE s.plan_code = 'legacy' LIMIT 1`)
+    // Security: slug is not a login factor — the shop code binds the session.
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode }, false)
+    const stockOf = async () => {
+      const shop = await call('GET', `/api/shop/${slug}`, undefined, false)
+      return shop.data.products.find((x: any) => x.name === 'بيجامة قطيفة').variants[0].quantity
+    }
+    const mkOrder = (phone: string, key: string, extra: any = {}) => call(
+      'POST', `/api/shop/${slug}/orders`, {
+        customerName: 'عميلة اختبار', customerPhone: phone, fulfillment: 'delivery',
+        city: 'الأقصر', address: 'شارع الطيب',
+        items: [{ variantId, quantity: 1 }], idempotencyKey: key, ...extra,
+      }, false)
+
+    // Item 17: landline/fake numbers and bots never reserve stock.
+    expect((await mkOrder('0951234567', 'fix-landline')).status).toBe(400)
+    expect((await mkOrder('01312345678', 'fix-fake')).status).toBe(400)
+    expect((await mkOrder('01001112223', 'fix-bot', { website: 'spam' })).status).toBe(400)
+
+    // Item 14 + delivery-fee-after-confirm: delivered records ONE sale.
+    const stock0 = await stockOf()
+    const order = await mkOrder('01001112223', 'fix-delivered')
+    expect(order.status).toBe(201)
+    expect(order.data.reservationExpiresAt).toBeTruthy()
+    expect(order.data.allocations.length).toBeGreaterThan(0)
+    expect(await stockOf()).toBe(stock0 - 1)
+    await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'confirmed' })
+    const fee = await call('PATCH', `/api/online-orders/${order.data.id}`, { deliveryFee: 80 })
+    expect(fee.data.deliveryFee).toBe(80)
+    expect(fee.data.total).toBe(430)
+    for (const st of ['preparing', 'ready']) await call('PATCH', `/api/online-orders/${order.data.id}`, { status: st })
+    const stockBeforeDelivery = await stockOf()
+    const delivered = await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'delivered' })
+    expect(delivered.data.status).toBe('delivered')
+    expect(delivered.data.saleId).toBeTruthy()
+    expect(delivered.data.saleInvoiceNo).toBeTruthy()
+    expect(await stockOf()).toBe(stockBeforeDelivery) // no double deduction
+    const [saleRow] = await db.query(
+      'SELECT total, subtotal, status FROM sales WHERE id = $1', [delivered.data.saleId])
+    expect(Number(saleRow.total)).toBe(430)
+    expect(Number(saleRow.subtotal)).toBe(350)
+    const cashIn = await db.query(
+      `SELECT amount_in FROM cash_ledger WHERE reference_type='online_order' AND reference_id=$1 AND amount_in>0`,
+      [order.data.id])
+    expect(cashIn).toHaveLength(1)
+    expect(Number(cashIn[0].amount_in)).toBe(430)
+    // Re-delivering is a no-op: still exactly one sale.
+    await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'delivered' })
+    const saleCount = await db.query(
+      'SELECT COUNT(*)::int n FROM sales WHERE idempotency_key = $1', [`online-order:${order.data.id}`])
+    expect(saleCount[0].n).toBe(1)
+    // Item 19: the customer spend/last-visit include the store order.
+    const cust = await call('GET', '/api/customers?q=01001112223')
+    expect(cust.data).toHaveLength(1)
+    expect(cust.data[0].totalPurchases).toBe(430)
+    expect(cust.data[0].lastVisitAt).toBeTruthy()
+    // Customers paginate instead of truncating.
+    const page1 = await call('GET', '/api/customers?page=1&pageSize=1')
+    // Reliability: paged callers get the envelope with the real total.
+    expect(page1.data.items).toHaveLength(1)
+    expect(page1.data.total).toBeGreaterThanOrEqual(1)
+    expect(page1.data.hasMore).toBe(page1.data.total > 1)
+
+    // Return after «تم التنفيذ»: restock + void sale + cash out.
+    const returned = await call('PATCH', `/api/online-orders/${order.data.id}`, { status: 'returned' })
+    expect(returned.data.status).toBe('returned')
+    expect(returned.data.returnedAt).toBeTruthy()
+    expect(await stockOf()).toBe(stock0)
+    const [voided] = await db.query('SELECT status FROM sales WHERE id = $1', [delivered.data.saleId])
+    expect(voided.status).toBe('voided')
+    const cashOut = await db.query(
+      `SELECT amount_out FROM cash_ledger WHERE reference_type='online_order' AND reference_id=$1 AND amount_out>0`,
+      [order.data.id])
+    expect(cashOut).toHaveLength(1)
+    expect(Number(cashOut[0].amount_out)).toBe(430)
+
+    // Item 17: unconfirmed reservation expires and stock returns by itself.
+    const stale = await mkOrder('01002223334', 'fix-expiry')
+    expect(stale.status).toBe(201)
+    expect(await stockOf()).toBe(stock0 - 1)
+    await db.query(
+      `UPDATE online_orders SET reservation_expires_at = now() - interval '1 hour' WHERE id = $1`,
+      [stale.data.id])
+    expect(await stockOf()).toBe(stock0) // catalog read sweeps it
+    const staleList = await call('GET', '/api/online-orders?status=cancelled')
+    const staleRow = staleList.data.items.find((o: any) => o.id === stale.data.id)
+    expect(staleRow.cancelReason).toContain('انتهت مدة الحجز')
+
+    // Item 17: rate/active caps per phone.
+    const r1 = await mkOrder('01003334445', 'fix-rate-1')
+    const r2 = await mkOrder('01003334445', 'fix-rate-2')
+    const r3 = await mkOrder('01003334445', 'fix-rate-3')
+    expect([r1.status, r2.status, r3.status]).toEqual([201, 201, 201])
+    expect((await mkOrder('01003334445', 'fix-rate-4')).status).toBe(429)
+    for (const r of [r1, r2, r3])
+      await call('PATCH', `/api/online-orders/${r.data.id}`, { status: 'cancelled' })
+    expect(await stockOf()).toBe(stock0)
+
+    // Item 20: «عميل سأل» keeps who to notify and the loop closes.
+    const asked = await call('POST', '/api/customer-requests', {
+      query: 'دفاية أطفال', size: '8', customerName: 'أم يوسف', customerPhone: '01004445556',
+    })
+    expect(asked.status).toBe(201)
+    const groups = await call('GET', '/api/customer-requests?days=90')
+    const group = groups.data.items.find((g: any) => g.query === 'دفاية أطفال')
+    expect(group).toBeTruthy()
+    expect(group.customers[0].phone).toBe('01004445556')
+    expect(group.ids).toContain(asked.data.id)
+    const closed = await call('POST', '/api/customer-requests/close',
+      { ids: group.ids, status: 'fulfilled' })
+    expect(closed.data.closed).toBe(group.ids.length)
+    const after = await call('GET', '/api/customer-requests?days=90')
+    expect(after.data.items.find((g: any) => g.query === 'دفاية أطفال')).toBeUndefined()
+
+    // واقف: freshly stocked variant is not stagnant; branch is named.
+    const intel = await call('GET', '/api/intelligence?stagnantDays=60')
+    expect(intel.data.branchName).toBeTruthy()
+    expect(intel.data.stagnant.find((x: any) => x.variantId === variantId)).toBeUndefined()
+
+    // Restore the session the next test expects.
+    const [{ shop_code: tenantBCode }] = await db.query(
+      `SELECT shop_code FROM organizations WHERE slug = 'tenant-b'`)
+    await call('POST', '/api/auth/login', { username: 'abdullah', password: 'KayanTest2026', shopCode: tenantBCode }, false)
   })
 
   it('auth hardening: guessing locks, legacy PIN upgrades without lockout, shops stay isolated', async () => {
@@ -1042,7 +1239,7 @@ describe('multi-tenant, branches, offline sync', () => {
       `UPDATE users SET password_hash = NULL, must_change_password = true
         WHERE username = 'legacy-admin'`)
     const legacyLogin = await call('POST', '/api/auth/login',
-      { username: 'legacy-admin', pin: '975310', organizationSlug: 'tenant-b' }, false)
+      { username: 'legacy-admin', pin: '975310', shopCode: orgBShopCode }, false)
     expect(legacyLogin.status).toBe(200)
     expect(legacyLogin.data.user.mustChangeCredential).toBe(true)
     // Restricted session: shop data unreachable until upgrade.
@@ -1056,11 +1253,11 @@ describe('multi-tenant, branches, offline sync', () => {
     expect((await call('GET', '/api/products')).status).toBe(200)
     // Old PIN no longer logs the admin in; new password does, bound to the shop.
     expect((await call('POST', '/api/auth/login',
-      { username: 'legacy-admin', pin: '975310', organizationSlug: 'tenant-b' }, false)).status).toBe(401)
+      { username: 'legacy-admin', pin: '975310', shopCode: orgBShopCode }, false)).status).toBe(401)
     expect((await call('POST', '/api/auth/login',
-      { username: 'legacy-admin', password: 'BrandNewPass2026', organizationSlug: 'tayba-test' }, false)).status).toBe(401)
+      { username: 'legacy-admin', password: 'BrandNewPass2026', shopCode: orgShopCode }, false)).status).toBe(401)
     expect((await call('POST', '/api/auth/login',
-      { username: 'legacy-admin', password: 'BrandNewPass2026', organizationSlug: 'tenant-b' }, false)).status).toBe(200)
+      { username: 'legacy-admin', password: 'BrandNewPass2026', shopCode: orgBShopCode }, false)).status).toBe(200)
 
     // Cashier guessing: 5 wrong PINs lock the account, correct PIN is refused while locked.
     const lockme = await call('POST', '/api/users', {
@@ -1069,22 +1266,22 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(lockme.status).toBe(201)
     for (let i = 0; i < 5; i++) {
       const wrong = await call('POST', '/api/auth/login',
-        { username: 'lockme', pin: '111111', organizationSlug: 'tenant-b' }, false)
+        { username: 'lockme', pin: '111111', shopCode: orgBShopCode }, false)
       expect(wrong.status).toBe(401)
     }
     const lockedOut = await call('POST', '/api/auth/login',
-      { username: 'lockme', pin: '864209', organizationSlug: 'tenant-b' }, false)
+      { username: 'lockme', pin: '864209', shopCode: orgBShopCode }, false)
     expect(lockedOut.status).toBe(429)
     await db.query(`UPDATE users SET locked_until = now() - interval '1 minute' WHERE username = 'lockme'`)
     await db.query(`DELETE FROM login_attempts`)
     expect((await call('POST', '/api/auth/login',
-      { username: 'lockme', pin: '864209', organizationSlug: 'tenant-b' }, false)).status).toBe(200)
+      { username: 'lockme', pin: '864209', shopCode: orgBShopCode }, false)).status).toBe(200)
     // Cashier of one shop cannot log into another shop.
     expect((await call('POST', '/api/auth/login',
-      { username: 'lockme', pin: '864209', organizationSlug: 'tayba-test' }, false)).status).toBe(401)
+      { username: 'lockme', pin: '864209', shopCode: orgShopCode }, false)).status).toBe(401)
     // Weak credentials are refused at creation.
     await call('POST', '/api/auth/login',
-      { username: 'legacy-admin', password: 'BrandNewPass2026', organizationSlug: 'tenant-b' }, false)
+      { username: 'legacy-admin', password: 'BrandNewPass2026', shopCode: orgBShopCode }, false)
     expect((await call('POST', '/api/users', {
       username: 'weak-admin', name: 'ضعيف', role: 'admin', password: 'short1', pin: '864209',
     })).status).toBe(400)
@@ -1141,9 +1338,14 @@ describe('multi-tenant, branches, offline sync', () => {
       }
       if (u.includes('userinfo')) return jsonRes({ email: 'owner@noor.example' })
       if (u.includes('drive/v3/files?q=')) return jsonRes({ files: [] })
+      if (u.includes('uploadType=resumable'))
+        return new Response(null, { status: 200, headers: { location: 'https://upload.example/session' } })
+      if (u === 'https://upload.example/session') {
+        uploaded = gunzipSync(Buffer.from(init.body)).toString('utf8')
+        return jsonRes({ id: 'file-1', name: 'backup.json.gz' }, 201)
+      }
       if (u.includes('drive/v3/files/folder-kayan') || u.includes('drive/v3/files/chosen-folder')) return jsonRes({ id: u.includes('chosen-folder') ? 'chosen-folder' : 'folder-kayan', name: 'نسخ المحل', mimeType: 'application/vnd.google-apps.folder', trashed: false })
       if (u.endsWith('drive/v3/files')) return jsonRes({ id: 'folder-kayan' })
-      if (u.includes('upload/drive/v3/files')) { uploaded = String(init.body); return jsonRes({ id: 'file-1', name: 'backup.json' }) }
       if (u.includes('oauth2.googleapis.com/revoke')) return jsonRes({})
       throw new Error('unexpected fetch ' + u)
     }) as any
@@ -1174,7 +1376,7 @@ describe('multi-tenant, branches, offline sync', () => {
       // Backup now: uploads this shop only (Noor), not Tayba/tenant data.
       const backup = await call('POST', '/api/drive/backup-now')
       expect(backup.status, JSON.stringify(backup.data)).toBe(200)
-      expect(backup.data.fileName).toMatch(/^kayan-N-[A-Z2-9]{6}-/)
+      expect(backup.data.fileName).toMatch(/^kayan-backup-.*\.json\.gz$/)
       expect(uploaded).toContain('Noor Store')
       expect(uploaded).not.toContain('بيجامة قطيفة')
       expect(uploaded).not.toContain('pin_hash')

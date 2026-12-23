@@ -8,6 +8,9 @@ export interface SessionUser {
   /** Server mode: the branch this user sells in (auth payload). */
   branch_id?: string | null
   branchId?: string | null
+  organizationId?: string | null
+  organization_id?: string | null
+  offlineSession?: boolean
 }
 
 export interface Variant {

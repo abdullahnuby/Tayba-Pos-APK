@@ -30,7 +30,7 @@ describe('returnSale', () => {
     expect(variant.quantity).toBe(47) // 50 - 5 sold + 2 returned
   })
 
-  it('blocks a cash return over 200 EGP by a cashier without manager approval', async () => {
+  it('blocks a return over 200 EGP by a cashier without manager approval (any method)', async () => {
     const { userId, sessionId, variantId, db } = await seedBasics()
     const sale = await makeSale(userId, sessionId, variantId, 20, 400) // 400 EGP sale
     const saleItem = query<any>(db, 'SELECT id FROM sale_items WHERE sale_id=?', [sale.id])[0]
@@ -39,7 +39,7 @@ describe('returnSale', () => {
       userId, role: 'cashier', saleId: sale.id,
       lines: [{ saleItemId: saleItem.id, variantId, quantity: 15 }], // 300 EGP > 200 limit
       refundMethod: 'cash',
-    })).rejects.toThrow(/مرتجع نقدي كبير يحتاج موافقة المدير/)
+    })).rejects.toThrow(/مرتجع أكبر من 200 يحتاج موافقة المدير/)
   })
 
   it('rejects returning more than was originally sold on that line', async () => {
@@ -87,5 +87,61 @@ describe('returnSale', () => {
 
     const customer = query<any>(db, 'SELECT balance FROM customers WHERE id=?', [customerId])[0]
     expect(customer.balance).toBe(60) // 100 owed - 40 returned
+  })
+})
+
+describe('returnSale — exact pricing and locked refund method', () => {
+  it('refunds a whole dozen line at its exact pack price, net of discount', async () => {
+    const { db, variantId, userId, sessionId } = await seedBasics()
+    const sale = await completeSale({
+      userId, registerSessionId: sessionId,
+      cart: [{ variantId, quantity: 12, price: 83.33, unit: 'dozen', factor: 12, lineTotalCents: 100000 } as any],
+      discount: 100, paid: 900, paymentMethod: 'transfer', role: 'manager', managerApproved: true,
+      payments: [{ method: 'transfer', amount: 900 }],
+    })
+    const saleItem = query<any>(db, 'SELECT id FROM sale_items WHERE sale_id=?', [sale.id])[0]
+
+    // Wrong method is refused: a transfer sale never refunds cash.
+    await expect(returnSale({
+      userId, role: 'manager', saleId: sale.id,
+      lines: [{ saleItemId: saleItem.id, variantId, quantity: 12 }],
+      refundMethod: 'cash',
+    })).rejects.toThrow(/طريقة الرد تتحدد/)
+
+    const result = await returnSale({
+      userId, role: 'manager', saleId: sale.id,
+      lines: [{ saleItemId: saleItem.id, variantId, quantity: 12 }],
+      refundMethod: 'transfer',
+    })
+    expect(result.total).toBe(900) // 1000 pack price - 100 discount, not 999.96-based
+    expect(result.portions).toEqual([{ method: 'transfer', amount: 900 }])
+    const cash = query<any>(db, "SELECT COALESCE(SUM(amount_out),0) amount FROM cash_ledger WHERE entry_type='SALE_RETURN'")[0]
+    expect(cash.amount).toBe(0)
+  })
+
+  it('splits a partial-payment return between card and customer balance', async () => {
+    const { db, variantId, userId, sessionId } = await seedBasics()
+    const customerId = uuid()
+    run(db, `INSERT INTO customers(id,name,balance) VALUES(?,?,0)`, [customerId, 'عميل تجريبي'])
+    const sale = await completeSale({
+      userId, registerSessionId: sessionId, customerId,
+      cart: [{ variantId, quantity: 10, price: 20 } as any],
+      discount: 0, paid: 100, paymentMethod: 'card', role: 'cashier',
+      payments: [{ method: 'card', amount: 100 }],
+    })
+    const saleItem = query<any>(db, 'SELECT id FROM sale_items WHERE sale_id=?', [sale.id])[0]
+
+    const result = await returnSale({
+      userId, role: 'cashier', saleId: sale.id, customerId,
+      lines: [{ saleItemId: saleItem.id, variantId, quantity: 10 }],
+    })
+    expect(result.total).toBe(200)
+    expect(result.refundMethod).toBe('mixed')
+    expect(result.portions).toEqual([
+      { method: 'card', amount: 100 },
+      { method: 'credit', amount: 100 },
+    ])
+    const customer = query<any>(db, 'SELECT balance FROM customers WHERE id=?', [customerId])[0]
+    expect(customer.balance).toBe(0)
   })
 })

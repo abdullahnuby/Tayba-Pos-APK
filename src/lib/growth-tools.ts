@@ -7,7 +7,7 @@
 // existing /api endpoints (server + offline share those shapes) and only
 // write after an explicit owner confirmation.
 
-import { normalizePhone } from './phone'
+import { normalizeEgyptianMobile, normalizePhone } from './phone'
 
 export const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100
 
@@ -523,9 +523,12 @@ export function offerPrice(sellPrice: number, discountPercent: number): number {
 export interface MorningBrief {
   yesterdaySalesTotal: number
   yesterdayInvoices: number
+  branchName: string | null
   lowStock: Array<{ name: string; quantity: number; coverageDays: number | null }>
-  requested: Array<{ query: string; requests: number }>
+  lowStockTotal: number
+  requested: Array<{ query: string; requests: number; customers: Array<{ name: string | null; phone: string | null }> }>
   stagnant: Array<{ name: string; quantity: number; tiedValue: number }>
+  stagnantTotal: number
   reorderSuppliers: Array<{ supplierName: string; items: number; estimatedCost: number }>
   supplierDueSoon: Array<{ supplierName: string; amount: number; dueDate: string; overdue: boolean }>
   headline: string
@@ -541,6 +544,16 @@ export function addDaysISO(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10)
 }
 
+/** Cairo calendar day of a timestamp — never slice a UTC ISO string, that
+ *  shifts late-evening Cairo sales into the wrong day. Plain YYYY-MM-DD
+ *  (legacy dates) pass through unchanged. */
+export function cairoDayOf(raw: unknown): string {
+  const text = String(raw || '')
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
+  const d = new Date(text)
+  return Number.isNaN(d.getTime()) ? '' : cairoDateString(d)
+}
+
 export function buildMorningBrief(input: {
   sales: any[]
   intelligence: any | null
@@ -551,26 +564,31 @@ export function buildMorningBrief(input: {
   const yesterday = addDaysISO(today, -1)
   const ySales = (input.sales || []).filter(s => {
     if (s.status && s.status !== 'completed') return false
-    const raw = String(s.legacyDate || s.legacy_date || s.createdAt || s.created_at || s.date || '')
-    const day = raw.length >= 10 && raw[4] === '-' ? raw.slice(0, 10) : cairoDateString(new Date(raw))
-    return day === yesterday
+    const raw = s.legacyDate || s.legacy_date || s.createdAt || s.created_at || s.date || ''
+    return cairoDayOf(raw) === yesterday
   })
   const intel = input.intelligence || {}
   const brief: MorningBrief = {
     yesterdaySalesTotal: round2(ySales.reduce((sum, s) => sum + Number(s.total || 0), 0)),
     yesterdayInvoices: ySales.length,
+    branchName: intel.branchName ? String(intel.branchName) : null,
     lowStock: (intel.lowCoverage || []).slice(0, 5).map((x: any) => ({
       name: String(x.name || ''), quantity: Number(x.quantity || 0),
       coverageDays: x.coverageDays == null ? null : Number(x.coverageDays),
     })),
+    lowStockTotal: Number(intel.lowCoverageTotal ?? (intel.lowCoverage || []).length),
     requested: (intel.requested || []).slice(0, 5).map((x: any) => ({
       query: [x.query, x.size, x.color].filter(Boolean).join(' · '),
       requests: Number(x.requests || 0),
+      customers: (x.customers || []).map((c: any) => ({
+        name: c.name || null, phone: c.phone || null,
+      })),
     })),
     stagnant: (intel.stagnant || []).slice(0, 5).map((x: any) => ({
       name: String(x.name || ''), quantity: Number(x.quantity || 0),
       tiedValue: round2(Number(x.tiedValue || 0)),
     })),
+    stagnantTotal: Number(intel.stagnantTotal ?? (intel.stagnant || []).length),
     reorderSuppliers: (intel.bySupplier || []).slice(0, 3).map((g: any) => ({
       supplierName: String(g.supplierName || 'مورد'),
       items: (g.items || []).length,
@@ -584,6 +602,7 @@ export function buildMorningBrief(input: {
     headline: '',
   }
   const bits: string[] = []
+  if (brief.branchName) bits.push(`فرع ${brief.branchName}`)
   bits.push(brief.yesterdayInvoices
     ? `امبارح ${brief.yesterdayInvoices} فاتورة بـ ${brief.yesterdaySalesTotal} ج.م`
     : 'مفيش مبيعات مسجلة امبارح')
@@ -616,26 +635,37 @@ export function whatsappSegment(
 ): SegmentCustomer[] {
   const today = options.today || cairoDateString()
   const minSpend = options.minSpend ?? 1000
+  const seenPhones = new Set<string>()
   return (customers || [])
     .filter(c => c.marketingConsent === true || c.marketing_consent === true || c.marketing_consent === 1)
     .map(c => ({
       id: String(c.id),
       name: String(c.name || ''),
-      phone: normalizePhone(c.phone) || '',
+      // Item 19: only a real Egyptian mobile enters the queue — landlines
+      // and malformed numbers are excluded, not messaged.
+      phone: normalizeEgyptianMobile(c.phone) || '',
       lastVisitAt: c.lastVisitAt || c.last_visit_at || null,
       totalPurchases: Number(c.totalPurchases ?? c.total_purchases ?? 0),
       balance: Number(c.balance || 0),
     }))
     .filter(c => c.phone)
+    .sort((a, b) => b.totalPurchases - a.totalPurchases)
+    // One message per number, even if duplicate customer rows share it.
+    .filter(c => {
+      if (seenPhones.has(c.phone)) return false
+      seenPhones.add(c.phone)
+      return true
+    })
     .filter(c => {
       if (kind === 'allConsented') return true
-      if (kind === 'highSpend') return c.totalPurchases >= minSpend
+      if (kind === 'highSpend') return c.totalPurchases >= minSpend && c.totalPurchases > 0
       if (kind === 'hasBalance') return c.balance > 0
       const days = kind === 'inactive30' ? 30 : kind === 'inactive60' ? 60 : 90
-      if (!c.lastVisitAt) return true
-      return String(c.lastVisitAt).slice(0, 10) <= addDaysISO(today, -days)
+      // «غايب» means bought before and stopped — never-bought customers
+      // are not inactive and stay out of win-back segments.
+      if (!c.lastVisitAt) return false
+      return cairoDayOf(c.lastVisitAt) <= addDaysISO(today, -days)
     })
-    .sort((a, b) => b.totalPurchases - a.totalPurchases)
 }
 
 export function renderWhatsappTemplate(template: string, customer: SegmentCustomer, storeName: string): string {
@@ -693,6 +723,10 @@ export function buildSupplierStatement(input: {
       date: dayOf(p.date || p.createdAt || p.created_at),
       total: round2(Number(p.total || 0)),
       paidOnInvoice: round2(Number(p.paid || 0)),
+      // Server-maintained truth when present: remaining after allocated
+      // payments + returns, and the invoice's own due date.
+      remaining: p.remaining == null ? null : round2(Number(p.remaining)),
+      dueDate: p.dueDate || p.due_date ? dayOf(p.dueDate || p.due_date) : null,
     }))
     .sort((a, b) => a.date.localeCompare(b.date))
   const payments = (input.payments || [])
@@ -712,7 +746,7 @@ export function buildSupplierStatement(input: {
       date: p.date,
       label: `فاتورة شراء ${p.invoiceNo}`,
       debit: p.total, credit: 0,
-      dueDate: addDaysISO(p.date, input.termsDays),
+      dueDate: p.dueDate || addDaysISO(p.date, input.termsDays),
     })),
     ...payments.map(p => ({
       date: p.date,
@@ -733,9 +767,9 @@ export function buildSupplierStatement(input: {
   for (const p of purchases) {
     const covered = Math.min(p.total, remainingPayments)
     remainingPayments = round2(remainingPayments - covered)
-    const remaining = round2(p.total - covered)
+    const remaining = p.remaining != null ? p.remaining : round2(p.total - covered)
     if (remaining > 0) {
-      const dueDate = addDaysISO(p.date, input.termsDays)
+      const dueDate = p.dueDate || addDaysISO(p.date, input.termsDays)
       const dueInDays = Math.round(
         (new Date(`${dueDate}T12:00:00Z`).getTime() - new Date(`${today}T12:00:00Z`).getTime()) / 86400000,
       )

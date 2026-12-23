@@ -13,9 +13,9 @@ function nullableNumber(v:any){if(v===null||v===undefined||String(v).trim()===''
 
 export async function handleCatalogRoutes(ctx: RouteCtx): Promise<Response | null> {
   const { req, u, p, method, user } = ctx
-  if(p==='/variants' && method==='GET'){ const q=(u.searchParams.get('search')||'').trim(); const limit=Math.max(1,Math.min(Number(u.searchParams.get('limit')||20),100)); if(!q)return jsonResponse({items:[]}); const db=await getDb(); const rows=query<any>(db,`SELECT v.*,p.name product_name,p.category_id,c.name category_name FROM product_variants v JOIN products p ON p.id=v.product_id JOIN categories c ON c.id=p.category_id WHERE v.sku LIKE ? OR COALESCE(v.barcode,'') LIKE ? ORDER BY v.sku LIMIT ${limit}`,[`%${q}%`,`%${q}%`]); return jsonResponse({items:rows.map(rowToVariant)}) }
+  if(p==='/variants' && method==='GET'){ const q=(u.searchParams.get('search')||'').trim(); const limit=Math.max(1,Math.min(Number(u.searchParams.get('limit')||20),100)); if(!q)return jsonResponse({items:[]}); const db=await getDb(); const rows=query<any>(db,`SELECT v.*,p.name product_name,p.category_id,c.name category_name FROM product_variants v JOIN products p ON p.id=v.product_id JOIN categories c ON c.id=p.category_id WHERE v.sku LIKE ? OR COALESCE(v.barcode,'') LIKE ? ORDER BY v.sku LIMIT ${limit}`,[`%${q}%`,`%${q}%`]); return jsonResponse({items:rows.map((r:any)=>rowToVariant(r,['admin','manager'].includes(user!.role)))}) }
   if(p==='/stock-ledger' && method==='GET'){ const db=await getDb(); const vid=u.searchParams.get('variantId'); const type=u.searchParams.get('type'); const from=u.searchParams.get('from'); const to=u.searchParams.get('to'); const limit=Math.max(1,Math.min(Number(u.searchParams.get('limit')||200),1000)); const where=['1=1']; const params:any[]=[]; if(vid){where.push('sm.variant_id=?');params.push(vid)} if(type){where.push('sm.type=?');params.push(type)} if(from){where.push('date(sm.created_at)>=date(?)');params.push(from)} if(to){where.push('date(sm.created_at)<=date(?)');params.push(to)} const rows=query<any>(db,`SELECT sm.*,v.sku,v.size,v.color,p.name product_name FROM stock_movements sm JOIN product_variants v ON v.id=sm.variant_id JOIN products p ON p.id=v.product_id WHERE ${where.join(' AND ')} ORDER BY sm.created_at DESC LIMIT ${limit}`,params); return jsonResponse({items:rows}) }
-  if(p==='/products' && method==='GET'){ return jsonResponse(await listProductsResponse(u)) }
+  if(p==='/products' && method==='GET'){ return jsonResponse(await listProductsResponse(u,['admin','manager'].includes(user!.role))) }
   if(p==='/products/export' && method==='GET'){
     if(!['admin','manager'].includes(user!.role)) return jsonResponse({error:'صلاحية غير كافية'},403)
     const db=await getDb()
@@ -40,7 +40,10 @@ export async function handleCatalogRoutes(ctx: RouteCtx): Promise<Response | nul
         else if(brandId) run(db,"UPDATE products SET brand_id=?,updated_at=datetime('now') WHERE id=?",[brandId,product.id])
 
         const sku=String(raw.sku||'').trim(); const barcode=String(raw.barcode||'').trim()||null
-        const existing=query<any>(db,"SELECT * FROM product_variants WHERE (sku=? AND ?<>'') OR (barcode=? AND ? IS NOT NULL AND ?<>'') LIMIT 1",[sku,sku,barcode,barcode,barcode])[0]
+        const bySku=sku?query<any>(db,'SELECT * FROM product_variants WHERE sku=? LIMIT 1',[sku])[0]:null
+        const byBarcode=barcode?query<any>(db,'SELECT * FROM product_variants WHERE barcode=? LIMIT 1',[barcode])[0]:null
+        if(bySku&&byBarcode&&bySku.id!==byBarcode.id) throw new Error(`تعارض استيراد: SKU ${sku} لصنف والباركود ${barcode} لصنف آخر — راجع الصف قبل إعادة الاستيراد`)
+        const existing=bySku||byBarcode
         if(existing){
           if(mode==='skip'){skipped++;continue}
           const quantity=updateQuantities?Math.max(0,Math.floor(Number(raw.quantity)||0)):Number(existing.quantity||0); const delta=quantity-Number(existing.quantity||0)
@@ -60,7 +63,7 @@ export async function handleCatalogRoutes(ctx: RouteCtx): Promise<Response | nul
     return jsonResponse({ok:true,created,updated,skipped,total:rows.length})
   }
 
-  const pm2=p.match(/^\/products\/([^/]+)$/); if(pm2){ const id=pm2[1]; const db=await getDb(); if(method==='GET'){ const row=mapProduct(db,id); return row?jsonResponse(row):jsonResponse({error:'غير موجود'},404)} if(method==='DELETE'){
+  const pm2=p.match(/^\/products\/([^/]+)$/); if(pm2){ const id=pm2[1]; const db=await getDb(); if(method==='GET'){ const row=mapProduct(db,id,['admin','manager'].includes(user!.role)); return row?jsonResponse(row):jsonResponse({error:'غير موجود'},404)} if(method==='DELETE'){
     if(!['admin','manager'].includes(user!.role))
       return jsonResponse({error:'صلاحية غير كافية'},403)
     const activity=query<any>(

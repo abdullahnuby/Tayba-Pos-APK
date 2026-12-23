@@ -7,6 +7,15 @@
       "headers": [
         {
           "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ],
+      "source": "/assets/(.*)"
+    },
+    {
+      "headers": [
+        {
+          "key": "Cache-Control",
           "value": "no-store"
         },
         {
@@ -66,6 +75,14 @@
     {
       "path": "/api/cron/drive-backups",
       "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/cron/drive-backups",
+      "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/cron/drive-backups",
+      "schedule": "0 13 * * *"
     }
   ]
 }

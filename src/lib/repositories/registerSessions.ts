@@ -32,42 +32,53 @@ export async function closeSession(id:string,closingFloat:number){
     const sales=query<any>(db,`SELECT
       COALESCE(SUM(total),0) totalSales,
       COUNT(*) invoiceCount,
-      COALESCE(SUM(CASE WHEN payment_method='cash' THEN total ELSE 0 END),0) cashSales,
-      COALESCE(SUM(CASE WHEN payment_method='card' THEN total ELSE 0 END),0) cardSales,
-      COALESCE(SUM(CASE WHEN payment_method='transfer' THEN total ELSE 0 END),0) transferSales,
-      COALESCE(SUM(CASE WHEN payment_method='credit' THEN total ELSE 0 END),0) creditSales
+      COALESCE(SUM(MAX(total-paid,0)),0) creditSales
       FROM sales WHERE register_session_id=? AND status='completed'`,[id])[0]||{}
+    // Method totals come from allocations, so split/partial sales count
+    // only what was actually taken by each method.
+    const methodRows=query<any>(db,`SELECT sp.method,COALESCE(SUM(sp.amount),0) amount
+      FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+      WHERE s.register_session_id=? AND s.status='completed' GROUP BY sp.method`,[id])
+    const byMethod=(method:string)=>Number(methodRows.find((r:any)=>r.method===method)?.amount||0)
+    const cashSales=byMethod('cash'),cardSales=byMethod('card'),transferSales=byMethod('transfer')
     const customerCash=Number(query<any>(db,"SELECT COALESCE(SUM(amount),0) amount FROM customer_payments WHERE register_session_id=? AND method='cash'",[id])[0]?.amount||0)
-    const cashRefunds=Number(query<any>(db,"SELECT COALESCE(SUM(sr.total),0) total FROM sale_returns sr JOIN sales s ON s.id=sr.sale_id WHERE s.register_session_id=? AND sr.status='completed' AND COALESCE(sr.refund_method,'cash')='cash'",[id])[0]?.total||0)
+    // Cash refunds are what actually left this drawer in this shift,
+    // regardless of which shift sold the original invoice.
+    const cashRefunds=Number(query<any>(db,"SELECT COALESCE(SUM(amount_out),0) amount FROM cash_ledger WHERE register_session_id=? AND entry_type='SALE_RETURN'",[id])[0]?.amount||0)
     const expenses=Number(query<any>(db,"SELECT COALESCE(SUM(amount),0) amount FROM expenses WHERE register_session_id=?",[id])[0]?.amount||0)
-    const cashIn=Number(query<any>(db,'SELECT COALESCE(SUM(amount_in),0) amount FROM cash_ledger WHERE register_session_id=?',[id])[0]?.amount||0)
-    const cashOut=Number(query<any>(db,'SELECT COALESCE(SUM(amount_out),0) amount FROM cash_ledger WHERE register_session_id=?',[id])[0]?.amount||0)
+    const cashIn=Number(query<any>(db,"SELECT COALESCE(SUM(amount_in),0) amount FROM cash_ledger WHERE register_session_id=? AND entry_type='CASH_IN'",[id])[0]?.amount||0)
+    const cashOut=Number(query<any>(db,"SELECT COALESCE(SUM(amount_out),0) amount FROM cash_ledger WHERE register_session_id=? AND entry_type='CASH_OUT'",[id])[0]?.amount||0)
     const expected=cashExpected(db,id)-expenses
+    // Everything else that moved the drawer (voids, purchases, supplier
+    // cash...) so the report equation reconciles to expectedCash exactly.
+    const openingFloat=Number(session.opening_float||0)
+    const otherCashNet=Math.round((expected-(openingFloat+cashSales+customerCash+cashIn-cashRefunds-cashOut-expenses))*100)/100
     const difference=Number((closingFloat-expected).toFixed(2))
 
     run(db,"UPDATE register_sessions SET closing_float=?,expected_cash=?,difference=?,cash_sales=?,card_sales=?,transfer_sales=?,status='closed',closed_at=datetime('now') WHERE id=?",[
-      closingFloat,expected,difference,Number(sales.cashSales||0),Number(sales.cardSales||0),Number(sales.transferSales||0),id
+      closingFloat,expected,difference,cashSales,cardSales,transferSales,id
     ])
-    run(db,`INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)`,[uuid(),session.user_id,'CLOSE','register_session',id,JSON.stringify({closingFloat,expected,difference,cashSales:Number(sales.cashSales||0),cardSales:Number(sales.cardSales||0),transferSales:Number(sales.transferSales||0)})])
-    enqueueSync(db,{entityType:'register_session',entityId:id,operation:'close',payload:{id,closingFloat,expected,difference,cashSales:Number(sales.cashSales||0),cardSales:Number(sales.cardSales||0),transferSales:Number(sales.transferSales||0)}})
+    run(db,`INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)`,[uuid(),session.user_id,'CLOSE','register_session',id,JSON.stringify({closingFloat,expected,difference,cashSales,cardSales,transferSales})])
+    enqueueSync(db,{entityType:'register_session',entityId:id,operation:'close',payload:{id,closingFloat,expected,difference,cashSales,cardSales,transferSales}})
 
     return {
       id, closingFloat, expected, difference,
       report:{
         invoiceCount:Number(sales.invoiceCount||0),
-        cashSales:Number(sales.cashSales||0),
-        cardSales:Number(sales.cardSales||0),
-        transferSales:Number(sales.transferSales||0),
+        cashSales,
+        cardSales,
+        transferSales,
         creditSales:Number(sales.creditSales||0),
         customerCash,
         cashRefunds,
-        openingFloat:Number(session.opening_float||0),
+        openingFloat,
         expectedCash:expected,
         closingFloat,
         difference,
         totalSales:Number(sales.totalSales||0),
         cashIn,
         cashOut,
+        otherCashNet,
         expenses,
         openedAt:session.opened_at,
         closedAt:new Date().toISOString(),

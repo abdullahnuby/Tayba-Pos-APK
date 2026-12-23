@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { formatEGP } from '@/lib/format'
 import { useAppStore } from '@/lib/store'
-import { addDaysISO, buildMorningBrief } from '@/lib/growth-tools'
+import { addDaysISO, buildMorningBrief, cairoDateString, cairoDayOf } from '@/lib/growth-tools'
 
 async function fetchJson(url: string) {
   const r = await fetch(url)
@@ -26,9 +26,12 @@ export function MorningBriefPanel() {
     queryFn: () => fetchJson('/api/intelligence?stagnantDays=60'),
     retry: false,
   })
+  const yesterday = addDaysISO(cairoDateString(), -1)
   const sales = useQuery({
-    queryKey: ['sales', 'growth'],
-    queryFn: () => fetchJson('/api/sales?status=completed&pageSize=500').then(itemsOf),
+    queryKey: ['sales', 'growth', yesterday],
+    // Server filters by Cairo day, so the page cap cannot silently drop
+    // yesterday's invoices behind newer ones.
+    queryFn: () => fetchJson(`/api/sales?status=completed&from=${yesterday}&to=${yesterday}&pageSize=1000`).then(itemsOf),
     retry: false, enabled: Boolean(intelligence.data),
   })
   const suppliers = useQuery({
@@ -38,7 +41,7 @@ export function MorningBriefPanel() {
   })
   const purchases = useQuery({
     queryKey: ['purchases'],
-    queryFn: () => fetchJson('/api/purchases?pageSize=200').then(itemsOf),
+    queryFn: async () => (await (await import('@/lib/pagination')).fetchAllPages('/api/purchases', { pageSize: 500 })).items,
     retry: false, enabled: Boolean(intelligence.data),
   })
 
@@ -52,12 +55,31 @@ export function MorningBriefPanel() {
         .map((p: any) => ({
           supplierName: String(s.name || ''),
           amount: Number(p.total || 0) - Number(p.paid || 0),
-          dueDate: addDaysISO(String(p.date || p.createdAt || p.created_at || '').slice(0, 10), termsDays),
+          dueDate: addDaysISO(cairoDayOf(p.date || p.createdAt || p.created_at), termsDays),
         })))
     return buildMorningBrief({ sales: sales.data ?? [], intelligence: intelligence.data, supplierDues: dues })
   }, [intelligence.data, sales.data, suppliers.data, purchases.data])
 
   if (!brief) return null
+  const loadError = sales.isError || suppliers.isError || purchases.isError
+  if (loadError) {
+    return (
+      <Card className="kayan-morning-brief rounded-3xl">
+        <CardContent className="p-3 sm:p-4">
+          <div className="flex items-center gap-2 text-sm font-black text-[#0b2a5b]">
+            <Sunrise className="size-5" /> تنبيه صباحي
+          </div>
+          <p className="mt-1 text-sm font-bold text-[#b45309]">
+            تعذر تحميل أرقام التنبيه الصباحي دلوقتي — مش هنعرض أصفار بدل أرقام حقيقية.
+            <button type="button" className="ms-2 font-black underline underline-offset-2"
+              onClick={() => { sales.refetch(); suppliers.refetch(); purchases.refetch() }}>
+              حاول تاني
+            </button>
+          </p>
+        </CardContent>
+      </Card>
+    )
+  }
   return (
     <Card className="kayan-morning-brief rounded-3xl">
       <CardContent className="p-3 sm:p-4">
@@ -74,7 +96,7 @@ export function MorningBriefPanel() {
         </div>
         <div className="mt-3 grid gap-2 sm:grid-cols-3">
           <div className="rounded-2xl bg-white/80 p-2.5 text-xs">
-            <b>قرب ينفد:</b>{' '}
+            <b>قرب ينفد{brief.lowStockTotal > brief.lowStock.length ? ` (${brief.lowStockTotal})` : ''}:</b>{' '}
             {brief.lowStock.length ? brief.lowStock.map(x => `${x.name} (${x.quantity})`).join(' · ') : 'مفيش'}
           </div>
           <div className="rounded-2xl bg-white/80 p-2.5 text-xs">

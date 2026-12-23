@@ -19,35 +19,48 @@ export function BackupRestorePanel({ role }: { role: string }) {
   const [verifyName, setVerifyName] = useState('')
   const verifyInputRef = useRef<HTMLInputElement>(null)
 
-  // JSON backup from the tables the API actually exposes. This is a
-  // verifiable export (SHA-256, credentials stripped), not a full DB dump;
-  // tables that fail to load are reported, never silently skipped.
+  // JSON export from the tables the API exposes (SHA-256, credentials
+  // stripped). Every page is fetched and verified against the server
+  // total; if any table is incomplete the export ABORTS with an error —
+  // a partial file must never be reported as a successful backup.
+  // The restorable full backup is the Drive copy / «نسخة كاملة» below.
   async function exportJsonBackup() {
     setJsonBusy('export')
     try {
+      const { fetchAllPages } = await import('@/lib/pagination')
       const sources: Array<[string, string]> = [
-        ['products', '/api/products?pageSize=1000'],
+        ['products', '/api/products'],
         ['customers', '/api/customers'],
         ['suppliers', '/api/suppliers'],
-        ['sales', '/api/sales?pageSize=1000'],
-        ['purchases', '/api/purchases?pageSize=1000'],
+        ['sales', '/api/sales'],
+        ['purchases', '/api/purchases'],
+        ['saleReturns', '/api/sale-returns'],
+        ...(serverMode ? [['onlineOrders', '/api/online-orders'] as [string, string]] : []),
+        ['categories', '/api/categories'],
+        ['brands', '/api/brands'],
         ['users', '/api/users'],
       ]
       const tables: BackupTables = {}
       const failed: string[] = []
       for (const [table, url] of sources) {
         try {
-          const r = await fetch(url)
-          if (!r.ok) throw new Error(`HTTP ${r.status}`)
-          const data = await r.json()
-          const rows = Array.isArray(data) ? data : data.items
-          if (!Array.isArray(rows)) throw new Error('شكل غير متوقع')
-          tables[table] = rows
+          if (table === 'categories' || table === 'brands' || table === 'users') {
+            const r = await fetch(url)
+            if (!r.ok) throw new Error(`HTTP ${r.status}`)
+            const data = await r.json()
+            const rows = Array.isArray(data) ? data : data.items
+            if (!Array.isArray(rows)) throw new Error('شكل غير متوقع')
+            tables[table] = rows
+          } else {
+            tables[table] = (await fetchAllPages(url, { pageSize: 500 })).items as any[]
+          }
         } catch {
           failed.push(table)
         }
       }
-      if (!Object.keys(tables).length) throw new Error('تعذر قراءة أي جدول من الـAPI')
+      if (failed.length) {
+        throw new Error(`التصدير اتوقف: جداول ناقصة أو ما اتقرتش (${failed.join('، ')}) — ما اتعملش ملف ناقص واتقال عليه نجاح`)
+      }
       const backup = await createJsonBackup(tables)
       const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }))
       const a = document.createElement('a')
@@ -58,9 +71,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
       const record = { at: new Date().toISOString(), filename: a.download, location: 'JSON من جداول الـAPI' }
       writeJson(SELLABLE_KEYS.lastBackup, record)
       setLast(record)
-      toast.success(`اتعملت نسخة JSON موقعة (${Object.values(backup.counts).reduce((s, n) => s + n, 0)} صف، ${backup.redactedFields} حقل اعتماد اتشال)`, {
-        description: failed.length ? `جداول ما اتقرتش: ${failed.join('، ')}` : undefined,
-      })
+      toast.success(`اتعمل تصدير JSON مكتمل وموقع (${Object.values(backup.counts).reduce((s, n) => s + n, 0)} صف، ${backup.redactedFields} حقل اعتماد اتشال)`)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'فشل تصدير نسخة JSON')
     } finally {
@@ -184,6 +195,72 @@ export function BackupRestorePanel({ role }: { role: string }) {
     finally { setDriveBusy('') }
   }
 
+  const driveBackups = useQuery<any>({
+    queryKey: ['drive-backups'],
+    queryFn: async () => { const r = await fetch('/api/drive/backups'); if (!r.ok) throw new Error('drive-backups'); return r.json() },
+    enabled: serverMode && role === 'admin' && Boolean(drive.data?.connected), retry: false,
+  })
+  async function driveRestore(file: { id: string; name: string }) {
+    const typed = window.prompt(
+      `استعادة «${file.name}» هتستبدل بيانات محلك الحالية ببيانات النسخة دي.\nقبلها هنعمل نسخة أمان من الوضع الحالي على درايفك.\nاكتب RESTORE للتأكيد:`)
+    if (typed !== 'RESTORE') { if (typed !== null) toast.error('الاستعادة اتلغت — التأكيد مش مظبوط'); return }
+    setDriveBusy('restore')
+    try {
+      const r = await fetch('/api/drive/restore', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: file.id, confirm: 'RESTORE' }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || 'فشلت الاستعادة')
+      toast.success(`اتستعادت النسخة ${data.fileName} — نسخة الأمان قبلها: ${data.safetyFileName}`, { duration: 12000 })
+      drive.refetch(); driveBackups.refetch()
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'فشلت الاستعادة') }
+    finally { setDriveBusy('') }
+  }
+  async function exportFullBackup() {
+    setJsonBusy('full')
+    try {
+      const r = await fetch('/api/backups/export')
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'فشل تصدير النسخة الكاملة')
+      const blob = await r.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `kayan-backup-${new Date().toISOString().slice(0, 10)}.json`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      const record = { at: new Date().toISOString(), filename: a.download, location: 'نسخة كاملة قابلة للاستعادة' }
+      writeJson(SELLABLE_KEYS.lastBackup, record)
+      setLast(record)
+      toast.success('اتنزلت نسخة كاملة قابلة للاستعادة من البرنامج')
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'فشل تصدير النسخة الكاملة') }
+    finally { setJsonBusy('') }
+  }
+  const restoreInputRef = useRef<HTMLInputElement>(null)
+  async function restoreFromFile(file: File) {
+    let backup: any
+    try { backup = JSON.parse(await file.text()) }
+    catch { toast.error('الملف مش JSON صالح'); return }
+    if (backup?.format !== 'kayan-shop-backup') {
+      toast.error('دي مش نسخة كاملة قابلة للاستعادة — استخدم ملف «نسخة كاملة» أو نسخة درايف')
+      return
+    }
+    const typed = window.prompt(
+      `استعادة «${file.name}» (${backup.exportedAt || ''}) هتستبدل بيانات محلك الحالية.\nاكتب RESTORE للتأكيد:`)
+    if (typed !== 'RESTORE') { if (typed !== null) toast.error('الاستعادة اتلغت — التأكيد مش مظبوط'); return }
+    setJsonBusy('restore')
+    try {
+      const r = await fetch('/api/backups/restore', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backup, confirm: 'RESTORE' }),
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(data.error || 'فشلت الاستعادة')
+      toast.success('اتستعادت النسخة بنجاح — حدّث الصفحة عشان تشوف البيانات', { duration: 12000 })
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'فشلت الاستعادة') }
+    finally { setJsonBusy('') }
+  }
+
   async function backupNow() {
     setBusy(true)
     try {
@@ -214,7 +291,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
       {serverMode ? (
         <div className="space-y-2">
           <HonestNote>
-            سجلات النسخ على السيرفر وصفية لحد ما عامل نسخ مربوط يكملها ويتحقق منها؛ لا تُعد نسخة قابلة للاستعادة قبل حالة restore_tested بعد اختبار فعلي. نسخة JSON الموقعة تحت شغالة دلوقتي من جداول الـAPI.
+            نسخة درايف والنسخة الكاملة تحت قابلتين للاستعادة من هنا فعلًا (بتحقق checksum ومحل واحد بس). طلب «نسخة سحابية» الوصفي لسه سجل بس لحد ما عامل نسخ يتربط.
           </HonestNote>
           <div className="space-y-2 rounded-2xl border bg-card p-3">
             <div className="flex items-center gap-2 text-sm font-black">
@@ -240,6 +317,25 @@ export function BackupRestorePanel({ role }: { role: string }) {
                     <Unlink className="size-4" /> فصل الربط
                   </Button>
                 </div>
+                {Array.isArray(driveBackups.data?.items) && driveBackups.data.items.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-black">نسخ على درايفك — استعادة بضغطة (قبلها نسخة أمان تلقائيًا)</div>
+                    {driveBackups.data.items.slice(0, 7).map((f: any) => (
+                      <div key={f.id} className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 px-3 py-2 text-xs">
+                        <span dir="ltr" className="font-bold">{f.name}</span>
+                        <span className="text-muted-foreground">
+                          {f.createdTime ? new Date(f.createdTime).toLocaleString('ar-EG') : ''}
+                          {f.size ? ` · ${(f.size / 1024).toFixed(0)} KB` : ''}
+                        </span>
+                        <Button variant="outline" className="ms-auto h-9 rounded-xl font-black"
+                          disabled={Boolean(driveBusy) || role !== 'admin'}
+                          onClick={() => void driveRestore(f)}>
+                          {driveBusy === 'restore' ? 'جارٍ الاستعادة…' : 'استعادة'}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             ) : drive.data && !drive.data.configured ? (
               <p className="text-xs leading-5 text-muted-foreground">
@@ -285,7 +381,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
       <div className="rounded-2xl border bg-muted/30 p-3">
         <div className="text-sm font-black">نسخة JSON موقعة + تحقق</div>
         <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-          تصدير جداول الـAPI المتاحة بصيغة kayan-json-backup مع SHA-256 وحذف حقول الاعتماد. التحقق بيعرض خطة استعادة dry-run بس — الاستعادة الفعلية المدمرة لسه قرار سيرفر/صلاحيات، مش زرار هنا.
+          «نسخة كاملة» هي اللي بتتستعاد فعلًا من البرنامج (نفس صيغة نسخة درايف). تصدير JSON الموقع للمراجعة والتحقق، وبيتوقف لو أي جدول ناقص بدل ما يطلع ملف مقطوع ويتقال نجح.
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <Button variant="outline" className="h-11 rounded-xl" onClick={() => void exportJsonBackup()} disabled={jsonBusy === 'export' || role !== 'admin'}>
@@ -295,6 +391,17 @@ export function BackupRestorePanel({ role }: { role: string }) {
           <Button variant="outline" className="h-11 rounded-xl" onClick={() => verifyInputRef.current?.click()} disabled={jsonBusy === 'verify'}>
             <FileCheck2 className="size-4" /> {jsonBusy === 'verify' ? 'جارٍ التحقق…' : 'التحقق من ملف نسخة'}
           </Button>
+          {serverMode && (
+            <>
+              <Button className="h-11 rounded-xl font-black" onClick={() => void exportFullBackup()} disabled={jsonBusy === 'full' || role !== 'admin'}>
+                <FileDown className="size-4" /> {jsonBusy === 'full' ? 'جارٍ التصدير…' : 'تنزيل نسخة كاملة'}
+              </Button>
+              <input ref={restoreInputRef} type="file" accept=".json,application/json" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void restoreFromFile(f); e.currentTarget.value = '' }} />
+              <Button variant="outline" className="h-11 rounded-xl font-black text-destructive" onClick={() => restoreInputRef.current?.click()} disabled={jsonBusy === 'restore' || role !== 'admin'}>
+                {jsonBusy === 'restore' ? 'جارٍ الاستعادة…' : 'استعادة من ملف نسخة كاملة'}
+              </Button>
+            </>
+          )}
         </div>
         {verifyPlan && (
           <div className={`mt-2 rounded-2xl border p-3 text-xs leading-5 ${verifyPlan.ok ? 'border-[#bbe6c9] bg-[#e8f7ee]' : 'border-destructive/40 bg-destructive/5'}`}>

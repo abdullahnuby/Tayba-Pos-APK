@@ -14,7 +14,9 @@ export function mapEntity(db:Database,entityType:string,entityId:string){
   const spec=specs[entityType]; if(!spec) throw new Error(`نوع مزامنة غير مدعوم: ${entityType}`)
   const id=spec.id||'id'; const row=query<Record<string,unknown>>(db,`SELECT * FROM ${spec.table} WHERE ${id}=?`,[entityId])[0]
   if(!row) throw new Error(`السجل غير موجود: ${entityType}/${entityId}`)
-  const result:{row:Record<string,unknown>;items?:Record<string,unknown>[]}={row}
+  const result:{row:Record<string,unknown>;items?:Record<string,unknown>[];payments?:Record<string,unknown>[];refunds?:Record<string,unknown>[]}={row}
   if(spec.items) result.items=query<Record<string,unknown>>(db,`SELECT * FROM ${spec.items[0].table} WHERE ${spec.items[0].fk}=? ORDER BY id`,[entityId])
+  if(entityType==='sale') result.payments=query<Record<string,unknown>>(db,'SELECT * FROM sale_payments WHERE sale_id=? ORDER BY amount DESC',[entityId])
+  if(entityType==='sale_return') result.refunds=query<Record<string,unknown>>(db,'SELECT * FROM sale_return_refunds WHERE sale_return_id=? ORDER BY amount DESC',[entityId])
   return result
 }

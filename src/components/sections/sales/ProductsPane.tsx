@@ -45,7 +45,7 @@ export function ProductsPane({ loading, visible, chooseProduct, money }: Props) 
               >
                 <div className="flex w-full items-start justify-between gap-2 pt-1 max-sm:hidden">
                   <span className="kayan-product-card__category max-sm:hidden" title={categoryName}>{categoryName}</span>
-                  <span className={outOfStock ? 'rounded-full bg-destructive/10 px-2 py-1 text-[10px] font-black text-destructive' : 'kayan-product-card__stock'}>
+                  <span className={outOfStock ? 'rounded-full bg-destructive/10 px-2 py-1 text-[11px] font-black text-destructive' : 'kayan-product-card__stock'}>
                     <span className={`size-1.5 rounded-full ${outOfStock ? 'bg-destructive' : 'bg-primary'}`} />
                     {outOfStock ? 'نفد' : `${stock} متاح`}
                   </span>
@@ -59,7 +59,7 @@ export function ProductsPane({ loading, visible, chooseProduct, money }: Props) 
 
                 <div className="mt-auto flex w-full items-center justify-between gap-1 border-t border-border/60 pt-1 sm:justify-center sm:pt-2">
                   <div className="text-sm font-black leading-none text-primary sm:text-[17px]">{money(minPrice)}</div>
-                  <span className={`text-[9px] font-black sm:hidden ${outOfStock ? 'text-destructive' : 'text-muted-foreground'}`}>{outOfStock ? 'نفد' : `${stock} متاح`}</span>
+                  <span className={`text-[11px] font-black sm:hidden ${outOfStock ? 'text-destructive' : 'text-muted-foreground'}`}>{outOfStock ? 'نفد' : `${stock} متاح`}</span>
                 </div>
               </button>
             )

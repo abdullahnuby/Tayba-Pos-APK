@@ -72,15 +72,15 @@ export function SalesInvoicesSection() {
 
   const storeSettings = useQuery<any>({ queryKey: ['store-settings'], queryFn: async () => { const r = await fetch('/api/store-settings'); return r.ok ? r.json() : {} } })
   const storeName = String(storeSettings.data?.storeName || 'طيبه ستور')
-  const listQuery = useQuery<{ items: InvoiceRow[] }>({
+  const listQuery = useQuery<{ items: InvoiceRow[]; total: number }>({
     queryKey: ['sales-invoices', from, to, search],
     queryFn: async () => {
-      const params = new URLSearchParams({ status: 'completed', from, to, pageSize: '500' })
+      const params = new URLSearchParams({ status: 'completed', from, to })
       if (search.trim()) params.set('search', search.trim())
-      const r = await fetch(`/api/sales?${params.toString()}`)
-      const j = await r.json()
-      if (!r.ok) throw new Error(j.error || 'فشل تحميل الفواتير')
-      return j
+      // Every page: period totals below must cover the whole period,
+      // not a silently capped first 500 invoices.
+      const { fetchAllPages } = await import('@/lib/pagination')
+      return fetchAllPages<InvoiceRow>(`/api/sales?${params.toString()}`, { pageSize: 500 })
     },
   })
 
@@ -95,7 +95,11 @@ export function SalesInvoicesSection() {
     enabled: !!openId,
   })
 
-  const items = Array.isArray(listQuery.data?.items) ? listQuery.data.items : []
+  const items: InvoiceRow[] = (Array.isArray(listQuery.data?.items) ? listQuery.data.items : []).map((r: any) => ({
+    ...r,
+    invoiceNo: r.invoiceNo || r.invoice_no || '—',
+    paymentMethod: r.paymentMethod || r.payment_method || 'cash',
+  }))
   const totals = useMemo(() => {
     const totalSales = items.reduce((s, r) => s + Number(r.total || 0), 0)
     const totalDiscount = items.reduce((s, r) => s + Number(r.discount || 0), 0)
@@ -211,7 +215,23 @@ export function SalesInvoicesSection() {
           ) : items.length === 0 ? (
             <div className="p-8 text-center text-muted-foreground">لا توجد فواتير في هذه الفترة</div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="space-y-2 p-3 sm:hidden">
+              {items.map(row => (
+                <button key={row.id} type="button" onClick={() => openInvoice(row.id)}
+                  className="w-full rounded-2xl border bg-card p-3 text-start shadow-sm">
+                  <span className="flex items-center justify-between gap-2">
+                    <b className="tabular-nums">فاتورة {row.invoiceNo}</b>
+                    <Badge variant={saleStatusBadgeVariant(row.status)}>{saleStatusLabel(row.status)}</Badge>
+                  </span>
+                  <span className="mt-1 block text-xs font-bold text-muted-foreground">
+                    {formatDateTime(row.date)} · {row.customer?.name || 'عميل نقدي'} · {paymentMethodLabel(row.paymentMethod)}
+                  </span>
+                  <span className="mt-1.5 block text-base font-black tabular-nums">{money(row.total)}</span>
+                </button>
+              ))}
+            </div>
+            <div className="kayan-scroll-x hidden overflow-x-auto sm:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -227,7 +247,7 @@ export function SalesInvoicesSection() {
                 <TableBody>
                   {items.map(row => (
                     <TableRow key={row.id} className="cursor-pointer" onClick={() => openInvoice(row.id)}>
-                      <TableCell className="font-bold">{row.invoiceNo}</TableCell>
+                      <TableCell className="font-bold tabular-nums">{row.invoiceNo}</TableCell>
                       <TableCell>{formatDateTime(row.date)}</TableCell>
                       <TableCell>{row.customer?.name || 'عميل نقدي'}</TableCell>
                       <TableCell>{row.user?.name || '—'}</TableCell>
@@ -239,6 +259,7 @@ export function SalesInvoicesSection() {
                 </TableBody>
               </Table>
             </div>
+            </>
           )}
         </CardContent>
       </Card>

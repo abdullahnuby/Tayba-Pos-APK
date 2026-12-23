@@ -2,8 +2,9 @@ import { v4 as uuid } from 'uuid'
 import { query, run, withTransaction } from '../db/client'
 import { enqueueSync } from '../sync/queue'
 import { mapEntity } from '../sync/mapper'
+import { addCash } from '../accounting'
 
-export async function addExpense(input:{userId:string;registerSessionId?:string|null;category:string;amount:number;note?:string;date?:string;expenseType?:'operating'|'fixed'|'shift'}){
+export async function addExpense(input:{userId:string;registerSessionId?:string|null;category:string;amount:number;note?:string;date?:string;expenseType?:'operating'|'fixed'|'shift';paymentMethod?:'cash'|'card'|'transfer'}){
   if(input.amount<=0)throw new Error('قيمة المصروف يجب أن تكون أكبر من صفر')
   if(!input.category.trim())throw new Error('تصنيف المصروف مطلوب')
   return withTransaction(db=>{
@@ -21,7 +22,7 @@ export async function addExpense(input:{userId:string;registerSessionId?:string|
     const expenseDate = input.date ? `${input.date}T00:00:00` : new Date().toISOString()
     const periodMonth = expenseDate.slice(0,7)
     const id=uuid()
-    run(db,`INSERT INTO expenses(id,category,amount,note,date,user_id,register_session_id,expense_type,period_month) VALUES(?,?,?,?,?,?,?,?,?)`,[id,input.category.trim(),input.amount,input.note?.trim()||null,expenseDate,input.userId,sessionId,expenseType,periodMonth])
+    const paymentMethod=input.paymentMethod||'cash';run(db,`INSERT INTO expenses(id,category,amount,note,date,user_id,register_session_id,expense_type,period_month,payment_method) VALUES(?,?,?,?,?,?,?,?,?,?)`,[id,input.category.trim(),input.amount,input.note?.trim()||null,expenseDate,input.userId,sessionId,expenseType,periodMonth,paymentMethod]);if(paymentMethod==='cash')addCash(db,{sessionId:expenseType==='shift'?sessionId:null,userId:input.userId,type:'EXPENSE',referenceType:'expense',referenceId:id,amountOut:input.amount,note:input.category.trim()})
     run(db,`INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)`,[uuid(),input.userId,'CREATE','expense',id,JSON.stringify({category:input.category.trim(),amount:input.amount,expenseType})])
     enqueueSync(db,{entityType:'expense',entityId:id,operation:'create',payload:mapEntity(db,'expense',id)})
     return {id}

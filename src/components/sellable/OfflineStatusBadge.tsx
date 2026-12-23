@@ -27,7 +27,7 @@ export function OfflineStatusBadge({ role }: { role: string }) {
     <button
       type="button"
       onClick={() => { if (role !== 'cashier') openSettings('backup') }}
-      className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black sm:flex ${tone}`}
+      className={`hidden items-center gap-1.5 min-h-10 rounded-full border px-3 py-1 text-xs font-black sm:flex ${tone}`}
       title={status.catalog ? `كاش الكتالوج: ${status.catalog.productCount} منتج` : 'كاش الكتالوج فاضي'}
       aria-label={`حالة المزامنة: ${label}`}
     >

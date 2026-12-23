@@ -7,14 +7,26 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypt
 import type { Db } from './db'
 
 export const SESSION_COOKIE = 'tayba_session'
+// Absolute cap 30 days, but a session idle for 24h dies: a shared shop
+// device left logged in overnight must ask for the PIN/password again.
+// expires_at is the idle deadline (sliding, see userFromRequest);
+// created_at + SESSION_DAYS is the absolute cap.
 const SESSION_DAYS = 30
+const SESSION_IDLE_HOURS = 24
 export const MAX_FAILED_LOGINS = 5
 export const LOCK_MINUTES = 15
 
+// scrypt N=32768,r=8,p=1 (OWASP minimum for scrypt), versioned format
+// "s2:<salt>:<hash>". Legacy "salt:hash" (Node default N=16384) still
+// verifies and is upgraded on next successful login / credential change.
+const SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
 export function hashPin(pin: string): string {
   const salt = randomBytes(16).toString('hex')
-  const hash = scryptSync(pin, salt, 64).toString('hex')
-  return `${salt}:${hash}`
+  const hash = scryptSync(pin, salt, 64, SCRYPT_PARAMS).toString('hex')
+  return `s2:${salt}:${hash}`
+}
+export function needsRehash(stored: string): boolean {
+  return !String(stored || '').startsWith('s2:')
 }
 
 export const hashSecret = hashPin
@@ -40,9 +52,12 @@ export function validateCashierPin(pin: string): string | null {
 }
 
 export function verifyPin(pin: string, stored: string): boolean {
-  const [salt, hash] = String(stored || '').split(':')
+  const parts = String(stored || '').split(':')
+  const [salt, hash] = parts[0] === 's2' ? [parts[1], parts[2]] : parts
   if (!salt || !hash) return false
-  const attempt = scryptSync(pin, salt, 64)
+  const attempt = parts[0] === 's2'
+    ? scryptSync(pin, salt, 64, SCRYPT_PARAMS)
+    : scryptSync(pin, salt, 64)
   const expected = Buffer.from(hash, 'hex')
   return attempt.length === expected.length && timingSafeEqual(attempt, expected)
 }
@@ -63,9 +78,9 @@ export async function createSession(db: Db, userId: string): Promise<string> {
   await db.query(
     `INSERT INTO sessions(token_hash, user_id, organization_id, credential_version, expires_at)
      SELECT $1, u.id, u.organization_id, u.credential_version,
-            now() + ($3 || ' days')::interval
+            now() + ($3 || ' hours')::interval
        FROM users u WHERE u.id = $2`,
-    [tokenHash, userId, String(SESSION_DAYS)],
+    [tokenHash, userId, String(SESSION_IDLE_HOURS)],
   )
   return token
 }
@@ -84,17 +99,31 @@ export async function userFromRequest(db: Db, req: Request): Promise<SessionUser
   const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([a-f0-9]{64})`))
   if (!match) return null
   const tokenHash = createHash('sha256').update(match[1]).digest('hex')
-  const rows = await db.query<SessionUser>(
+  const rows = await db.query<SessionUser & { session_expires_at: any; session_created_at: any }>(
     `SELECT u.id, u.username, u.name, u.role, u.branch_id, u.platform_admin,
             u.organization_id, u.must_change_password, u.must_change_pin,
-            (u.must_change_password OR u.must_change_pin) AS "mustChangeCredential"
+            (u.must_change_password OR u.must_change_pin) AS "mustChangeCredential",
+            s.expires_at AS session_expires_at, s.created_at AS session_created_at
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active
+       AND s.created_at > now() - ($2 || ' days')::interval
        AND s.organization_id = u.organization_id
        AND s.credential_version = u.credential_version`,
-    [tokenHash],
+    [tokenHash, String(SESSION_DAYS)],
   )
-  return rows[0] ?? null
+  const row = rows[0]
+  if (!row) return null
+  // Slide the idle deadline at most once an hour (and clamp pre-existing
+  // 30-day sessions down to the idle window on first use after deploy).
+  const idleDeadline = Math.min(
+    Date.now() + SESSION_IDLE_HOURS * 3600_000,
+    new Date(row.session_created_at).getTime() + SESSION_DAYS * 86400_000)
+  if (Math.abs(new Date(row.session_expires_at).getTime() - idleDeadline) > 3600_000) {
+    await db.query('UPDATE sessions SET expires_at = $2 WHERE token_hash = $1',
+      [tokenHash, new Date(idleDeadline).toISOString()]).catch(() => undefined)
+  }
+  const { session_expires_at: _e, session_created_at: _c, ...user } = row
+  return user as SessionUser
 }
 
 export async function destroySession(db: Db, req: Request): Promise<void> {

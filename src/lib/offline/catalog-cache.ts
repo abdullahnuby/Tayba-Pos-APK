@@ -6,6 +6,7 @@
  * Cost prices are deliberately stripped: the cache lives in localStorage on
  * the device and margins are not needed to sell.
  */
+import { scopeMatches, type OfflineScope } from './scope'
 import {
   defaultStorage,
   readJson,
@@ -38,6 +39,8 @@ export interface CachedProduct {
 
 export interface CatalogSnapshot {
   version: 1
+  /** Shop/user/branch this catalog belongs to; absent on legacy snapshots. */
+  scope?: OfflineScope | null
   fetchedAt: string
   expiresAt: string
   productCount: number
@@ -69,23 +72,37 @@ export interface CatalogProductInput {
 
 export interface CatalogCacheOptions {
   storage?: KeyValueStorage
+  scope?: OfflineScope | null
   now?: () => number
   ttlMs?: number
 }
 
 export class CatalogCache {
+  private scope: OfflineScope | null
   private storage: KeyValueStorage
   private now: () => number
   private ttlMs: number
 
   constructor(options: CatalogCacheOptions = {}) {
+    this.scope = options.scope ?? null
     this.storage = options.storage ?? defaultStorage()
     this.now = options.now ?? (() => Date.now())
     this.ttlMs = options.ttlMs ?? DEFAULT_CATALOG_TTL_MS
   }
 
+  setScope(scope: OfflineScope | null): void {
+    this.scope = scope
+  }
+
+  getScope(): OfflineScope | null {
+    return this.scope
+  }
+
   /** Normalize + persist a fresh snapshot. Invalid rows are dropped, counted. */
-  save(products: CatalogProductInput[]): { snapshot: CatalogSnapshot; dropped: number } {
+  save(
+    products: CatalogProductInput[],
+    scope?: OfflineScope | null,
+  ): { snapshot: CatalogSnapshot; dropped: number } {
     let dropped = 0
     const seenVariants = new Set<string>()
     const normalized: CachedProduct[] = []
@@ -125,6 +142,7 @@ export class CatalogCache {
     const fetchedAtMs = this.now()
     const snapshot: CatalogSnapshot = {
       version: 1,
+      scope: scope ?? this.scope,
       fetchedAt: new Date(fetchedAtMs).toISOString(),
       expiresAt: new Date(fetchedAtMs + this.ttlMs).toISOString(),
       productCount: normalized.length,
@@ -139,6 +157,10 @@ export class CatalogCache {
   load(options: { allowStale?: boolean } = {}): CatalogSnapshot | null {
     const snapshot = readJson<CatalogSnapshot>(this.storage, CATALOG_CACHE_KEY)
     if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.products)) return null
+    // Another shop's catalog (or a legacy unscoped one) is never served
+    // under the current login — the caller re-primes from the server.
+    if (this.scope && (this.scope.organizationId || this.scope.userId)
+      && !scopeMatches(snapshot.scope, this.scope)) return null
     if (!options.allowStale && this.isStale(snapshot)) return null
     return snapshot
   }

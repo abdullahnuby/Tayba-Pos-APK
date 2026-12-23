@@ -12,7 +12,9 @@
  * - Icons/manifest/splash are stale-while-revalidate.
  * Bump CACHE_VERSION whenever this file's strategy changes.
  */
-const CACHE_VERSION = 'kayan-pwa-v1-20261222'
+// Replaced at build time with a hash of the emitted asset names, so
+// every deploy is a new SW version with its own precache (vite.config.ts).
+const CACHE_VERSION = 'kayan-pwa-__BUILD_VERSION__'
 const SHELL_CACHE = `${CACHE_VERSION}-shell`
 const ASSET_CACHE = `${CACHE_VERSION}-assets`
 const SHELL_URLS = [
@@ -26,10 +28,34 @@ const SHELL_URLS = [
   '/favicon.svg',
 ]
 
+async function precache() {
+  const shell = await caches.open(SHELL_CACHE)
+  const assets = await caches.open(ASSET_CACHE)
+  // Build assets (hashed JS/CSS chunks) are precached at install from the
+  // build manifest, so the FIRST offline reopen renders the app instead
+  // of a blank shell waiting for JS that was never cached.
+  let assetUrls = []
+  try {
+    const res = await fetch('/precache-manifest.json', { cache: 'no-store' })
+    if (res.ok) {
+      const manifest = await res.json()
+      if (Array.isArray(manifest.urls)) assetUrls = manifest.urls
+    }
+  } catch { /* shell-only fallback below */ }
+  const put = async (cache, url) => {
+    try {
+      const res = await fetch(url, { cache: 'no-store' })
+      if (res.ok) await cache.put(url, res)
+    } catch { /* one missing file must not fail the whole precache */ }
+  }
+  await Promise.all([
+    ...SHELL_URLS.map((url) => put(shell, url)),
+    ...assetUrls.map((url) => put(url.startsWith('/assets/') ? assets : shell, url)),
+  ])
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).catch(() => undefined),
-  )
+  event.waitUntil(precache().catch(() => undefined))
   // No skipWaiting() here: an update waits until the seller accepts it from
   // the in-app "تحديث متاح" banner, so a deploy never swaps the UI mid-sale.
 })

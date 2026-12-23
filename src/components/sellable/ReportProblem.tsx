@@ -89,7 +89,7 @@ export function ReportProblemButton({ role, compact = false }: { role: string; c
 
   return (
     <>
-      <Button variant="outline" size="sm" className="h-9 rounded-xl px-2.5 text-xs" onClick={() => setOpen(true)} aria-label="إبلاغ عن مشكلة">
+      <Button variant="outline" size="sm" className="h-10 min-w-10 rounded-xl px-2.5 text-xs" onClick={() => setOpen(true)} aria-label="إبلاغ عن مشكلة">
         <LifeBuoy className="size-4" />
         {!compact && <span className="hidden sm:inline">إبلاغ مشكلة</span>}
       </Button>

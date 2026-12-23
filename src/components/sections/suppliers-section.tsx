@@ -35,6 +35,25 @@ interface Supplier {
   _count?: { purchases: number }
   totalPurchases?: number
   totalPaid?: number
+  openRemaining?: number
+  nextDueDate?: string | null
+  overdueCount?: number
+}
+
+interface StatementEntry {
+  date: string; type: string; label: string
+  invoiceNo?: string | null; supplierInvoiceNo?: string | null; dueDate?: string | null
+  debit: number; credit: number; balance: number
+}
+interface OpenInvoice {
+  id: string; invoiceNo: string; supplierInvoiceNo?: string | null; date: string
+  dueDate?: string | null; total: number; paid: number; returned: number
+  remaining: number; overdue: boolean; dueInDays?: number | null
+}
+interface SupplierStatement {
+  supplier: { id: string; name: string; balance: number }
+  entries: StatementEntry[]; openInvoices: OpenInvoice[]
+  totalPurchases: number; totalReturns: number; totalPaid: number; balance: number
 }
 
 const empty = { name: '', phone: '', address: '', notes: '' }
@@ -50,21 +69,24 @@ export function SuppliersSection() {
   const [statementEntity, setStatementEntity] = useState<Supplier | null>(null)
   const [search, setSearch] = useState('')
 
-  const { data: suppliersData, isLoading } = useQuery<Supplier[] | { items?: Supplier[] }>({
-    queryKey: ['suppliers'],
-    queryFn: async () => { const r = await fetch('/api/suppliers'); if (!r.ok) throw new Error('تعذر تحميل الموردين'); return r.json() },
+  const { data: suppliersData, isLoading } = useQuery<{ items: Supplier[]; total: number }>({
+    queryKey: ['suppliers', search],
+    queryFn: async () => {
+      const { fetchAllPages } = await import('@/lib/pagination')
+      return fetchAllPages<Supplier>(`/api/suppliers?q=${encodeURIComponent(search.trim())}`, { pageSize: 500 })
+    },
   })
 
-  const suppliers: Supplier[] = Array.isArray(suppliersData) ? suppliersData : (suppliersData?.items ?? [])
+  const suppliers: Supplier[] = suppliersData?.items ?? []
 
   const filtered = suppliers.filter((s) =>
     !search || s.name.includes(search) || (s.phone || '').includes(search)
   )
 
-  const { data: statementData, isLoading: statementLoading } = useQuery<{ items: Array<{ id: string; date: string; amount: number; method: string; notes?: string | null; purchase?: { invoiceNo: string } | null }> } | null>({
-    queryKey: ['supplier-payments', statementEntity?.id],
+  const { data: statementData, isLoading: statementLoading } = useQuery<SupplierStatement | null>({
+    queryKey: ['supplier-statement', statementEntity?.id],
     queryFn: async () => {
-      const res = await fetch('/api/supplier-payments?supplierId=' + encodeURIComponent(statementEntity!.id))
+      const res = await fetch('/api/suppliers/' + encodeURIComponent(statementEntity!.id) + '/statement')
       if (!res.ok) throw new Error('تعذر تحميل كشف الحساب')
       return res.json()
     },
@@ -102,8 +124,9 @@ export function SuppliersSection() {
   })
 
   const [payIdemKey, setPayIdemKey] = useState(() => crypto.randomUUID())
+  const [payPurchaseId, setPayPurchaseId] = useState<string | null>(null)
   const payMutation = useMutation({
-    mutationFn: async (data: { supplierId: string; amount: number; method: string }) => {
+    mutationFn: async (data: { supplierId: string; amount: number; method: string; purchaseId?: string | null }) => {
       const res = await fetch('/api/supplier-payments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,10 +138,13 @@ export function SuppliersSection() {
       }
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['suppliers'] })
-      qc.invalidateQueries({ queryKey: ['dashboard-stats'] })
-      toast.success('تم تسجيل الدفعة وتحديث رصيد المورد')
+      // Remaining/due figures live on purchases + statement + briefs, so
+      // refresh every view that shows them, not just the supplier cards.
+      for (const key of ['suppliers', 'supplier-statement', 'supplier-payments', 'purchases', 'dashboard-stats', 'reports', 'pnl', 'treasury'])
+        qc.invalidateQueries({ queryKey: [key] })
+      toast.success('تم تسجيل الدفعة وتحديث رصيد المورد والمتبقي على الفواتير')
       setPayDialog(null)
+      setPayPurchaseId(null)
       setPayAmount(0)
       setPayMethod('cash')
     },
@@ -175,18 +201,22 @@ export function SuppliersSection() {
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2 mb-3">
                   <div className="min-w-0 flex-1">
-                    <h4 className="text-base font-semibold truncate">{s.name}</h4>
+                    <h4 className="break-words text-base font-semibold leading-6">{s.name}</h4>
                     {s.phone && (
                       <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5" dir="ltr">
                         <Phone className="size-3" /> {s.phone}
                       </p>
                     )}
                   </div>
-                  {s.balance > 0 && (
+                  {s.balance > 0 ? (
                     <Badge variant="destructive" className="shrink-0">
                       مستحق: {formatEGP(s.balance)}
                     </Badge>
-                  )}
+                  ) : s.balance < 0 ? (
+                    <Badge variant="secondary" className="shrink-0">
+                      رصيد دائن لنا: {formatEGP(-s.balance)}
+                    </Badge>
+                  ) : null}
                 </div>
 
                 {/* Address */}
@@ -194,6 +224,14 @@ export function SuppliersSection() {
                   <p className="text-xs text-muted-foreground flex items-start gap-1 mb-3">
                     <MapPin className="size-3 mt-0.5 shrink-0" />
                     <span className="line-clamp-2">{s.address}</span>
+                  </p>
+                )}
+
+                {(s.openRemaining || 0) > 0 && (
+                  <p className={`mb-2 text-xs font-bold ${(s.overdueCount || 0) > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                    متبقي على فواتير: {formatEGP(s.openRemaining || 0)} ج.م
+                    {s.nextDueDate ? ` · أقرب استحقاق ${s.nextDueDate}` : ''}
+                    {(s.overdueCount || 0) > 0 ? ` · ${s.overdueCount} فاتورة متأخرة` : ''}
                   </p>
                 )}
 
@@ -212,7 +250,7 @@ export function SuppliersSection() {
                 {/* Actions */}
                 <div className="flex items-center gap-2 mt-2">
                   {s.balance > 0 && (
-                    <Button size="sm" variant="default" className="flex-1 h-11" onClick={() => { setPayDialog(s); setPayAmount(s.balance); setPayIdemKey(crypto.randomUUID()) }}>
+                    <Button size="sm" variant="default" className="flex-1 h-11" onClick={() => { setPayDialog(s); setPayPurchaseId(null); setPayAmount(s.balance); setPayIdemKey(crypto.randomUUID()) }}>
                       <Wallet className="size-4" /> سداد {formatEGP(s.balance)}
                     </Button>
                   )}
@@ -255,19 +293,72 @@ export function SuppliersSection() {
           <div className="max-h-[60dvh] overflow-y-auto px-5 py-4">
             {statementLoading ? (
               <div className="space-y-3"><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /></div>
-            ) : !statementData?.items?.length ? (
+            ) : !statementData ? (
               <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">لا توجد حركات مسجلة حتى الآن.</div>
             ) : (
-              <div className="space-y-2">
-                {(Array.isArray(statementData?.items) ? statementData.items : []).map((item) => (
-                  <div key={item.id} className="rounded-xl border p-3 sm:flex sm:items-center sm:justify-between sm:gap-4">
-                    <div className="min-w-0">
-                      <p className="font-medium">دفعة — {item.method === 'cash' ? 'نقدي' : item.method === 'card' ? 'بطاقة' : 'تحويل'}</p>
-                      <p className="text-xs text-muted-foreground">{new Date(item.date).toLocaleString('ar-EG')}{item.purchase?.invoiceNo ? ` • فاتورة ${item.purchase!.invoiceNo}` : ''}</p>
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+                  {[
+                    ['إجمالي الشراء', statementData.totalPurchases],
+                    ['مرتجعات', statementData.totalReturns],
+                    ['المدفوع', statementData.totalPaid],
+                    ['الرصيد', statementData.balance],
+                  ].map(([label, value]) => (
+                    <div key={label as string} className="rounded-xl border p-2">
+                      <p className="text-[11px] text-muted-foreground">{label}</p>
+                      <p className="text-sm font-bold">{formatEGP(value as number)} ج.م</p>
                     </div>
-                    <p className="mt-2 text-base font-bold sm:mt-0">{formatEGP(item.amount)} ج.م</p>
+                  ))}
+                </div>
+                {statementData.openInvoices.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-sm font-bold">فواتير مفتوحة</p>
+                    {statementData.openInvoices.map((inv) => (
+                      <div key={inv.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${inv.overdue ? 'border-destructive/40 bg-destructive/5' : ''}`}>
+                        <span className="font-bold">
+                          فاتورة {inv.invoiceNo}
+                          {inv.supplierInvoiceNo ? ` · رقم المورد ${inv.supplierInvoiceNo}` : ''}
+                          <span className="block font-normal text-muted-foreground">
+                            {inv.date}{inv.dueDate ? ` · استحقاق ${inv.dueDate}` : ' · بلا تاريخ استحقاق'}
+                            {inv.overdue ? ` · متأخرة ${Math.abs(inv.dueInDays || 0)} يوم` : ''}
+                          </span>
+                        </span>
+                        <span className="font-bold">متبقي {formatEGP(inv.remaining)} ج.م</span>
+                        <Button size="sm" className="h-9" onClick={() => {
+                          const sup = suppliers.find((x) => x.id === statementData.supplier.id) || statementEntity
+                          if (!sup) return
+                          setPayDialog(sup); setPayPurchaseId(inv.id)
+                          setPayAmount(Math.min(inv.remaining, Math.max(0, sup.balance)))
+                          setPayIdemKey(crypto.randomUUID())
+                        }}>سداد</Button>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+                <div className="space-y-2">
+                  <p className="text-sm font-bold">الحركات</p>
+                  {!statementData.entries.length && (
+                    <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">لا توجد حركات مسجلة حتى الآن.</div>
+                  )}
+                  {statementData.entries.map((item, i) => (
+                    <div key={i} className="rounded-xl border p-3 sm:flex sm:items-center sm:justify-between sm:gap-4">
+                      <div className="min-w-0">
+                        <p className="font-medium">{item.label}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {item.date}
+                          {item.supplierInvoiceNo ? ` • رقم المورد ${item.supplierInvoiceNo}` : ''}
+                          {item.dueDate ? ` • استحقاق ${item.dueDate}` : ''}
+                        </p>
+                      </div>
+                      <div className="mt-2 text-left sm:mt-0">
+                        <p className={`text-base font-bold ${item.debit > 0 ? 'text-destructive' : 'text-emerald-600'}`}>
+                          {item.debit > 0 ? `+${formatEGP(item.debit)}` : `−${formatEGP(item.credit)}`} ج.م
+                        </p>
+                        <p className="text-xs text-muted-foreground">الرصيد الجاري: {formatEGP(item.balance)} ج.م</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -301,6 +392,7 @@ export function SuppliersSection() {
             <DialogTitle>سداد دفعة للمورد</DialogTitle>
             <p className="text-sm text-muted-foreground">
               {payDialog?.name} — المستحق: {formatEGP(payDialog?.balance || 0)} ج.م
+              {payPurchaseId ? ' · السداد موجه لفاتورة محددة أولًا ثم الأقدم استحقاقًا' : ' · السداد يتوزع على أقدم الفواتير استحقاقًا'}
             </p>
           </DialogHeader>
           <div className="space-y-3">
@@ -322,7 +414,7 @@ export function SuppliersSection() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPayDialog(null)}>إلغاء</Button>
-            <Button disabled={payMutation.isPending} onClick={() => payDialog && !payMutation.isPending && payMutation.mutate({ supplierId: payDialog.id, amount: payAmount, method: payMethod })}>
+            <Button disabled={payMutation.isPending} onClick={() => payDialog && !payMutation.isPending && payMutation.mutate({ supplierId: payDialog.id, amount: payAmount, method: payMethod, purchaseId: payPurchaseId })}>
               سداد {formatEGP(payAmount)} ج.م
             </Button>
           </DialogFooter>

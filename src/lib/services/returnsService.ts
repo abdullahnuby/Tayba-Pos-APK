@@ -5,13 +5,21 @@ import { enqueueSync } from '../sync/queue'
 import type { Database } from 'sql.js'
 import type { PaymentMethod } from '../types'
 import { mapEntity } from '../sync/mapper'
-import { addCustomerCredit, addSupplierDebit, addCash } from '../accounting'
+import { addCustomerCredit, addSupplierDebit, addCash, reverseAverageCost } from '../accounting'
 import { resolveTargetSession } from './registerSessionResolver'
+import { priceSaleReturn, type RefundMethod, type RefundPortion } from '../return-pricing'
 
 export interface SaleReturnLine { saleItemId:string; variantId:string; quantity:number }
-export interface PurchaseReturnLine { variantId:string; quantity:number }
+export interface PurchaseReturnLine { variantId:string; quantity:number; purchaseItemId?:string }
 function nextNo(db:Database,type:'SALE_RETURN'|'PURCHASE_RETURN'){const d=new Date();const key=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;const row=query<{current_value:number}>(db,'SELECT current_value FROM document_sequences WHERE document_type=? AND date_key=?',[type,key])[0];const n=(row?.current_value??0)+1;run(db,`INSERT INTO document_sequences(document_type,date_key,current_value) VALUES(?,?,?) ON CONFLICT(document_type,date_key) DO UPDATE SET current_value=excluded.current_value`,[type,key,n]);return `${key}${String(n).padStart(4,'0')}`}
 
+/**
+ * Sale return priced from the stored invoice: line totals (not rounded
+ * unit prices), invoice discount shared across lines, and the refund split
+ * exactly the way the customer originally paid — cash portion from the
+ * drawer, card/transfer back to source, unpaid remainder off the customer
+ * balance. The client cannot choose a different refund method.
+ */
 export async function returnSale(input:{
   userId:string;
   role:'admin'|'manager'|'cashier';
@@ -19,43 +27,116 @@ export async function returnSale(input:{
   saleId:string;
   customerId?:string|null;
   lines:SaleReturnLine[];
-  refundMethod?:PaymentMethod;
+  refundMethod?:RefundMethod;
   reason?:string;
   notes?:string;
   idempotencyKey?:string;
 }){
  return withTransaction(db=>{
   if(!input.lines.length)throw new Error('لم يتم اختيار أصناف للمرتجع')
-  if(input.idempotencyKey){ const prior=query<{id:string;return_no:string;total:number}>(db,'SELECT id,return_no,total,refund_method FROM sale_returns WHERE idempotency_key=? LIMIT 1',[input.idempotencyKey])[0]; if(prior) return {id:prior.id,returnNo:prior.return_no,total:Number(prior.total),refundMethod:input.refundMethod??'cash'} }
-  const sale=query<{id:string;customer_id:string|null;status:string;register_session_id:string|null}>(db,'SELECT id,customer_id,status,register_session_id FROM sales WHERE id=?',[input.saleId])[0];if(!sale||sale.status!=='completed')throw new Error('الفاتورة غير صالحة للمرتجع')
-  const map=new Map<string,SaleReturnLine>();for(const l of input.lines){if(!Number.isInteger(l.quantity)||l.quantity<=0)throw new Error('كمية مرتجع غير صحيحة');const old=map.get(l.saleItemId);map.set(l.saleItemId,old?{...old,quantity:old.quantity+l.quantity}:({...l}))}
-  let total=0;const rows:{id:string;variantId:string;qty:number;unitPrice:number}[]=[]
-  for(const l of map.values()){
-   const row=query<{id:string;variant_id:string;quantity:number;unit_price:number}>(db,'SELECT id,variant_id,quantity,unit_price FROM sale_items WHERE id=? AND sale_id=?',[l.saleItemId,input.saleId])[0];if(!row)throw new Error('بند الفاتورة غير موجود')
-   if(row.variant_id!==l.variantId)throw new Error('الصنف لا يطابق بند الفاتورة')
-   const already=query<{q:number}>(db,"SELECT COALESCE(SUM(quantity),0) q FROM sale_return_items WHERE sale_item_id=?",[row.id])[0]?.q??0
-   if(already+l.quantity>row.quantity)throw new Error('كمية المرتجع تتجاوز الكمية المباعة')
-   total+=row.unit_price*l.quantity;rows.push({id:row.id,variantId:row.variant_id,qty:l.quantity,unitPrice:row.unit_price})
+  if(input.idempotencyKey){
+    const prior=query<any>(db,'SELECT id,return_no,total,refund_method FROM sale_returns WHERE idempotency_key=? LIMIT 1',[input.idempotencyKey])[0]
+    if(prior){
+      const portions=query<any>(db,'SELECT method,amount FROM sale_return_refunds WHERE sale_return_id=? ORDER BY amount DESC',[prior.id])
+        .map(r=>({method:r.method,amount:Number(r.amount)}))
+      return {id:prior.id,returnNo:prior.return_no,total:Number(prior.total),refundMethod:prior.refund_method,portions}
+    }
   }
-  const id=uuid(), no=nextNo(db,'SALE_RETURN'), customerId=input.customerId??sale.customer_id??null, refund=input.refundMethod??'cash', noteText=`${input.notes??''}${input.idempotencyKey?` [idem:${input.idempotencyKey}]`:''}`.trim()||null
-  const RETURN_CASH_LIMIT=200
-  if(refund==='cash' && total>RETURN_CASH_LIMIT && input.role==='cashier' && !input.managerApproved){
-    throw new Error('مرتجع نقدي كبير يحتاج موافقة المدير')
+  const sale=query<any>(db,'SELECT * FROM sales WHERE id=?',[input.saleId])[0]
+  if(!sale||sale.status!=='completed')throw new Error('الفاتورة غير صالحة للمرتجع')
+  if(input.role==='cashier'&&sale.user_id!==input.userId)throw new Error('الكاشير يرجّع فواتيره فقط — مرتجع فاتورة بائع آخر يحتاج مديرًا')
+  const customerId=input.customerId??sale.customer_id??null
+  if(sale.customer_id&&customerId&&customerId!==sale.customer_id)throw new Error('عميل المرتجع لا يطابق عميل الفاتورة')
+
+  const requested=new Map<string,SaleReturnLine>()
+  for(const l of input.lines){
+    if(!Number.isInteger(l.quantity)||l.quantity<=0)throw new Error('كمية مرتجع غير صحيحة')
+    const old=requested.get(l.saleItemId)
+    requested.set(l.saleItemId,old?{...old,quantity:old.quantity+l.quantity}:{...l})
   }
-  run(db,`INSERT INTO sale_returns(id,return_no,sale_id,customer_id,subtotal,total,reason,notes,status,refund_method,idempotency_key,manager_approved) VALUES(?,?,?,?,?,?,?,?, 'completed',?,?,?)`,[id,no,input.saleId,customerId,total,total,input.reason??null,noteText,refund,input.idempotencyKey??null,input.managerApproved?1:0])
-  for(const r of rows){run(db,`INSERT INTO sale_return_items(id,sale_return_id,sale_item_id,variant_id,quantity,unit_price,total) VALUES(?,?,?,?,?,?,?)`,[uuid(),id,r.id,r.variantId,r.qty,r.unitPrice,r.qty*r.unitPrice]);applyStockDelta(db,{variantId:r.variantId,quantityChange:r.qty,type:'SALE_RETURN',referenceType:'sale_return',referenceId:id})}
-  if(refund==='credit'){ if(!customerId) throw new Error('المرتجع الآجل يحتاج عميل'); run(db,"UPDATE customers SET balance=balance-?,updated_at=datetime('now') WHERE id=?",[total,customerId]); addCustomerCredit(db,customerId,total,'sale_return',id,'خصم مرتجع من مديونية العميل') }
-  else if(refund==='cash'){
-    const session=resolveTargetSession(db, sale.register_session_id)
-    if(!session) throw new Error('يلزم وجود وردية مفتوحة لتسجيل رد النقد')
-    addCash(db,{sessionId:session.id,userId:input.userId,type:'SALE_RETURN',referenceType:'sale_return',referenceId:id,amountOut:total,note:'رد مرتجع نقدي'})
-  } else if(refund==='card') {
-    // Card refunds do not affect the cash drawer. The completed return and
-    // refund method are preserved in sale_returns and audit_logs for tracing.
+
+  const saleItems=query<any>(db,'SELECT id,variant_id,quantity,unit_price,total FROM sale_items WHERE sale_id=?',[input.saleId])
+  const priorItems=query<any>(db,`SELECT sri.sale_item_id,sri.quantity,sri.total
+    FROM sale_return_items sri JOIN sale_returns sr ON sr.id=sri.sale_return_id
+    WHERE sr.sale_id=? AND sr.status='completed'`,[input.saleId])
+  const priorQty=new Map<string,number>()
+  for(const row of priorItems)priorQty.set(row.sale_item_id,(priorQty.get(row.sale_item_id)||0)+Number(row.quantity))
+  for(const line of requested.values()){
+    const item=saleItems.find((row:any)=>row.id===line.saleItemId)
+    if(!item)throw new Error('بند الفاتورة غير موجود')
+    if(item.variant_id!==line.variantId)throw new Error('الصنف لا يطابق بند الفاتورة')
+    if((priorQty.get(line.saleItemId)||0)+line.quantity>Number(item.quantity))throw new Error('كمية المرتجع تتجاوز الكمية المباعة')
   }
-  run(db,`INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)`,[uuid(),input.userId,'CREATE','sale_return',id,JSON.stringify({returnNo:no,saleId:input.saleId,total})])
+
+  const payments=query<any>(db,'SELECT method,amount FROM sale_payments WHERE sale_id=?',[input.saleId])
+    .map(r=>({method:r.method,amount:Number(r.amount)}))
+  const priced=priceSaleReturn({
+    subtotal:Number(sale.subtotal),discount:Number(sale.discount),total:Number(sale.total),
+    paid:Number(sale.paid),paymentMethod:sale.payment_method,payments,
+    lines:saleItems.map((row:any)=>({id:row.id,quantity:Number(row.quantity),total:Number(row.total),alreadyReturned:priorQty.get(row.id)||0})),
+    requested:Object.fromEntries([...requested.values()].map(l=>[l.saleItemId,l.quantity])),
+  })
+  if(priced.totalCents<=0)throw new Error('قيمة المرتجع صفر')
+
+  // If the customer already paid down the balance after this sale, the
+  // credit portion cannot push the balance negative: the excess is money
+  // actually owed back, refunded in cash from the drawer.
+  let portions:Array<{method:RefundPortion['method'];amount:number}>=priced.portions.map(p=>({method:p.method,amount:p.amount}))
+  const creditPortion=portions.find(p=>p.method==='credit')?.amount||0
+  let creditApplied=0
+  if(creditPortion>0){
+    if(!customerId)throw new Error('جزء المرتجع الآجل يحتاج عميل الفاتورة')
+    const balance=Number(query<any>(db,'SELECT balance FROM customers WHERE id=?',[customerId])[0]?.balance||0)
+    creditApplied=Math.min(creditPortion,Math.max(0,balance))
+    const excess=Math.round((creditPortion-creditApplied)*100)/100
+    if(excess>0){
+      portions=portions.filter(p=>p.method!=='credit')
+      if(creditApplied>0)portions.push({method:'credit',amount:creditApplied})
+      const cash=portions.find(p=>p.method==='cash')
+      if(cash)cash.amount=Math.round((cash.amount+excess)*100)/100
+      else portions.push({method:'cash',amount:excess})
+    }
+  }
+  portions=portions.filter(p=>p.amount>0).sort((a,b)=>b.amount-a.amount)
+  const refundMethod:RefundMethod=portions.length===1?portions[0].method:'mixed'
+  if(input.refundMethod&&input.refundMethod!==refundMethod){
+    throw new Error(`طريقة الرد تتحدد من طريقة دفع الفاتورة الأصلية (${refundMethod}) ولا يمكن تغييرها`)
+  }
+  const cashPortion=portions.find(p=>p.method==='cash')?.amount||0
+  // Security: the 200 manager threshold applies to the whole refund,
+  // every method — a large card/transfer refund is the same exposure.
+  if(priced.total>200&&input.role==='cashier'&&!input.managerApproved){
+    throw new Error('مرتجع أكبر من 200 يحتاج موافقة المدير')
+  }
+  const session=cashPortion>0?resolveTargetSession(db,sale.register_session_id):null
+  if(cashPortion>0&&!session)throw new Error('يلزم وجود وردية مفتوحة لتسجيل رد النقد')
+
+  const id=uuid(),no=nextNo(db,'SALE_RETURN')
+  const noteText=`${input.notes??''}${input.idempotencyKey?` [idem:${input.idempotencyKey}]`:''}`.trim()||null
+  run(db,`INSERT INTO sale_returns(id,return_no,sale_id,customer_id,subtotal,total,reason,notes,status,refund_method,idempotency_key,manager_approved) VALUES(?,?,?,?,?,?,?,?, 'completed',?,?,?)`,
+    [id,no,input.saleId,customerId,priced.total,priced.total,input.reason??null,noteText,refundMethod,input.idempotencyKey??null,input.managerApproved?1:0])
+  for(const line of priced.lines){
+    const variantId=saleItems.find((row:any)=>row.id===line.id).variant_id
+    run(db,`INSERT INTO sale_return_items(id,sale_return_id,sale_item_id,variant_id,quantity,unit_price,total) VALUES(?,?,?,?,?,?,?)`,
+      [uuid(),id,line.id,variantId,line.quantity,line.unitPrice,line.total])
+    applyStockDelta(db,{variantId,quantityChange:line.quantity,type:'SALE_RETURN',referenceType:'sale_return',referenceId:id})
+  }
+  for(const portion of portions){
+    run(db,'INSERT INTO sale_return_refunds(id,sale_return_id,method,amount) VALUES(?,?,?,?)',[uuid(),id,portion.method,portion.amount])
+  }
+  if(creditApplied>0&&customerId){
+    run(db,"UPDATE customers SET balance=MAX(0,balance-?),updated_at=datetime('now') WHERE id=?",[creditApplied,customerId])
+    addCustomerCredit(db,customerId,creditApplied,'sale_return',id,'خصم مرتجع من مديونية العميل')
+  }
+  if(cashPortion>0&&session){
+    addCash(db,{sessionId:session.id,userId:input.userId,type:'SALE_RETURN',referenceType:'sale_return',referenceId:id,amountOut:cashPortion,note:'رد مرتجع نقدي'})
+  }
+  // Card/transfer portions never touch the drawer; they are traced in
+  // sale_return_refunds and the audit log.
+  run(db,`INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)`,
+    [uuid(),input.userId,'CREATE','sale_return',id,JSON.stringify({returnNo:no,saleId:input.saleId,total:priced.total,refundMethod,portions})])
   enqueueSync(db,{entityType:'sale_return',entityId:id,operation:'create',payload:mapEntity(db,'sale_return',id)})
-  return {id,returnNo:no,total,refundMethod:refund}
+  return {id,returnNo:no,total:priced.total,refundMethod,portions}
  })
 }
 
@@ -63,16 +144,48 @@ export async function returnPurchase(input:{userId:string;purchaseId:string;supp
  return withTransaction(db=>{
   if(!input.lines.length)throw new Error('لم يتم اختيار أصناف للمرتجع')
   if(input.idempotencyKey){ const prior=query<{id:string;return_no:string;total:number}>(db,'SELECT id,return_no,total FROM purchase_returns WHERE idempotency_key=? LIMIT 1',[input.idempotencyKey])[0]; if(prior) return {id:prior.id,returnNo:prior.return_no,total:Number(prior.total),refundMethod:input.refundMethod??'credit'} }
-  const purchase=query<{id:string;supplier_id:string;status:string;register_session_id:string|null}>(db,'SELECT id,supplier_id,status,register_session_id FROM purchases WHERE id=?',[input.purchaseId])[0];if(!purchase||purchase.status!=='completed'||purchase.supplier_id!==input.supplierId)throw new Error('فاتورة الشراء غير صالحة')
-  let total=0;const rows:{variantId:string;qty:number;cost:number}[]=[]
-  for(const l of input.lines){if(!Number.isInteger(l.quantity)||l.quantity<=0)throw new Error('كمية مرتجع غير صحيحة');const row=query<{variant_id:string;quantity:number;unit_cost:number}>(db,`SELECT variant_id,quantity,unit_cost FROM purchase_items WHERE purchase_id=? AND variant_id=? LIMIT 1`,[input.purchaseId,l.variantId])[0];if(!row)throw new Error('الصنف غير موجود في فاتورة الشراء');const already=query<{q:number}>(db,"SELECT COALESCE(SUM(quantity),0) q FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id=pri.purchase_return_id WHERE pr.purchase_id=? AND pri.variant_id=?",[input.purchaseId,l.variantId])[0]?.q??0;if(already+l.quantity>row.quantity)throw new Error('كمية المرتجع تتجاوز الكمية المشتراة');total+=row.unit_cost*l.quantity;rows.push({variantId:l.variantId,qty:l.quantity,cost:row.unit_cost})}
+  const purchase=query<any>(db,'SELECT * FROM purchases WHERE id=?',[input.purchaseId])[0];if(!purchase||purchase.status!=='completed'||purchase.supplier_id!==input.supplierId)throw new Error('فاتورة الشراء غير صالحة')
+  const payableFactor=Number(purchase.subtotal)>0?Number(purchase.total)/Number(purchase.subtotal):1
+  const taxFactor=Number(purchase.subtotal)>0?Number(purchase.tax_amount||0)/Number(purchase.subtotal):0
+  let total=0,taxTotal=0;const rows:{itemId:string;variantId:string;qty:number;cost:number;lineTotal:number}[]=[]
+  const merged=new Map<string,PurchaseReturnLine>()
+  for(const l of input.lines){const key=l.purchaseItemId||l.variantId;const old=merged.get(key);merged.set(key,old?{...old,quantity:old.quantity+l.quantity}:({...l}))}
+  for(const l of merged.values()){
+    if(!Number.isInteger(l.quantity)||l.quantity<=0)throw new Error('كمية مرتجع غير صحيحة')
+    const row=l.purchaseItemId
+      ? query<any>(db,'SELECT * FROM purchase_items WHERE id=? AND purchase_id=?',[l.purchaseItemId,input.purchaseId])[0]
+      : query<any>(db,'SELECT * FROM purchase_items WHERE purchase_id=? AND variant_id=? LIMIT 1',[input.purchaseId,l.variantId])[0]
+    if(!row)throw new Error('الصنف غير موجود في فاتورة الشراء')
+    const already=query<{q:number}>(db,"SELECT COALESCE(SUM(quantity),0) q FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id=pri.purchase_return_id WHERE pr.purchase_id=? AND pri.purchase_item_id=? AND pr.status='completed'",[input.purchaseId,row.id])[0]?.q??0
+    if(already+l.quantity>row.quantity)throw new Error('كمية المرتجع تتجاوز الكمية المشتراة')
+    const grossShare=Number(row.gross_unit_cost??row.unit_cost)*l.quantity
+    const lineTotal=Math.round(grossShare*payableFactor*100)/100
+    total+=lineTotal;taxTotal+=grossShare*taxFactor
+    rows.push({itemId:row.id,variantId:row.variant_id,qty:l.quantity,cost:Number(row.unit_cost),lineTotal})
+  }
+  total=Math.round(total*100)/100;taxTotal=Math.round(taxTotal*100)/100
   for(const r of rows){ const stock=query<any>(db,'SELECT quantity FROM product_variants WHERE id=?',[r.variantId])[0]; if(!stock || Number(stock.quantity)<r.qty) throw new Error('المخزون الحالي لا يسمح بتنفيذ مرتجع الشراء بهذه الكمية') }
   const id=uuid(),no=nextNo(db,'PURCHASE_RETURN'),refund=input.refundMethod??'credit',noteText=`${input.notes??''}${input.idempotencyKey?` [idem:${input.idempotencyKey}]`:''}`.trim()||null
-  run(db,`INSERT INTO purchase_returns(id,return_no,purchase_id,supplier_id,total,reason,notes,status,idempotency_key) VALUES(?,?,?,?,?,?,?,'completed',?)`,[id,no,input.purchaseId,input.supplierId,total,input.reason??null,noteText,input.idempotencyKey??null])
-  for(const r of rows){run(db,`INSERT INTO purchase_return_items(id,purchase_return_id,variant_id,quantity,unit_cost,total) VALUES(?,?,?,?,?,?)`,[uuid(),id,r.variantId,r.qty,r.cost,r.qty*r.cost]);applyStockDelta(db,{variantId:r.variantId,quantityChange:-r.qty,type:'PURCHASE_RETURN',referenceType:'purchase_return',referenceId:id})}
-  run(db,"UPDATE suppliers SET balance=balance-?,updated_at=datetime('now') WHERE id=?",[total,input.supplierId]); addSupplierDebit(db,input.supplierId,total,'purchase_return',id,'خصم مرتجع مشتريات'); if(refund==='cash'){const session=resolveTargetSession(db,purchase.register_session_id);if(!session)throw new Error('يلزم وجود وردية مفتوحة لتسجيل رد النقد للمورد');addCash(db,{sessionId:session.id,userId:input.userId,type:'PURCHASE_RETURN',referenceType:'purchase_return',referenceId:id,amountIn:total,note:'رد نقدي من المورد'})} else if(!['credit','card','transfer'].includes(refund)) throw new Error('طريقة رد غير صحيحة')
+  if(!['credit','cash','card','transfer'].includes(refund)) throw new Error('طريقة رد غير صحيحة')
+  const stillOwed=Math.max(0,Number(purchase.total)-Number(purchase.returned_amount||0)-Number(purchase.paid||0))
+  const offset=Math.min(total,stillOwed)
+  const excess=Math.round((total-offset)*100)/100
+  const refundAmount=refund==='credit'?0:excess
+  run(db,`INSERT INTO purchase_returns(id,return_no,purchase_id,supplier_id,total,tax_amount,refund_method,refund_amount,reason,notes,status,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,'completed',?)`,[id,no,input.purchaseId,input.supplierId,total,taxTotal,refund,refundAmount,input.reason??null,noteText,input.idempotencyKey??null])
+  for(const r of rows){
+    run(db,`INSERT INTO purchase_return_items(id,purchase_return_id,purchase_item_id,variant_id,quantity,unit_cost,total) VALUES(?,?,?,?,?,?,?)`,[uuid(),id,r.itemId,r.variantId,r.qty,r.cost,r.lineTotal])
+    applyStockDelta(db,{variantId:r.variantId,quantityChange:-r.qty,type:'PURCHASE_RETURN',referenceType:'purchase_return',referenceId:id})
+    reverseAverageCost(db,r.variantId,r.qty,r.cost)
+  }
+  run(db,'UPDATE purchases SET returned_amount=COALESCE(returned_amount,0)+? WHERE id=?',[total,input.purchaseId])
+  const balanceDelta=offset+(refund==='credit'?excess:0)
+  if(balanceDelta>0){run(db,"UPDATE suppliers SET balance=balance-?,updated_at=datetime('now') WHERE id=?",[balanceDelta,input.supplierId]);addSupplierDebit(db,input.supplierId,balanceDelta,'purchase_return',id,'خصم مرتجع مشتريات')}
+  if(refundAmount>0&&refund==='cash'){
+    const session=resolveTargetSession(db,purchase.register_session_id)
+    addCash(db,{sessionId:session?.id??null,userId:input.userId,type:'PURCHASE_RETURN',referenceType:'purchase_return',referenceId:id,amountIn:refundAmount,note:'رد نقدي من المورد'})
+  }
   run(db,`INSERT INTO audit_logs(id,user_id,action,entity,entity_id,after_json) VALUES(?,?,?,?,?,?)`,[uuid(),input.userId,'CREATE','purchase_return',id,JSON.stringify({returnNo:no,purchaseId:input.purchaseId,total})])
   enqueueSync(db,{entityType:'purchase_return',entityId:id,operation:'create',payload:mapEntity(db,'purchase_return',id)})
-  return {id,returnNo:no,total,refundMethod:refund}
+  return {id,returnNo:no,total,taxAmount:taxTotal,refundMethod:refund,refundAmount}
  })
 }

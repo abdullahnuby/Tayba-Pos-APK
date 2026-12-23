@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   barcodeCodesMatch,
+  findByBarcodeCode,
   chooseBackCamera,
   guideCropRect,
   normalizeBarcodeCode,
@@ -21,6 +22,27 @@ describe('barcode scan helpers', () => {
     expect(barcodeCodesMatch('012345678905', '0012345678905')).toBe(true)
     expect(barcodeCodesMatch('2010000000236', '2010000000236')).toBe(true)
     expect(barcodeCodesMatch('2010000000236', '2010000000237')).toBe(false)
+  })
+
+  it('does not collapse arbitrary leading zeros into the same code', () => {
+    expect(barcodeCodesMatch('00123', '0123')).toBe(false)
+    expect(barcodeCodesMatch('00123', '123')).toBe(false)
+    expect(barcodeCodesMatch('00012345678905', '012345678905')).toBe(false)
+  })
+
+  it('exact barcode beats the UPC/EAN form of another variant', () => {
+    const items = [
+      { id: 'upc', sku: 'A', barcode: '012345678905' },
+      { id: 'ean', sku: 'B', barcode: '0012345678905' },
+      { id: 'zeros', sku: 'C', barcode: '00123' },
+      { id: 'plain', sku: 'D', barcode: '123' },
+    ]
+    const find = (code: string) => findByBarcodeCode(items, code, v => v.barcode, v => v.sku)?.id
+    expect(find('0012345678905')).toBe('ean')
+    expect(find('012345678905')).toBe('upc')
+    expect(find('00123')).toBe('zeros')
+    expect(find('123')).toBe('plain')
+    expect(find('0123')).toBeUndefined()
   })
 
   it('prefers the main iPhone back camera over ultra-wide and telephoto', () => {

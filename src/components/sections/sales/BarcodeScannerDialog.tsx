@@ -19,7 +19,8 @@ import {
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onScan: (code: string) => void
+  /** Return false when the code was read but not accepted (unknown / out of stock). */
+  onScan: (code: string) => boolean | void
   /**
    * Stocktake counting: keep the camera open and report every piece.
    * The same label held in frame counts once — it must leave the frame
@@ -28,11 +29,12 @@ type Props = {
   continuous?: boolean
   title?: string
   hint?: string
+  successLabel?: string
 }
 
-type ScannerState = 'starting' | 'scanning' | 'success' | 'denied' | 'no-camera' | 'insecure' | 'error'
+type ScannerState = 'starting' | 'scanning' | 'success' | 'rejected' | 'denied' | 'no-camera' | 'insecure' | 'error'
 
-const STATE_TEXT: Record<Exclude<ScannerState, 'starting' | 'scanning' | 'success'>, { title: string; steps: string }> = {
+const STATE_TEXT: Record<Exclude<ScannerState, 'starting' | 'scanning' | 'success' | 'rejected'>, { title: string; steps: string }> = {
   denied: {
     title: 'الكاميرا مرفوضة',
     steps: 'اسمح بالكاميرا من إعدادات Safari للموقع، وبعدين اضغط إعادة المحاولة. أو اكتب الباركود يدويًا.',
@@ -119,7 +121,7 @@ async function openCameraStream(): Promise<MediaStream> {
  * until manual entry is requested, and continuous focus/zoom/torch are used
  * only when the device exposes them.
  */
-export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = false, title, hint }: Props) {
+export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = false, title, hint, successLabel }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const doneRef = useRef(false)
@@ -169,16 +171,18 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
     lastCodeRef.current = code
     absentSinceRef.current = 0
     setFoundCode(code)
-    setState('success')
-    try { navigator.vibrate?.(80) } catch { /* iOS Safari has no vibrate */ }
     if (continuous) {
-      onScan(code)
+      const accepted = onScan(code) !== false
+      setState(accepted ? 'success' : 'rejected')
+      try { navigator.vibrate?.(accepted ? 80 : [60, 40, 60]) } catch { /* iOS Safari has no vibrate */ }
       window.setTimeout(() => {
         doneRef.current = false
-        setState(current => (current === 'success' ? 'scanning' : current))
+        setState(current => (current === 'success' || current === 'rejected' ? 'scanning' : current))
       }, 550)
       return
     }
+    setState('success')
+    try { navigator.vibrate?.(80) } catch { /* iOS Safari has no vibrate */ }
     window.setTimeout(() => {
       stopCamera()
       onOpenChange(false)
@@ -290,7 +294,14 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
 
         let attempt = 0
         const decodeFrame = () => {
-          if (cancelled || doneRef.current) return
+          if (cancelled) return
+          if (doneRef.current) {
+            // Continuous mode: a scan just landed and is being shown.
+            // Keep the loop alive so the next piece can be read without
+            // restarting the camera.
+            timer = window.setTimeout(decodeFrame, 60)
+            return
+          }
           const startedAt = performance.now()
           try {
             if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
@@ -315,7 +326,6 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
                   // read, and it is harmless on neutral labels.
                   tryDecode(guide, FAST_SCAN_WIDTH, true, fastReader)
               }
-              if (doneRef.current) return
             }
           } catch {
             // NotFound/Checksum/Format exceptions are expected between frames.
@@ -340,7 +350,12 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
               const formats = supportedNativeFormats(supported)
               if (!formats.length) return
               const detector = new NativeDetector({ formats })
-              while (!cancelled && !doneRef.current) {
+              while (!cancelled) {
+                if (doneRef.current) {
+                  // Continuous scan being shown; wait, do not exit the loop.
+                  await new Promise(resolve => window.setTimeout(resolve, 60))
+                  continue
+                }
                 if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0) {
                   const found = await detector.detect(video).catch(() => [] as NativeBarcode[])
                   const code = found.find(barcode => barcode.rawValue)?.rawValue
@@ -414,7 +429,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
     if (continuous) setManual('')
   }
 
-  const blocked = state !== 'starting' && state !== 'scanning' && state !== 'success'
+  const blocked = state === 'denied' || state === 'no-camera' || state === 'insecure' || state === 'error'
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -452,10 +467,12 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
               بنفتح الكاميرا…
             </div>
           )}
-          {state === 'success' && (
+          {(state === 'success' || state === 'rejected') && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/55 text-white">
-              <CheckCircle2 className="size-10 text-emerald-400" />
-              <div className="font-black">{continuous ? 'اتعدّت قطعة' : 'اتقرأ الباركود'}</div>
+              {state === 'success'
+                ? <CheckCircle2 className="size-10 text-emerald-400" />
+                : <CameraOff className="size-10 text-red-400" />}
+              <div className="font-black">{state === 'rejected' ? 'الكود ده مش مقبول' : continuous ? (successLabel || 'اتعدّت قطعة') : 'اتقرأ الباركود'}</div>
               <div dir="ltr" className="font-mono text-sm font-black">{foundCode}</div>
             </div>
           )}

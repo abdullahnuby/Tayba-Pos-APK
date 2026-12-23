@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Check, Copy, ExternalLink, Globe, ImagePlus, PackageCheck, Phone, RefreshCw, ShoppingBag } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadMore } from '@/components/load-more'
 import { Input } from '@/components/ui/input'
 import { formatMoney } from '@/lib/format'
 import {
@@ -21,6 +22,10 @@ interface OnlineOrder {
   customerName: string; customerPhone: string; city: string | null; address: string | null
   notes: string | null; subtotal: number; deliveryFee: number; total: number
   branchName: string | null; createdAt: string; deliveredAt?: string | null; updatedAt?: string
+  saleId?: string | null; saleInvoiceNo?: string | null
+  pickupBranchName?: string | null; reservationExpiresAt?: string | null
+  cancelReason?: string | null; returnedAt?: string | null
+  allocations?: { branchId: string; branchName: string; productName: string; quantity: number }[]
   items: { id: string; productName: string; size: string | null; color: string | null; quantity: number; unitPrice: number; total: number }[]
 }
 
@@ -32,6 +37,7 @@ const STATUS_TONE: Record<OnlineOrderStatus, string> = {
   shipped: 'bg-[#fae8ff] text-[#a21caf]',
   delivered: 'bg-[#dcfce7] text-[#166534]',
   cancelled: 'bg-[#fef2f2] text-[#dc2626]',
+  returned: 'bg-[#fff1d6] text-[#b45309]',
 }
 
 async function fetchJson(url: string, init?: RequestInit) {
@@ -54,9 +60,11 @@ function Toggle({ checked, disabled, onChange, label }: { checked: boolean; disa
 export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' | 'settings' } = {}) {
   const qc = useQueryClient()
   const [status, setStatus] = useState('')
+  const [ordersPage, setOrdersPage] = useState(1)
   const [copied, setCopied] = useState(false)
   const [draft, setDraft] = useState<Record<string, string> | null>(null)
   const [imageEdit, setImageEdit] = useState<{ id: string; value: string } | null>(null)
+  const [feeEdit, setFeeEdit] = useState<{ id: string; value: string } | null>(null)
 
   const store = useQuery({
     queryKey: ['online-store'],
@@ -65,12 +73,12 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
   })
   const products = useQuery<{ items: { id: string; name: string; image?: string | null; category?: { name: string } | null; onlineVisible?: boolean; online_visible?: boolean }[] }>({
     queryKey: ['online-store-products'],
-    queryFn: () => fetchJson('/api/products?pageSize=200'),
+    queryFn: async () => { const { fetchAllPages } = await import('@/lib/pagination'); return fetchAllPages('/api/products', { pageSize: 500 }) },
     retry: false,
   })
-  const orders = useQuery<{ items: OnlineOrder[] }>({
-    queryKey: ['online-orders', status],
-    queryFn: () => fetchJson(`/api/online-orders${status ? `?status=${status}` : ''}`),
+  const orders = useQuery<{ items: OnlineOrder[]; total: number; hasMore: boolean }>({
+    queryKey: ['online-orders', status, ordersPage],
+    queryFn: async () => { const { fetchPagesUpTo } = await import('@/lib/pagination'); return fetchPagesUpTo<OnlineOrder>(`/api/online-orders${status ? `?status=${status}` : ''}`, ordersPage, 100) },
     retry: false,
     refetchInterval: 60_000,
   })
@@ -108,11 +116,29 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
       qc.invalidateQueries({ queryKey: ['online-orders'] })
       qc.invalidateQueries({ queryKey: ['online-store'] })
       qc.invalidateQueries({ queryKey: ['products'] })
+      qc.invalidateQueries({ queryKey: ['sales'] })
+      qc.invalidateQueries({ queryKey: ['dashboard'] })
       toast.success(vars.next === 'cancelled'
         ? 'الطلب اتلغى والمخزون رجع مكانه'
-        : vars.next === 'delivered'
-          ? 'الطلب اتنفذ ولسه ظاهر في القائمة مكتوب عليه «تم التنفيذ»'
-          : `الطلب بقى «${ONLINE_ORDER_STATUS_LABELS[vars.next]}»`)
+        : vars.next === 'returned'
+          ? 'المرتجع اتسجل: المخزون رجع والفاتورة اتلغت والنقدية اتخصمت'
+          : vars.next === 'delivered'
+            ? 'الطلب اتنفذ واتسجل في المبيعات والخزنة، ولسه ظاهر مكتوب عليه «تم التنفيذ»'
+            : `الطلب بقى «${ONLINE_ORDER_STATUS_LABELS[vars.next]}»`)
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  const setDeliveryFee = useMutation({
+    mutationFn: ({ id, fee }: { id: string; fee: number }) =>
+      fetchJson(`/api/online-orders/${id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deliveryFee: fee }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['online-orders'] })
+      setFeeEdit(null)
+      toast.success('رسوم التوصيل اتحدثت وإجمالي الطلب اتظبط')
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -318,8 +344,8 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
             <span className="me-1 inline-flex items-center gap-1.5 text-sm font-black">
               <ShoppingBag className="size-4 text-[#7c3aed]" /> طلبات المتجر
             </span>
-            {(['', 'new', 'confirmed', 'preparing', 'ready', 'shipped', 'delivered', 'cancelled'] as const).map(s => (
-              <button key={s || 'all'} type="button" onClick={() => setStatus(s)}
+            {(['', 'new', 'confirmed', 'preparing', 'ready', 'shipped', 'delivered', 'cancelled', 'returned'] as const).map(s => (
+              <button key={s || 'all'} type="button" onClick={() => { setStatus(s); setOrdersPage(1) }}
                 className={cn('rounded-full border px-2.5 py-1 text-[11px] font-black',
                   status === s ? 'border-[#7c3aed] bg-[#7c3aed] text-white' : 'border-border text-muted-foreground')}>
                 {s ? ONLINE_ORDER_STATUS_LABELS[s] : 'الكل'}
@@ -371,32 +397,91 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                     )}
                   </ul>
                   {order.notes && <p className="mt-2 text-xs font-bold text-muted-foreground">ملاحظة العميل: {order.notes}</p>}
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-bold text-muted-foreground">
+                    {order.fulfillment === 'pickup' && (
+                      <span>فرع الاستلام: {order.pickupBranchName || order.branchName || '—'}</span>
+                    )}
+                    {!!order.allocations?.length && (
+                      <span>الحجز من: {[...new Map(order.allocations.map(a =>
+                        [a.branchName, (order.allocations!.filter(x => x.branchName === a.branchName)
+                          .reduce((sum, x) => sum + x.quantity, 0))])).entries()]
+                        .map(([name, qty]) => `${name} (${qty} قطعة)`).join(' · ')}</span>
+                    )}
+                    {order.status === 'new' && order.reservationExpiresAt && (
+                      <span>الحجز ينتهي تلقائيًا {new Date(order.reservationExpiresAt).toLocaleString('ar-EG', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })} لو ما اتأكدش</span>
+                    )}
+                    {order.status === 'cancelled' && order.cancelReason && <span>سبب الإلغاء: {order.cancelReason}</span>}
+                    {order.saleInvoiceNo && <span>فاتورة البيع: <b dir="ltr">{order.saleInvoiceNo}</b></span>}
+                  </div>
+                  {!['delivered', 'cancelled', 'returned'].includes(order.status) && order.fulfillment === 'delivery' && (
+                    feeEdit?.id === order.id ? (
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <Input value={feeEdit.value} inputMode="decimal" aria-label="رسوم التوصيل"
+                          onChange={e => setFeeEdit({ id: order.id, value: e.target.value })}
+                          className="h-9 w-28 rounded-2xl text-xs" />
+                        <Button type="button" disabled={setDeliveryFee.isPending}
+                          className="h-9 rounded-2xl bg-[#7c3aed] text-[11px] font-black text-white hover:bg-[#6d28d9]"
+                          onClick={() => {
+                            const fee = Number(feeEdit.value)
+                            if (!Number.isFinite(fee) || fee < 0) { toast.error('اكتب رسوم توصيل صحيحة'); return }
+                            setDeliveryFee.mutate({ id: order.id, fee })
+                          }}>
+                          احفظ رسوم التوصيل
+                        </Button>
+                        <Button type="button" variant="outline" className="h-9 rounded-2xl text-[11px] font-black"
+                          onClick={() => setFeeEdit(null)}>إلغاء</Button>
+                      </div>
+                    ) : (
+                      <button type="button" className="mt-2 text-[11px] font-black text-[#5b21b6] underline-offset-2 hover:underline"
+                        onClick={() => setFeeEdit({ id: order.id, value: String(order.deliveryFee || '') })}>
+                        {order.deliveryFee > 0 ? 'تعديل رسوم التوصيل' : 'تحديد رسوم التوصيل (تُحسب عند التأكيد)'}
+                      </button>
+                    )
+                  )}
                   {order.status === 'delivered' && (
                     <p className="mt-2 flex items-center gap-1.5 rounded-2xl bg-[#dcfce7] px-3 py-2 text-xs font-black text-[#166534]">
                       <PackageCheck className="size-4" />
                       تم التنفيذ{(order.deliveredAt || order.updatedAt) ? ` — ${new Date(order.deliveredAt || order.updatedAt!).toLocaleString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}
+                      {order.saleInvoiceNo ? ' · متسجل في المبيعات والخزنة' : ''}
+                    </p>
+                  )}
+                  {order.status === 'delivered' && !order.saleId && (
+                    <Button type="button" disabled={setOrderStatus.isPending}
+                      className="mt-2 h-9 rounded-2xl bg-[#15803d] text-xs font-black text-white hover:bg-[#166534]"
+                      onClick={() => setOrderStatus.mutate({ id: order.id, next: 'delivered' })}>
+                      تسجيل الطلب في المبيعات والخزنة (من غير خصم مخزون تاني)
+                    </Button>
+                  )}
+                  {order.status === 'returned' && (
+                    <p className="mt-2 rounded-2xl bg-[#fff1d6] px-3 py-2 text-xs font-black text-[#92400e]">
+                      مرتجع{order.returnedAt ? ` — ${new Date(order.returnedAt).toLocaleString('ar-EG', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''} · المخزون رجع والفاتورة اتلغت
                     </p>
                   )}
                   {ONLINE_ORDER_NEXT[order.status].length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       {ONLINE_ORDER_NEXT[order.status].map(next => (
                         <Button key={next} type="button" disabled={setOrderStatus.isPending}
-                          variant={next === 'cancelled' ? 'outline' : 'default'}
+                          variant={next === 'cancelled' || next === 'returned' ? 'outline' : 'default'}
                           className={cn('h-9 rounded-2xl text-xs font-black',
-                            next !== 'cancelled' && 'bg-[#7c3aed] text-white hover:bg-[#6d28d9]',
-                            next === 'cancelled' && 'border-[#fecaca] text-[#dc2626]')}
+                            next !== 'cancelled' && next !== 'returned' && 'bg-[#7c3aed] text-white hover:bg-[#6d28d9]',
+                            next === 'cancelled' && 'border-[#fecaca] text-[#dc2626]',
+                            next === 'returned' && 'border-[#fde68a] text-[#b45309]')}
                           onClick={() => {
                             if (next === 'cancelled' && !window.confirm('إلغاء الطلب هيرجع المخزون مكانه. متأكد؟')) return
+                            if (next === 'returned' && !window.confirm('تسجيل مرتجع: المخزون هيرجع، فاتورة البيع هتتلغي، والقيمة هتتخصم من الخزنة. متأكد؟')) return
                             setOrderStatus.mutate({ id: order.id, next })
                           }}>
                           {next === 'delivered' && <PackageCheck className="me-1.5 size-4" />}
-                          {next === 'cancelled' ? 'إلغاء وإرجاع المخزون' : ONLINE_ORDER_STATUS_LABELS[next]}
+                          {next === 'cancelled' ? 'إلغاء وإرجاع المخزون'
+                            : next === 'returned' ? 'مرتجع / تراجع عن التنفيذ'
+                            : ONLINE_ORDER_STATUS_LABELS[next]}
                         </Button>
                       ))}
                     </div>
                   )}
                 </article>
               ))}
+              <LoadMore loaded={orders.data.items.length} total={orders.data.total ?? orders.data.items.length} hasMore={Boolean(orders.data.hasMore)} loading={orders.isFetching} onLoadMore={() => setOrdersPage(p => p + 1)} />
             </div>
           )}
           </>)}

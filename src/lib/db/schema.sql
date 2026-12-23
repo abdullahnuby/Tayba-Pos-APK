@@ -134,6 +134,9 @@ CREATE TABLE IF NOT EXISTS sales (
   discount REAL NOT NULL DEFAULT 0 CHECK (discount >= 0),
   tax_rate REAL NOT NULL DEFAULT 0,
   tax_amount REAL NOT NULL DEFAULT 0,
+  tax_inclusive INTEGER NOT NULL DEFAULT 0,
+  delivery_fee REAL NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'pos',
   total REAL NOT NULL DEFAULT 0,
   paid REAL NOT NULL DEFAULT 0,
   change REAL NOT NULL DEFAULT 0,
@@ -161,11 +164,37 @@ CREATE TABLE IF NOT EXISTS sale_items (
   total REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
+
+-- Split / partial payments: one row per method actually received.
+-- sales.payment_method remains the primary method for legacy reports.
+CREATE TABLE IF NOT EXISTS sale_payments (
+  id TEXT PRIMARY KEY,
+  sale_id TEXT NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  method TEXT NOT NULL CHECK (method IN ('cash','card','transfer')),
+  amount REAL NOT NULL CHECK (amount > 0),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (sale_id, method)
+);
+CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
+
+-- Exact refund portions per return (cash/card/transfer/credit).
+CREATE TABLE IF NOT EXISTS sale_return_refunds (
+  id TEXT PRIMARY KEY,
+  sale_return_id TEXT NOT NULL REFERENCES sale_returns(id) ON DELETE CASCADE,
+  method TEXT NOT NULL CHECK (method IN ('cash','card','transfer','credit')),
+  amount REAL NOT NULL CHECK (amount > 0),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (sale_return_id, method)
+);
+CREATE INDEX IF NOT EXISTS idx_sale_return_refunds_return ON sale_return_refunds(sale_return_id);
 CREATE INDEX IF NOT EXISTS idx_sale_items_variant ON sale_items(variant_id);
 
 CREATE TABLE IF NOT EXISTS purchases (
   id TEXT PRIMARY KEY,
   invoice_no TEXT NOT NULL UNIQUE,
+  supplier_invoice_no TEXT,
+  due_date TEXT,
+  returned_amount REAL NOT NULL DEFAULT 0,
   supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
   date TEXT NOT NULL DEFAULT (datetime('now')),
   subtotal REAL NOT NULL DEFAULT 0,
@@ -188,6 +217,8 @@ CREATE TABLE IF NOT EXISTS purchase_items (
   variant_id TEXT NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
   quantity INTEGER NOT NULL CHECK (quantity > 0),
   unit_cost REAL NOT NULL,
+  gross_unit_cost REAL,
+  discount_amount REAL NOT NULL DEFAULT 0,
   total REAL NOT NULL,
   entered_quantity REAL,
   unit TEXT,
@@ -232,6 +263,9 @@ CREATE TABLE IF NOT EXISTS purchase_returns (
   supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
   date TEXT NOT NULL DEFAULT (datetime('now')),
   total REAL NOT NULL DEFAULT 0,
+  tax_amount REAL NOT NULL DEFAULT 0,
+  refund_method TEXT NOT NULL DEFAULT 'credit',
+  refund_amount REAL NOT NULL DEFAULT 0,
   reason TEXT,
   notes TEXT,
   status TEXT NOT NULL DEFAULT 'completed',
@@ -242,6 +276,7 @@ CREATE TABLE IF NOT EXISTS purchase_returns (
 CREATE TABLE IF NOT EXISTS purchase_return_items (
   id TEXT PRIMARY KEY,
   purchase_return_id TEXT NOT NULL REFERENCES purchase_returns(id) ON DELETE CASCADE,
+  purchase_item_id TEXT REFERENCES purchase_items(id) ON DELETE SET NULL,
   variant_id TEXT NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
   quantity INTEGER NOT NULL CHECK (quantity > 0),
   unit_cost REAL NOT NULL,
@@ -276,12 +311,24 @@ CREATE TABLE IF NOT EXISTS supplier_payments (
   purchase_return_id TEXT REFERENCES purchase_returns(id) ON DELETE SET NULL,
   amount REAL NOT NULL CHECK (amount > 0),
   method TEXT NOT NULL DEFAULT 'cash',
+  status TEXT NOT NULL DEFAULT 'completed',
+  reversed_at TEXT,
+  reversal_reason TEXT,
+  register_session_id TEXT REFERENCES register_sessions(id) ON DELETE SET NULL,
   date TEXT NOT NULL DEFAULT (datetime('now')),
   notes TEXT,
   idempotency_key TEXT UNIQUE,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_supplier_payments_supplier_date ON supplier_payments(supplier_id, date);
+CREATE TABLE IF NOT EXISTS supplier_payment_allocations (
+  id TEXT PRIMARY KEY,
+  supplier_payment_id TEXT NOT NULL REFERENCES supplier_payments(id) ON DELETE CASCADE,
+  purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+  amount REAL NOT NULL CHECK (amount > 0),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(supplier_payment_id, purchase_id)
+);
 
 CREATE TABLE IF NOT EXISTS supplier_ledger (
   id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
@@ -324,6 +371,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   register_session_id TEXT REFERENCES register_sessions(id) ON DELETE SET NULL,
   expense_type TEXT NOT NULL DEFAULT 'operating',
+  payment_method TEXT NOT NULL DEFAULT 'cash',
   recurring_expense_id TEXT REFERENCES recurring_expenses(id) ON DELETE SET NULL,
   period_month TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -340,6 +388,7 @@ CREATE TABLE IF NOT EXISTS recurring_expenses (
   amount REAL NOT NULL CHECK (amount > 0),
   frequency TEXT NOT NULL DEFAULT 'monthly',
   day_of_month INTEGER NOT NULL DEFAULT 1,
+  payment_method TEXT NOT NULL DEFAULT 'cash',
   start_date TEXT NOT NULL DEFAULT (date('now')),
   end_date TEXT,
   active INTEGER NOT NULL DEFAULT 1,
@@ -369,6 +418,7 @@ CREATE INDEX IF NOT EXISTS idx_budgets_period ON budgets(period_month);
 CREATE TABLE IF NOT EXISTS owner_transactions (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL CHECK (type IN ('contribution','withdrawal')),
+  payment_method TEXT NOT NULL DEFAULT 'cash',
   amount REAL NOT NULL CHECK (amount > 0),
   date TEXT NOT NULL DEFAULT (date('now')),
   note TEXT,
@@ -378,7 +428,7 @@ CREATE TABLE IF NOT EXISTS owner_transactions (
 CREATE INDEX IF NOT EXISTS idx_owner_transactions_date ON owner_transactions(date);
 
 CREATE TABLE IF NOT EXISTS cash_ledger (
-  id TEXT PRIMARY KEY, register_session_id TEXT REFERENCES register_sessions(id) ON DELETE SET NULL,
+  id TEXT PRIMARY KEY, register_session_id TEXT REFERENCES register_sessions(id) ON DELETE SET NULL, account TEXT NOT NULL DEFAULT 'treasury',
   user_id TEXT REFERENCES users(id) ON DELETE SET NULL, entry_type TEXT NOT NULL, reference_type TEXT, reference_id TEXT,
   amount_in REAL NOT NULL DEFAULT 0, amount_out REAL NOT NULL DEFAULT 0, note TEXT, idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

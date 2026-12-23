@@ -6,7 +6,7 @@ import schemaSql from './schema.sql?raw'
 
 export const IDB_KEY = 'tayba-sqlite-db-v3'
 const DB_ENCRYPTION_KEY_IDB = `${IDB_KEY}:aes-key`
-const SCHEMA_VERSION = 10
+const SCHEMA_VERSION = 11
 
 let dbInstance: SqlDatabase | null = null
 
@@ -233,6 +233,10 @@ export async function getDb(): Promise<SqlDatabase> {
   // and expenses.register_session_id. Repair them without deleting any data.
   // Columns required by shift accounting. Keep this repair idempotent so an
   // already-migrated database is untouched while old databases are upgraded.
+  addColumn('customer_requests', 'customer_name', 'TEXT')
+  addColumn('customer_requests', 'customer_phone', 'TEXT')
+  addColumn('customer_requests', 'closed_at', 'TEXT')
+  addColumn('customer_requests', 'closed_by', 'TEXT')
   addColumn('customer_payments', 'register_session_id', 'TEXT REFERENCES register_sessions(id) ON DELETE SET NULL')
   addColumn('expenses', 'register_session_id', 'TEXT REFERENCES register_sessions(id) ON DELETE SET NULL')
   addColumn('cash_ledger', 'register_session_id', 'TEXT REFERENCES register_sessions(id) ON DELETE SET NULL')
@@ -245,6 +249,40 @@ export async function getDb(): Promise<SqlDatabase> {
   addColumn('register_sessions', 'difference', 'REAL')
   addColumn('register_sessions', 'closing_float', 'REAL')
   addColumn('register_sessions', 'closed_at', 'TEXT')
+  // Accounts package (2026-12-23): supplier allocation, due dates, tax,
+  // treasury payment methods — idempotent repair for older local DBs.
+  addColumn('purchases', 'supplier_invoice_no', 'TEXT')
+  addColumn('purchases', 'due_date', 'TEXT')
+  addColumn('purchases', 'returned_amount', 'REAL NOT NULL DEFAULT 0')
+  addColumn('purchase_items', 'gross_unit_cost', 'REAL')
+  addColumn('purchase_items', 'discount_amount', 'REAL NOT NULL DEFAULT 0')
+  addColumn('purchase_returns', 'tax_amount', 'REAL NOT NULL DEFAULT 0')
+  addColumn('purchase_returns', 'refund_method', "TEXT NOT NULL DEFAULT 'credit'")
+  addColumn('purchase_returns', 'refund_amount', 'REAL NOT NULL DEFAULT 0')
+  addColumn('purchase_return_items', 'purchase_item_id', 'TEXT')
+  addColumn('supplier_payments', 'status', "TEXT NOT NULL DEFAULT 'completed'")
+  addColumn('supplier_payments', 'reversed_at', 'TEXT')
+  addColumn('supplier_payments', 'reversal_reason', 'TEXT')
+  addColumn('supplier_payments', 'register_session_id', 'TEXT')
+  addColumn('sales', 'tax_inclusive', 'INTEGER NOT NULL DEFAULT 0')
+  addColumn('sales', 'delivery_fee', 'REAL NOT NULL DEFAULT 0')
+  addColumn('sales', 'source', "TEXT NOT NULL DEFAULT 'pos'")
+  addColumn('expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'")
+  addColumn('recurring_expenses', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'")
+  addColumn('owner_transactions', 'payment_method', "TEXT NOT NULL DEFAULT 'cash'")
+  addColumn('cash_ledger', 'account', "TEXT NOT NULL DEFAULT 'treasury'")
+  dbInstance.run(`
+    CREATE TABLE IF NOT EXISTS supplier_payment_allocations (
+      id TEXT PRIMARY KEY,
+      supplier_payment_id TEXT NOT NULL REFERENCES supplier_payments(id) ON DELETE CASCADE,
+      purchase_id TEXT NOT NULL REFERENCES purchases(id) ON DELETE RESTRICT,
+      amount REAL NOT NULL CHECK (amount > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(supplier_payment_id, purchase_id)
+    );
+    UPDATE cash_ledger SET account='drawer' WHERE register_session_id IS NOT NULL;
+    UPDATE purchase_items SET gross_unit_cost=unit_cost WHERE gross_unit_cost IS NULL;
+  `)
   dbInstance.run(`
     CREATE INDEX IF NOT EXISTS idx_customer_payments_session ON customer_payments(register_session_id, date);
     CREATE INDEX IF NOT EXISTS idx_expenses_session ON expenses(register_session_id, date);
@@ -253,7 +291,35 @@ export async function getDb(): Promise<SqlDatabase> {
     CREATE INDEX IF NOT EXISTS idx_product_variants_sku ON product_variants(sku);
     CREATE INDEX IF NOT EXISTS idx_sales_register_status_date ON sales(register_session_id, status, date);
     CREATE INDEX IF NOT EXISTS idx_sync_queue_status_retry ON sync_queue(status, next_attempt_at);
-    INSERT OR REPLACE INTO schema_meta(key,value) VALUES ('schema_version','10');
+    CREATE TABLE IF NOT EXISTS sale_payments (
+      id TEXT PRIMARY KEY,
+      sale_id TEXT NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+      method TEXT NOT NULL CHECK (method IN ('cash','card','transfer')),
+      amount REAL NOT NULL CHECK (amount > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (sale_id, method)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id);
+    CREATE TABLE IF NOT EXISTS sale_return_refunds (
+      id TEXT PRIMARY KEY,
+      sale_return_id TEXT NOT NULL REFERENCES sale_returns(id) ON DELETE CASCADE,
+      method TEXT NOT NULL CHECK (method IN ('cash','card','transfer','credit')),
+      amount REAL NOT NULL CHECK (amount > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (sale_return_id, method)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sale_return_refunds_return ON sale_return_refunds(sale_return_id);
+    INSERT OR IGNORE INTO sale_payments(id, sale_id, method, amount)
+      SELECT 'legacy-' || s.id, s.id, s.payment_method, MIN(s.paid, s.total)
+      FROM sales s
+      WHERE s.payment_method IN ('cash','card','transfer') AND s.paid > 0 AND s.total > 0
+        AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id);
+    INSERT OR IGNORE INTO sale_return_refunds(id, sale_return_id, method, amount)
+      SELECT 'legacy-' || sr.id, sr.id, sr.refund_method, sr.total
+      FROM sale_returns sr
+      WHERE sr.refund_method IN ('cash','card','transfer','credit') AND sr.total > 0
+        AND NOT EXISTS (SELECT 1 FROM sale_return_refunds rr WHERE rr.sale_return_id = sr.id);
+    INSERT OR REPLACE INTO schema_meta(key,value) VALUES ('schema_version','11');
   `)
 
   await persist()

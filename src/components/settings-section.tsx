@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import {
   Building2, CreditCard, HardDriveDownload, PlugZap, Printer, Rocket, ShoppingBag, Users,
 } from 'lucide-react'
@@ -68,6 +68,14 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
     }
   }
 
+  // Deep-linked / restored tab must be visible in the mobile tab strip,
+  // not scrolled off-screen (e.g. ?tab=system opened with النظام hidden).
+  useEffect(() => {
+    const idx = tabs.findIndex((t) => t.key === active.key)
+    tabRefs.current[idx]?.scrollIntoView({ block: 'nearest', inline: 'center' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active.key])
+
   const panel = (key: SettingsTabKey, children: React.ReactNode) => (
     <div role="tabpanel" id={`settings-panel-${key}`} aria-labelledby={`settings-tab-${key}`}
       hidden={active.key !== key} className={active.key === key ? 'space-y-4' : 'hidden'}>
@@ -79,8 +87,8 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
 
   return (
     <div className="space-y-4 pb-24">
-      <div className="sticky top-2 z-20 -mx-1 rounded-3xl border bg-card/95 p-2 shadow-sm backdrop-blur">
-        <div className="flex gap-1.5 overflow-x-auto pb-0.5 lg:flex-wrap" role="tablist" aria-label="تبويبات الإعدادات">
+      <div className="sticky top-[4.25rem] z-30 -mx-1 rounded-3xl border bg-card/95 p-2 shadow-sm backdrop-blur">
+        <div className="kayan-scroll-x flex gap-1.5 overflow-x-auto pb-1.5 lg:flex-wrap lg:pb-0.5" role="tablist" aria-label="تبويبات الإعدادات">
           {tabs.map((t, idx) => {
             const Icon = TAB_ICONS[t.key]
             const isActive = active.key === t.key
@@ -96,7 +104,7 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
                 title={t.hint}
                 onClick={() => selectTab(t.key)}
                 onKeyDown={(e) => onTabKeyDown(e, idx)}
-                className={`relative flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2.5 text-xs font-black transition-colors lg:flex-1 lg:justify-center ${isActive ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground'}`}
+                className={`relative flex shrink-0 items-center gap-1.5 min-h-11 rounded-full border px-3.5 py-2.5 text-[13px] font-black transition-colors lg:flex-1 lg:justify-center ${isActive ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground'}`}
               >
                 <Icon className="size-4 shrink-0" />
                 {t.label}
@@ -104,7 +112,7 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
             )
           })}
         </div>
-        <p className="px-2 pt-1.5 text-[11px] font-bold text-muted-foreground">{active.hint}</p>
+        <p className="px-2 pt-1.5 text-xs font-bold text-muted-foreground">{active.hint}</p>
       </div>
 
       {panel('shop', <>

@@ -60,10 +60,9 @@ export function BranchesPanel({ role }: { role: string }) {
   const sales = useQuery({
     queryKey: ['aggregate-sales'],
     queryFn: async () => {
-      const r = await fetch('/api/sales?status=completed&pageSize=500')
-      if (!r.ok) return null
-      const data = await r.json()
-      return aggregateSales(Array.isArray(data) ? data : data.items || [])
+      const { fetchAllPages } = await import('@/lib/pagination')
+      const { items } = await fetchAllPages<any>('/api/sales?status=completed', { pageSize: 500 })
+      return aggregateSales(items)
     },
     enabled: !serverMode || summary.isError,
     retry: false,

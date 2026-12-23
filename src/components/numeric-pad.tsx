@@ -14,6 +14,7 @@ export interface NumericPadRequest {
 }
 
 const EVENT_NAME = 'tayba:numeric-pad'
+export const NUMERIC_PAD_CLOSED_EVENT = 'tayba:numeric-pad-closed'
 
 export function openNumericPad(request: NumericPadRequest) {
   if (!request || typeof request.onCommit !== 'function') return
@@ -81,6 +82,8 @@ export function NumericPadProvider() {
     setDraftSafe('')
     setEditingSafe(false)
     suppressClicksUntilRef.current = Date.now() + 400
+    // Let screens that own a hardware barcode reader reclaim focus.
+    window.setTimeout(() => window.dispatchEvent(new Event(NUMERIC_PAD_CLOSED_EVENT)), 0)
   }, [setDraftSafe, setEditingSafe])
 
   const press = useCallback((key: string) => {

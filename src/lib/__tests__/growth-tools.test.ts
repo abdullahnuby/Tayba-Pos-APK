@@ -201,3 +201,42 @@ describe('supplier statement', () => {
     expect(statement.openInvoices[1]).toMatchObject({ invoiceNo: 'PUR-2', remaining: 2000, overdue: false, dueDate: '2026-12-29' })
   })
 })
+
+describe('whatsapp segment hygiene (item 19)', () => {
+  const base = { marketingConsent: true, balance: 0 }
+  const customers = [
+    { ...base, id: 'ok', name: 'منى', phone: '01001234567', lastVisitAt: '2026-09-01', totalPurchases: 500 },
+    { ...base, id: 'dup', name: 'منى تانية', phone: '+201001234567', lastVisitAt: '2026-09-01', totalPurchases: 100 },
+    { ...base, id: 'landline', name: 'أرضي', phone: '0951234567', lastVisitAt: '2026-09-01', totalPurchases: 500 },
+    { ...base, id: 'fake', name: 'وهمي', phone: '01312345678', lastVisitAt: '2026-09-01', totalPurchases: 500 },
+    { ...base, id: 'never', name: 'لسه ما اشترتش', phone: '01111234567', lastVisitAt: null, totalPurchases: 0 },
+  ]
+  it('excludes invalid numbers and dedupes by phone', () => {
+    expect(whatsappSegment(customers, 'allConsented', { today: '2026-12-22' }).map(c => c.id))
+      .toEqual(['ok', 'never'])
+  })
+  it('inactive segments exclude never-bought customers', () => {
+    expect(whatsappSegment(customers, 'inactive30', { today: '2026-12-22' }).map(c => c.id))
+      .toEqual(['ok'])
+  })
+})
+
+describe('morning brief cairo day', () => {
+  it('counts late-evening Cairo sales on the Cairo day, not the UTC day', () => {
+    const brief = buildMorningBrief({
+      today: '2026-12-22',
+      sales: [
+        // 23:30 Cairo on the 21st = 21:30 UTC on the 21st
+        { status: 'completed', total: 100, createdAt: '2026-12-21T21:30:00.000Z' },
+        // 00:30 Cairo on the 22nd = 22:30 UTC on the 21st — not yesterday
+        { status: 'completed', total: 200, createdAt: '2026-12-21T22:30:00.000Z' },
+      ],
+      intelligence: { branchName: 'الأقصر', lowCoverage: [], requested: [], stagnant: [], bySupplier: [] },
+      supplierDues: [],
+    })
+    expect(brief.yesterdayInvoices).toBe(1)
+    expect(brief.yesterdaySalesTotal).toBe(100)
+    expect(brief.branchName).toBe('الأقصر')
+    expect(brief.headline).toContain('فرع الأقصر')
+  })
+})

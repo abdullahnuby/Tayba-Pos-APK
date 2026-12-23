@@ -4,7 +4,7 @@
 // prices/stock from the database and never trusts these numbers.
 
 export type OnlineOrderStatus =
-  | 'new' | 'confirmed' | 'preparing' | 'ready' | 'shipped' | 'delivered' | 'cancelled'
+  | 'new' | 'confirmed' | 'preparing' | 'ready' | 'shipped' | 'delivered' | 'cancelled' | 'returned'
 
 export const ONLINE_ORDER_STATUS_LABELS: Record<OnlineOrderStatus, string> = {
   new: 'جديد',
@@ -14,6 +14,7 @@ export const ONLINE_ORDER_STATUS_LABELS: Record<OnlineOrderStatus, string> = {
   shipped: 'طلع للتوصيل',
   delivered: 'تم التنفيذ',
   cancelled: 'ملغي',
+  returned: 'مرتجع',
 }
 
 /** Allowed next steps in the shop. Cancel is possible until delivery. */
@@ -23,8 +24,10 @@ export const ONLINE_ORDER_NEXT: Record<OnlineOrderStatus, OnlineOrderStatus[]> =
   preparing: ['ready', 'cancelled'],
   ready: ['shipped', 'delivered', 'cancelled'],
   shipped: ['delivered', 'cancelled'],
-  delivered: [],
+  // «تم التنفيذ» can only come back as a return (restock + void the sale).
+  delivered: ['returned'],
   cancelled: [],
+  returned: [],
 }
 
 export interface OnlineStoreSettings {
@@ -133,8 +136,10 @@ export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSett
   if (input.lines.some(l => !l.variantId || !Number.isInteger(l.quantity) || l.quantity <= 0))
     return 'كمية غير صحيحة في السلة'
   if (!input.name.trim()) return 'اكتب اسمك'
-  const digits = input.phone.replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
-  if (digits.length < 10 || digits.length > 15) return 'اكتب رقم تليفون صحيح'
+  let digits = input.phone.replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
+  if (digits.startsWith('0020')) digits = '0' + digits.slice(4)
+  else if (digits.startsWith('20') && digits.length === 12) digits = '0' + digits.slice(2)
+  if (!/^01[0125]\d{8}$/.test(digits)) return 'اكتب رقم موبايل مصري صحيح (01xxxxxxxxx)'
   if (input.fulfillment === 'delivery') {
     if (!settings.deliveryEnabled) return 'التوصيل غير متاح حاليًا، اختر الاستلام من المحل'
     if (!String(input.address ?? '').trim()) return 'اكتب عنوان التوصيل'
@@ -186,4 +191,47 @@ export function orderWhatsappText(input: OrderWhatsappInput): string {
   ]
   if (input.notes?.trim()) parts.push(`ملاحظات: ${input.notes.trim()}`)
   return parts.join('\n')
+}
+
+/** Arabic-normalized search: ة/ه, ي/ى, hamza forms and diacritics match. */
+export function normalizeArabicSearch(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[ً-ٰٟ]/g, '')
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+export function arabicIncludes(haystack: unknown, needle: unknown): boolean {
+  const n = normalizeArabicSearch(needle)
+  return !n || normalizeArabicSearch(haystack).includes(n)
+}
+
+export interface SavedCartLine { variantId: string; quantity: number }
+export interface ReconciledCart {
+  lines: SavedCartLine[]
+  /** variantIds dropped (sold out / removed) or clamped to available stock */
+  dropped: string[]
+  clamped: string[]
+}
+/** Reconcile a saved cart against the fresh catalog: never keep a sold-out
+ *  or over-stock quantity that would trap the customer at checkout. */
+export function reconcileCart(
+  saved: SavedCartLine[],
+  available: Map<string, number> | Record<string, number>,
+): ReconciledCart {
+  const get = (id: string) => available instanceof Map ? available.get(id) : available[id]
+  const lines: SavedCartLine[] = []; const dropped: string[] = []; const clamped: string[] = []
+  for (const line of saved || []) {
+    const stock = get(line.variantId)
+    const qty = Math.trunc(Number(line.quantity) || 0)
+    if (stock === undefined || stock <= 0 || qty <= 0) { dropped.push(line.variantId); continue }
+    if (qty > stock) { lines.push({ variantId: line.variantId, quantity: stock }); clamped.push(line.variantId) }
+    else lines.push({ variantId: line.variantId, quantity: qty })
+  }
+  return { lines, dropped, clamped }
 }

@@ -1409,7 +1409,7 @@ button, [role="button"] {
   .touch-bottom-nav__inner { align-items: end !important; }
   .touch-bottom-nav__item {
     min-height: 50px !important; border-radius: 14px !important;
-    color: #7c8aa0 !important; font-size: 9.5px !important; gap: 2px !important;
+    color: #665c8a !important; font-size: 11px !important; gap: 2px !important;
   }
   .touch-bottom-nav__icon {
     display: flex; align-items: center; justify-content: center;
@@ -1426,7 +1426,7 @@ button, [role="button"] {
     margin-top: -13px;
     background: transparent !important; border-color: transparent !important;
     box-shadow: none !important;
-    color: #0b2a5b !important; font-size: 10px !important; font-weight: 900 !important;
+    color: #0b2a5b !important; font-size: 11px !important; font-weight: 900 !important;
     gap: 3px !important;
   }
   .touch-bottom-nav__item.is-pos-center .touch-bottom-nav__icon {
@@ -1537,27 +1537,27 @@ input::placeholder, textarea::placeholder { color: #7c8aa0 !important; opacity: 
   .purchase-invoice-dialog select { min-height: 36px !important; }
   .purchase-invoice-dialog button.invoice-line-btn,
   .pos-cart button.invoice-line-btn {
-    min-height: 28px !important; min-width: 28px !important;
-    width: 28px !important; height: 28px !important; padding: 0 !important;
+    min-height: 40px !important; min-width: 40px !important;
+    width: 40px !important; height: 40px !important; padding: 0 !important;
   }
   .purchase-invoice-dialog button.invoice-line-control,
   .purchase-invoice-dialog select.invoice-line-control,
   .purchase-invoice-dialog input.invoice-line-control,
-  .pos-cart button.invoice-line-control { min-height: 28px !important; height: 28px !important; }
-  .pos-cart-header button.invoice-line-btn { width: 32px !important; height: 32px !important; min-width: 32px !important; min-height: 32px !important; }
-  .pos-cart-header button.invoice-line-control { height: 32px !important; min-height: 32px !important; }
+  .pos-cart button.invoice-line-control { min-height: 40px !important; height: 40px !important; }
+  .pos-cart-header button.invoice-line-btn { width: 40px !important; height: 40px !important; min-width: 40px !important; min-height: 40px !important; }
+  .pos-cart-header button.invoice-line-control { height: 40px !important; min-height: 40px !important; }
   .invoice-line { line-height: 1.25; }
   .purchase-invoice-dialog .invoice-line { padding-block: 3px !important; }
   .pos-cart .invoice-line { padding-block: 2px !important; }
-  .purchase-invoice-dialog .invoice-line > div:first-child button.invoice-line-btn { width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; }
-  .pos-cart .invoice-line button.invoice-line-btn { width: 26px !important; height: 26px !important; min-width: 26px !important; min-height: 26px !important; }
+  .purchase-invoice-dialog .invoice-line > div:first-child button.invoice-line-btn { width: 40px !important; height: 40px !important; min-width: 40px !important; min-height: 40px !important; }
+  .pos-cart .invoice-line button.invoice-line-btn { width: 40px !important; height: 40px !important; min-width: 40px !important; min-height: 40px !important; }
   /* Quantity number itself is a button: tap opens the numeric pad so the
      seller types the whole quantity at once instead of tapping + repeatedly.
      Wider than the +/- buttons so 2-3 digit quantities stay readable. */
   .purchase-invoice-dialog button.invoice-qty-btn,
   .pos-cart button.invoice-qty-btn {
-    min-height: 28px !important; height: 28px !important;
-    min-width: 36px !important; width: auto !important; padding-inline: 6px !important;
+    min-height: 40px !important; height: 40px !important;
+    min-width: 44px !important; width: auto !important; padding-inline: 6px !important;
   }
 }
 
@@ -2035,7 +2035,7 @@ table thead { background: #f3ead9; }
   --lav-violet-dark: #6d28d9;
   --lav-violet-soft: #ede9fe;
   --lav-line: #ddd3f7;
-  --lav-muted: #7d739e;
+  --lav-muted: #665c8a;
   --sun-amber: #f59e0b;
   --sun-soft: #fef3c7;
   --sun-grad: linear-gradient(135deg, #8b5cf6 0%, #c026d3 45%, #f59e0b 100%);
@@ -2085,7 +2085,7 @@ html, body {
 }
 ::selection { background: var(--lav-violet-soft); color: var(--lav-violet-dark); }
 ::-webkit-scrollbar-thumb { background: #c9bcf0; }
-input::placeholder, textarea::placeholder { color: #a79ac6 !important; }
+input::placeholder, textarea::placeholder { color: #6f6395 !important; }
 
 /* Hardcoded navy/orange utilities -> violet/amber */
 [class*="bg-[#0b2a5b]"] { background-color: var(--lav-violet) !important; }
@@ -2094,8 +2094,8 @@ input::placeholder, textarea::placeholder { color: #a79ac6 !important; }
 [class*="accent-[#0b2a5b]"] { accent-color: var(--lav-violet) !important; }
 [class*="bg-[#f59e0b]"] { background-color: var(--sun-amber) !important; color: #fff !important; }
 [class*="hover:bg-[#d97706]"]:hover { background-color: #d97706 !important; color: #fff !important; }
-[class*="text-[#d97706]"] { color: #b45309 !important; }
-[class*="text-[#f59e0b]"] { color: #d97706 !important; }
+[class*="text-[#d97706]"] { color: #92400e !important; }
+[class*="text-[#f59e0b]"] { color: #92400e !important; }
 [class*="border-[#f59e0b]"] { border-color: var(--sun-amber) !important; }
 [class*="ring-[#f59e0b]"] { --tw-ring-color: rgba(245,158,11,.55) !important; }
 [class*="bg-[#fff1d6]"] { background-color: var(--sun-soft) !important; }
@@ -2104,7 +2104,7 @@ input::placeholder, textarea::placeholder { color: #a79ac6 !important; }
 [class*="border-[#cbd8ea]"] { border-color: var(--lav-line) !important; }
 [class*="bg-[#fff7e8]"], [class*="bg-[#fffaf0]"] { background-color: #fffbeb !important; }
 [class*="text-[#92400e]"] { color: #92400e !important; }
-[class*="placeholder:text-[#52657d]"]::placeholder { color: #a79ac6 !important; }
+[class*="placeholder:text-[#52657d]"]::placeholder { color: #6f6395 !important; }
 [class~="bg-white"] { background-color: #ffffff !important; }
 [class*="bg-white/95"] { background-color: rgba(255,255,255,.95) !important; }
 [class*="bg-white/80"] { background-color: rgba(255,255,255,.85) !important; }
@@ -2136,7 +2136,7 @@ header.sticky {
   border-color: var(--lav-line) !important;
 }
 .kayan-mobile-drawer { background: #ffffff !important; border-color: var(--lav-line) !important; }
-.kayan-nav-section__label { color: #b3a6d6; }
+.kayan-nav-section__label { color: #665c8a; }
 .kayan-nav-item { color: var(--lav-muted); }
 .kayan-nav-item.is-active {
   background: var(--lav-violet) !important; color: #ffffff !important;
@@ -2371,7 +2371,7 @@ table thead { background: #f3f0fe; }
 .pos-checkout-btn:hover { filter: brightness(1.05); }
 .cashier-pos .pos-cart-footer .pos-checkout-btn:disabled,
 .pos-checkout-btn:disabled {
-  background: var(--lav-violet-soft) !important; color: #b3a6d6 !important;
+  background: var(--lav-violet-soft) !important; color: #665c8a !important;
   box-shadow: none !important; filter: none;
 }
 .kayan-product-card { color: var(--lav-ink) !important; }
@@ -2437,9 +2437,9 @@ table thead { background: #f3f0fe; }
   .cashier-pos .kayan-product-card .text-sm { font-size: .82rem !important; line-height: 1.35 !important; }
   .cashier-pos .kayan-product-card .text-\[17px\] { font-size: 1rem !important; }
 
-  /* Dialogs never exceed the desktop viewport. */
+  /* Dialogs keep their own intended width (sm:max-w-md/lg/xl/…)
+     and only get capped by the viewport — never stretched to 72rem. */
   [data-slot="dialog-content"], [data-slot="alert-dialog-content"] {
-    max-width: min(94vw, 72rem) !important;
     max-height: 94dvh !important;
   }
 }
@@ -2456,7 +2456,7 @@ table thead { background: #f3f0fe; }
 }
 
 @media screen and (min-width: 1024px) {
-  .purchase-invoice-dialog { max-width: min(96vw, 88rem) !important; }
+  .purchase-invoice-dialog { max-width: min(96vw, 72rem) !important; }
   .purchase-product-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)) !important; gap: .5rem !important; }
   .purchase-product-grid > button { min-height: 76px !important; padding: .55rem !important; }
   .purchase-product-grid > button .text-\[11px\] { font-size: .78rem !important; }
@@ -2464,4 +2464,132 @@ table thead { background: #f3f0fe; }
 
 /* Online storefront (white-minimal concept 3): neutral placeholders,
    overriding the app-wide lavender input tint inside the public store. */
-.storefront input::placeholder, .storefront textarea::placeholder { color: #9ca3af !important; opacity: 1 !important; }
+.storefront input::placeholder, .storefront textarea::placeholder { color: #6b7280 !important; opacity: 1 !important; }
+
+/* ============================================================
+   UI FIX PASS (2026-12-23) — mobile + desktop, every page
+   From the full-test UI section + a fresh audit (390px/1280px):
+   small touch targets, stretched desktop dialogs (fixed above),
+   long product names clipped against the price, contrast below
+   4.5:1, text under 11px, tables/tabs sliding with no hint.
+   Keeps: new nav order, print center in the sidebar, top bar
+   with no page titles, small cards + always-visible invoice,
+   light lavender-sunny colors, white-minimal storefront.
+   ============================================================ */
+:root, .dark { --destructive: #b42318; }
+[class*="text-[#15803d]"] { color: #166534 !important; }
+
+/* --- Readable type floor: nothing meaningful under 11px --- */
+[class*="text-[8px]"], [class*="text-[9px]"], [class*="text-[9.5px]"],
+[class*="text-[10px]"], [class*="text-[10.5px]"] { font-size: 11px !important; }
+.kayan-eyebrow { font-size: 11px; }
+.kayan-nav-section__label { font-size: 11px; letter-spacing: .08em; }
+.kayan-stat__label { font-size: .75rem; }
+.kayan-stat__hint { font-size: .75rem; line-height: 1.5; }
+.kayan-product-card__stock, .kayan-product-card__category { font-size: 11px; }
+.touch-bottom-nav__item { font-size: 11px; }
+small { font-size: .78rem; }
+
+/* --- Touch targets: 40px floor (44px for dialog actions) --- */
+button:not(.kayan-product-card):not(.touch-bottom-nav__item):not([data-slot="switch"]) {
+  min-height: 40px;
+}
+button.size-8, button.size-9, button.size-10 { min-width: 40px; }
+[data-slot="dialog-footer"] button, [data-slot="alert-dialog-footer"] button { min-height: 44px; }
+[data-slot="switch"] { position: relative; }
+[data-slot="switch"]::after { content: ''; position: absolute; inset: -10px -4px; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+select, [data-slot="select-trigger"] { min-height: 42px; }
+@media (min-width: 1024px) {
+  .kayan-nav-item { min-height: 42px !important; font-size: .85rem !important; }
+}
+
+/* --- POS: cart controls stay 40px, invoice stays visible --- */
+.cashier-pos .pos-cart-list .invoice-line-btn,
+.cashier-pos .pos-cart-header .invoice-line-btn {
+  width: 40px !important; height: 40px !important;
+  min-width: 40px !important; min-height: 40px !important;
+}
+.cashier-pos .pos-cart-list .invoice-qty-btn { height: 40px !important; min-height: 40px !important; }
+.cashier-pos .pos-cart-header .invoice-line-control { height: 40px !important; min-height: 40px !important; }
+.cashier-pos .pos-categories button { min-height: 40px !important; }
+.cashier-pos .kayan-cart-total span:last-child { white-space: nowrap; }
+@media (max-width: 767px) {
+  .cashier-pos .pos-product-grid button.kayan-product-card .line-clamp-2 {
+    font-size: 12px !important; line-height: 1.3 !important;
+  }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-primary { font-size: 13.5px !important; }
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-muted-foreground,
+  .cashier-pos .pos-product-grid button.kayan-product-card .text-destructive { font-size: 11px !important; }
+  html { scroll-padding-bottom: 190px; }
+}
+
+/* --- Sliding tables/tabs announce themselves --- */
+.kayan-scroll-x, .overflow-x-auto {
+  scrollbar-width: thin;
+  scrollbar-color: #b7a8e0 transparent;
+  background-image:
+    linear-gradient(to left, rgba(102,92,138,.16), rgba(102,92,138,0)),
+    linear-gradient(to right, rgba(102,92,138,.16), rgba(102,92,138,0));
+  background-position: right center, left center;
+  background-size: 18px 100%, 18px 100%;
+  background-repeat: no-repeat;
+  background-attachment: scroll, scroll;
+}
+.kayan-scroll-x::-webkit-scrollbar, .overflow-x-auto::-webkit-scrollbar { height: 6px; }
+.kayan-scroll-x::-webkit-scrollbar-thumb, .overflow-x-auto::-webkit-scrollbar-thumb {
+  background: #b7a8e0; border-radius: 3px;
+}
+.kayan-scroll-x::-webkit-scrollbar-track, .overflow-x-auto::-webkit-scrollbar-track { background: transparent; }
+[role="tablist"].overflow-x-auto { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+
+/* --- Tables: calmer heads, roomier rows, aligned numbers --- */
+[data-slot="table-head"] { font-size: .8rem; font-weight: 800; color: var(--lav-muted); height: 2.75rem; }
+[data-slot="table-cell"] { padding-block: .65rem; font-variant-numeric: tabular-nums; }
+[data-slot="table-row"] { min-height: 48px; }
+
+/* --- Focus must be obvious on the light ground --- */
+button:focus-visible, [role="button"]:focus-visible, a:focus-visible,
+input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline: 3px solid rgba(124,58,237,.55) !important;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* Invoice line controls everywhere (sales + purchases): 40px targets */
+.invoice-line-btn { min-width: 40px !important; min-height: 40px !important; }
+.invoice-qty-btn { min-width: 44px !important; min-height: 40px !important; }
+.invoice-line-control { min-height: 40px !important; }
+.cashier-pos .pos-cart-footer button:not(.pos-checkout-btn) { min-height: 40px !important; }
+@media (max-width: 767px) {
+  main small, main [data-slot="card-description"] { font-size: .75rem !important; line-height: 1.5 !important; }
+  .cashier-pos .pos-topbar button { height: 40px !important; min-height: 40px !important; min-width: 40px !important; }
+  .cashier-pos .pos-searchbar button { height: 40px !important; min-height: 40px !important; min-width: 40px !important; }
+  .cashier-pos .pos-searchbar input:not([type="hidden"]):not(.absolute) { height: 42px !important; }
+}
+.touch-bottom-nav__item { font-size: 11px !important; }
+.cashier-pos .kayan-product-card__category { font-size: 11px !important; }
+.cashier-pos .pos-cart-footer .kayan-cart-total span:first-child { font-size: 11px !important; }
+@media (max-width: 767px) {
+  .cashier-pos .pos-topbar .text-base { font-size: 11px !important; }
+  .cashier-pos .pos-topbar .rounded-full { font-size: 11px !important; }
+}
+@media (max-width: 767px) {
+  .cashier-pos .pos-topbar button.size-10,
+  .cashier-pos .pos-searchbar button.size-11 {
+    width: 40px !important; height: 40px !important;
+    min-width: 40px !important; min-height: 40px !important;
+  }
+  .cashier-pos .pos-searchbar button:not(.size-11) { height: 40px !important; min-height: 40px !important; }
+}
+@media (max-width: 767px) {
+  .cashier-pos .pos-topbar > div, .cashier-pos .pos-searchbar > div { gap: 6px !important; }
+  .cashier-pos .pos-topbar { padding-inline: 8px !important; }
+  .cashier-pos .pos-searchbar { padding-inline: 8px !important; }
+}

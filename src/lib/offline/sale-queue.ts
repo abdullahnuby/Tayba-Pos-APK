@@ -11,6 +11,7 @@
  * explicit policy) resolves it with one of the strategies in
  * resolveConflict(); every resolution is recorded in `resolutions`.
  */
+import { scopeMatches, type OfflineScope } from './scope'
 import {
   defaultStorage,
   newId,
@@ -53,6 +54,10 @@ export interface OfflineSalePayload {
   /** Branch the sale was rung up in; omitted = syncing user's branch. */
   branchId?: string
   paymentMethod: string
+  /** Amount actually taken (allocations sum); omitted on legacy queue entries = full total. */
+  paid?: number
+  /** Split allocations; omitted on legacy entries. */
+  payments?: Array<{ method: string; amount: number }>
   items: OfflineSaleItem[]
   discount: number
   /** items total - discount, recomputed locally; server must recompute too. */
@@ -71,6 +76,10 @@ export interface OfflineSaleInput {
   shiftId?: string | null
   branchId?: string | null
   paymentMethod?: string
+  paid?: number
+  payments?: Array<{ method: string; amount: number }>
+  /** Shop/user/branch that rung this sale up (shared-device isolation). */
+  scope?: OfflineScope | null
   items: OfflineSaleItem[]
   discount?: number
   note?: string | null
@@ -99,6 +108,8 @@ export type ConflictStrategy =
 
 export interface QueuedSale {
   idempotencyKey: string
+  /** Owner scope; absent only on legacy entries queued before scoping. */
+  owner?: OfflineScope | null
   payload: OfflineSalePayload
   payloadHash: string
   status: QueuedSaleStatus
@@ -123,6 +134,7 @@ export class IdempotencyConflictError extends Error {
 
 export interface SaleQueueOptions {
   storage?: KeyValueStorage
+  scope?: OfflineScope | null
   now?: () => number
   /** Base for exponential backoff; attempt n waits base * 2^(n-1), capped. */
   baseRetryMs?: number
@@ -170,6 +182,10 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
     shiftId: input.shiftId ?? null,
     ...(input.branchId ? { branchId: input.branchId } : {}),
     paymentMethod: input.paymentMethod ?? 'cash',
+    ...(input.paid != null ? { paid: roundMoney(Math.max(0, Number(input.paid) || 0)) } : {}),
+    ...(input.payments?.length
+      ? { payments: input.payments.filter(p => p.amount > 0).map(p => ({ method: p.method, amount: roundMoney(p.amount) })) }
+      : {}),
     items,
     discount,
     total: roundMoney(Math.max(0, subtotal - discount)),
@@ -178,6 +194,7 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
 }
 
 export class SaleQueue {
+  private scope: OfflineScope | null
   private storage: KeyValueStorage
   private now: () => number
   private baseRetryMs: number
@@ -186,12 +203,52 @@ export class SaleQueue {
   private random: () => number
 
   constructor(options: SaleQueueOptions = {}) {
+    this.scope = options.scope ?? null
     this.storage = options.storage ?? defaultStorage()
     this.now = options.now ?? (() => Date.now())
     this.baseRetryMs = options.baseRetryMs ?? DEFAULT_BASE_RETRY_MS
     this.maxRetryMs = options.maxRetryMs ?? DEFAULT_MAX_RETRY_MS
     this.staleSyncingMs = options.staleSyncingMs ?? DEFAULT_STALE_SYNCING_MS
     this.random = options.random ?? Math.random
+  }
+
+  /** Set the signed-in shop/user/branch. All reads/sync are scoped to it. */
+  setScope(scope: OfflineScope | null): void {
+    this.scope = scope
+  }
+
+  getScope(): OfflineScope | null {
+    return this.scope
+  }
+
+  private visible(sale: QueuedSale): boolean {
+    if (!this.scope || (!this.scope.organizationId && !this.scope.userId)) return true
+    // Legacy unscoped entries stay quarantined (invisible, never synced
+    // under whoever logs in next) until explicitly claimed.
+    return scopeMatches(sale.owner, this.scope)
+  }
+
+  /**
+   * One-time migration: assign pre-scoping entries to the current scope.
+   * Only call for the shop that owned this device before the upgrade —
+   * the runtime claims automatically on first scoped login and records it.
+   */
+  claimLegacy(scope: OfflineScope): number {
+    const sales = this.loadAll()
+    let claimed = 0
+    for (const sale of sales) {
+      if (!sale.owner || (!sale.owner.organizationId && !sale.owner.userId)) {
+        sale.owner = scope
+        claimed++
+      }
+    }
+    if (claimed) this.saveAll(sales)
+    return claimed
+  }
+
+  /** Entries owned by other shops/users on this device (count only). */
+  foreignCount(): number {
+    return this.loadAll().filter((s) => !this.visible(s)).length
   }
 
   private loadAll(): QueuedSale[] {
@@ -237,7 +294,11 @@ export class SaleQueue {
     const key = input.idempotencyKey?.trim() || newId('sale')
     const hash = payloadFingerprint(payload)
     const sales = this.loadAll()
+    const owner = input.scope ?? this.scope
     const existing = sales.find((s) => s.idempotencyKey === key)
+    if (existing && owner && existing.owner && !scopeMatches(existing.owner, owner)) {
+      throw new IdempotencyConflictError(key)
+    }
     if (existing) {
       const { createdAt: _existingAt, ...existingRest } = existing.payload
       const { createdAt: _newAt, ...newRest } = payload
@@ -249,6 +310,7 @@ export class SaleQueue {
     const nowIso = new Date(this.now()).toISOString()
     const sale: QueuedSale = {
       idempotencyKey: key,
+      owner: owner ?? null,
       payload,
       payloadHash: hash,
       status: 'pending',
@@ -267,12 +329,12 @@ export class SaleQueue {
   }
 
   list(status?: QueuedSaleStatus): QueuedSale[] {
-    const sales = this.loadAll()
+    const sales = this.loadAll().filter((s) => this.visible(s))
     return status ? sales.filter((s) => s.status === status) : sales
   }
 
   get(idempotencyKey: string): QueuedSale | null {
-    return this.loadAll().find((s) => s.idempotencyKey === idempotencyKey) ?? null
+    return this.loadAll().find((s) => s.idempotencyKey === idempotencyKey && this.visible(s)) ?? null
   }
 
   stats(): Record<QueuedSaleStatus, number> & { total: number } {
@@ -284,7 +346,7 @@ export class SaleQueue {
       failed: 0,
       cancelled: 0,
     }
-    for (const sale of this.loadAll()) counts[sale.status]++
+    for (const sale of this.loadAll()) if (this.visible(sale)) counts[sale.status]++
     return { ...counts, total: Object.values(counts).reduce((a, b) => a + b, 0) }
   }
 
@@ -294,8 +356,9 @@ export class SaleQueue {
     return this.loadAll()
       .filter(
         (s) =>
-          s.status === 'pending' ||
-          (s.status === 'failed' && s.nextRetryAt !== null && Date.parse(s.nextRetryAt) <= nowMs),
+          this.visible(s) &&
+          (s.status === 'pending' ||
+            (s.status === 'failed' && s.nextRetryAt !== null && Date.parse(s.nextRetryAt) <= nowMs)),
       )
       .slice(0, Math.max(0, limit))
   }

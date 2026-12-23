@@ -25,6 +25,7 @@ import { SaleQueue, type OfflineSaleInput } from '../../lib/offline/sale-queue'
 import { SaleSyncClient, type SyncSummary } from '../../lib/offline/sync-client'
 import { ErrorReporter, installGlobalErrorHandlers } from '../../lib/offline/error-reporter'
 import { newId } from '../../lib/offline/storage'
+import type { OfflineScope } from '../../lib/offline/scope'
 
 export const OFFLINE_CHANGED_EVENT = 'kayan-offline-changed'
 const DEVICE_ID_KEY = 'kayan-device-id-v1'
@@ -32,6 +33,35 @@ const PRIME_STALE_MS = 60 * 60 * 1000
 
 export const catalogCache = new CatalogCache()
 export const saleQueue = new SaleQueue()
+
+const LEGACY_CLAIMED_KEY = 'kayan-offline-legacy-claimed-v1'
+let currentScope: OfflineScope | null = null
+
+export function getOfflineScope(): OfflineScope | null {
+  return currentScope
+}
+
+/**
+ * Bind queue + catalog to the signed-in shop/user/branch. Called on every
+ * confirmed session (online or offline snapshot) before the shell renders,
+ * so a shared device never shows or syncs another shop's offline data.
+ * Pre-scoping legacy sales are claimed once by the first scoped login
+ * (the device's existing shop); after that, unscoped entries quarantine.
+ */
+export function setOfflineScope(scope: OfflineScope | null): void {
+  currentScope = scope
+  saleQueue.setScope(scope)
+  catalogCache.setScope(scope)
+  if (scope && (scope.organizationId || scope.userId)) {
+    try {
+      if (!localStorage.getItem(LEGACY_CLAIMED_KEY)) {
+        const claimed = saleQueue.claimLegacy(scope)
+        localStorage.setItem(LEGACY_CLAIMED_KEY, JSON.stringify({ at: new Date().toISOString(), claimed }))
+      }
+    } catch { /* storage unavailable: entries stay quarantined, never leaked */ }
+  }
+  notify()
+}
 export const errorReporter = new ErrorReporter({ appVersion: 'kayan-pos-web' })
 
 export function deviceId(): string {
@@ -86,7 +116,9 @@ export function enqueueOfflineSale(input: OfflineSaleInput & { idempotencyKey: s
       existing.payload.discount === (input.discount ?? 0) &&
       existing.payload.customerId === (input.customerId ?? null) &&
       existing.payload.shiftId === (input.shiftId ?? null) &&
-      (existing.payload.branchId ?? null) === (input.branchId ?? null)
+      (existing.payload.branchId ?? null) === (input.branchId ?? null) &&
+      (existing.payload.paid ?? null) === (input.paid ?? null) &&
+      JSON.stringify(existing.payload.payments ?? []) === JSON.stringify(input.payments ?? [])
     if (sameItems && sameMeta) return { sale: existing, deduped: true }
   }
   const result = saleQueue.enqueue(input)
@@ -102,16 +134,19 @@ export async function primeCatalogCache(force = false): Promise<{ ok: boolean; p
     return { ok: true, productCount: snap?.productCount, variantCount: snap?.variantCount }
   }
   try {
-    let branchParam = ''
+    let branchId = currentScope?.branchId || ''
     try {
       const selectedBranch = localStorage.getItem('kayan-selected-branch-v1') || ''
-      if (/^[0-9a-f-]{36}$/i.test(selectedBranch)) branchParam = `&branchId=${selectedBranch}`
+      if (/^[0-9a-f-]{36}$/i.test(selectedBranch)) branchId = selectedBranch
     } catch { /* ignore */ }
-    const r = await fetch(`/api/products?pageSize=1000${branchParam}`)
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const data = await r.json()
-    const items = Array.isArray(data) ? data : data.items || []
-    const { snapshot } = catalogCache.save(items)
+    const branchParam = branchId ? `&branchId=${branchId}` : ''
+    // Every page, verified against the server total: a catalog cache that
+    // silently stops at 1000 products makes the rest unsellable offline.
+    const { fetchAllPages } = await import('../../lib/pagination')
+    const { items } = await fetchAllPages<any>(`/api/products?x=1${branchParam}`, { pageSize: 500 })
+    const scope = currentScope ? { ...currentScope, branchId: branchId || currentScope.branchId || null } : null
+    catalogCache.setScope(scope)
+    const { snapshot } = catalogCache.save(items, scope)
     notify()
     return { ok: true, productCount: snapshot.productCount, variantCount: snapshot.variantCount }
   } catch (e) {
@@ -180,6 +215,8 @@ export function installOfflineRuntime(): () => void {
 export interface OfflineStatus {
   online: boolean
   stats: ReturnType<SaleQueue['stats']>
+  /** Pending entries belonging to another shop/user on this device. */
+  foreignQueued: number
   catalog: { productCount: number; variantCount: number; ageMs: number | null; stale: boolean } | null
   pendingErrors: number
 }
@@ -189,6 +226,7 @@ export function readOfflineStatus(): OfflineStatus {
   return {
     online: typeof navigator !== 'undefined' ? navigator.onLine : true,
     stats: saleQueue.stats(),
+    foreignQueued: saleQueue.foreignCount(),
     catalog: snap
       ? { productCount: snap.productCount, variantCount: snap.variantCount, ageMs: catalogCache.ageMs(snap), stale: catalogCache.isStale(snap) }
       : null,

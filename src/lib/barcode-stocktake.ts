@@ -1,4 +1,4 @@
-import { barcodeCodesMatch, normalizeBarcodeCode } from './barcode-scan'
+import { findByBarcodeCode } from './barcode-scan'
 
 /**
  * Barcode stocktake counting.
@@ -17,15 +17,9 @@ export interface CountableVariant {
   quantity: number
 }
 
-/** Find the variant a scanned/typed code belongs to (barcode first, then SKU). */
+/** Find the variant a scanned/typed code belongs to (exact barcode, exact SKU, then UPC/EAN form). */
 export function findVariantByCode<T extends CountableVariant>(variants: T[], rawCode: string): T | null {
-  const code = normalizeBarcodeCode(rawCode)
-  if (!code) return null
-  return (
-    variants.find(v => barcodeCodesMatch(v.barcode, code)) ??
-    variants.find(v => barcodeCodesMatch(v.sku, code)) ??
-    null
-  )
+  return findByBarcodeCode(variants, rawCode, v => v.barcode, v => v.sku)
 }
 
 /** One scan = one more piece counted. */

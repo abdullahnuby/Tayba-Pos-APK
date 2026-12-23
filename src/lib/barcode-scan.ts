@@ -12,24 +12,54 @@ export function normalizeBarcodeCode(value: string | null | undefined): string {
   return latin.replace(/\s+/g, '')
 }
 
-function numericCandidates(code: string): Set<string> {
-  const candidates = new Set([code])
-  if (!/^\d+$/.test(code)) return candidates
-  candidates.add(code.replace(/^0+(?=\d)/, ''))
-  // UPC-A is commonly represented as EAN-13 with a leading zero.
-  if (code.length === 12) candidates.add(`0${code}`)
-  if (code.length === 13 && code.startsWith('0')) candidates.add(code.slice(1))
-  return candidates
+/**
+ * The only leading-zero equivalence that exists in the real world:
+ * UPC-A (12 digits) is the same code as EAN-13 with one leading zero.
+ * Stripping arbitrary leading zeros made "00123", "0123" and "123" the
+ * same code, so a scan could silently pick the wrong variant.
+ */
+function isUpcEanPair(a: string, b: string): boolean {
+  if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return false
+  if (a.length === 12 && b.length === 13) return b === `0${a}`
+  if (a.length === 13 && b.length === 12) return a === `0${b}`
+  return false
 }
 
-/** Match exact codes plus the UPC-A/EAN-13 leading-zero representations. */
+/** Match exact codes plus the UPC-A/EAN-13 leading-zero representation. */
 export function barcodeCodesMatch(left: string | null | undefined, right: string | null | undefined): boolean {
   const a = normalizeBarcodeCode(left)
   const b = normalizeBarcodeCode(right)
   if (!a || !b) return false
   if (a.toLowerCase() === b.toLowerCase()) return true
-  const rightCandidates = numericCandidates(b)
-  return [...numericCandidates(a)].some(candidate => rightCandidates.has(candidate))
+  return isUpcEanPair(a, b)
+}
+
+function exactCodeMatch(left: string | null | undefined, code: string): boolean {
+  const a = normalizeBarcodeCode(left)
+  return !!a && a.toLowerCase() === code.toLowerCase()
+}
+
+/**
+ * Resolve a scanned/typed code to one variant without guessing:
+ * exact barcode, then exact SKU, then the UPC/EAN form of a barcode,
+ * then of a SKU. Exact always beats equivalent, so a shop that really
+ * has both "012345678905" and "0012345678905" gets the one scanned.
+ */
+export function findByBarcodeCode<T>(
+  items: readonly T[],
+  rawCode: string,
+  barcodeOf: (item: T) => string | null | undefined,
+  skuOf: (item: T) => string | null | undefined,
+): T | null {
+  const code = normalizeBarcodeCode(rawCode)
+  if (!code) return null
+  return (
+    items.find(item => exactCodeMatch(barcodeOf(item), code)) ??
+    items.find(item => exactCodeMatch(skuOf(item), code)) ??
+    items.find(item => barcodeCodesMatch(barcodeOf(item), code)) ??
+    items.find(item => barcodeCodesMatch(skuOf(item), code)) ??
+    null
+  )
 }
 
 export type CameraDeviceLike = Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>

@@ -55,7 +55,7 @@ export function StockAdjustmentsSection() {
   const audioRef = useRef<AudioContext|null>(null)
   const sessionLoadedRef = useRef(false)
 
-  const { data, isLoading } = useQuery<{items:Product[]}>({ queryKey:['products-stocktake'], queryFn: async () => { const r = await fetch('/api/products?pageSize=1000'); if (!r.ok) throw new Error('products'); return r.json() } })
+  const { data, isLoading } = useQuery<{items:Product[];total:number}>({ queryKey:['products-stocktake'], queryFn: async () => { const { fetchAllPages } = await import('@/lib/pagination'); return fetchAllPages<Product>('/api/products', { pageSize: 500 }) } })
   const { data: categories = [] } = useQuery<Category[]>({ queryKey:['categories'], queryFn: async () => { const j = await (await fetch('/api/categories')).json().catch(() => []); return Array.isArray(j) ? j : (Array.isArray(j?.items) ? j.items : []) } })
   // The count session is stored per branch so a count started in one branch
   // can never be approved against another branch's stock.
@@ -139,21 +139,22 @@ export function StockAdjustmentsSection() {
     } catch { /* sound is feedback only */ }
   }
 
-  function handleScan(rawCode: string) {
+  function handleScan(rawCode: string): boolean {
     const code = normalizeBarcodeCode(rawCode)
-    if (!code) return
+    if (!code) return false
     const found = findVariantByCode(variants, code)
     if (!found) {
       setUnknownCodes(x => ({ ...x, [code]: (x[code] || 0) + 1 }))
       beep(false)
       try { navigator.vibrate?.([60, 40, 60]) } catch { /* ignore */ }
       toast.error(`اتقرأ الباركود ${code} بس مش موجود في منتجات الفرع — ما اتعدّش`)
-      return
+      return false
     }
     setScanned(x => incrementCount(x, found.id))
     setScanHistory(x => [...x, found.id])
     setLastScanId(found.id)
     beep(true)
+    return true
   }
 
   function undoLastScan() {
@@ -378,7 +379,7 @@ export function StockAdjustmentsSection() {
       </div>
     )}
 
-    <Card className="sticky bottom-[76px] z-30 shadow-lg lg:bottom-4">
+    <Card className="sticky bottom-[84px] z-30 shadow-lg lg:bottom-4">
       <CardContent className="p-3">
         <div className="grid grid-cols-[1fr_auto] items-end gap-2 md:grid-cols-[1fr_260px] md:gap-3">
           <div>

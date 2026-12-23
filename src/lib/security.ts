@@ -24,3 +24,14 @@ export function verifyFourDigitPin(db: Database, username: string, pinHash: stri
   if (!row) return Promise.resolve(null)
   return pinVerifier(pinHash, row.pin_hash || '').then(ok => ok ? row : null)
 }
+
+export function localRateLimitReset(key: string) { buckets.delete(key) }
+// Operational-PIN guessing guard for local mode (manager approval, shift
+// open/close, verify-pin): 5 tries per 5 minutes per target account,
+// cleared on success so legitimate repeated approvals never lock.
+export function pinAttemptAllowed(target: string) {
+  return localRateLimit(`pin:${target}`, 5, 5 * 60_000)
+}
+export function pinAttemptSucceeded(target: string) {
+  localRateLimitReset(`pin:${target}`)
+}

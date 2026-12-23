@@ -5,8 +5,6 @@ import { Toaster } from 'sonner'
 import App from './App'
 import './styles.css'
 import './tablet-input-contract.css'
-import { installLocalApi } from './lib/localApi'
-import { ensureDailyLocalArchive } from './lib/services/archiveService'
 import { NumericPadProvider } from './components/numeric-pad'
 import { registerServiceWorker } from './lib/pwa'
 
@@ -26,6 +24,12 @@ try { localStorage.removeItem('tayba-theme') } catch { /* private mode */ }
 // served stale; the cached shell is only an offline fallback.
 registerServiceWorker()
 if (!serverMode) {
+  // Local mode only: sql.js + the whole local API stay out of the server
+  // bundle (login/storefront/POS on Vercel never download them).
+  const [{ installLocalApi }, { ensureDailyLocalArchive }] = await Promise.all([
+    import('./lib/localApi'),
+    import('./lib/services/archiveService'),
+  ])
   installLocalApi()
   void ensureDailyLocalArchive().catch(() => undefined)
 }

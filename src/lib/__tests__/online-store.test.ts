@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   cartTotals, deliveryFeeFor, isDeliveryFeeUnknown, parseOnlineStoreSettings, shopSlugFromPath,
   validateCheckout, whatsappLink, orderWhatsappText, ONLINE_ORDER_NEXT,
+  arabicIncludes, reconcileCart,
 } from '../online-store'
 
 describe('online store settings', () => {
@@ -82,7 +83,7 @@ describe('checkout validation', () => {
   })
   it('rejects empty cart, bad phone and missing address', () => {
     expect(validateCheckout({ ...base, lines: [] }, settings)).toContain('السلة')
-    expect(validateCheckout({ ...base, phone: '123' }, settings)).toContain('تليفون')
+    expect(validateCheckout({ ...base, phone: '123' }, settings)).toContain('موبايل')
     expect(validateCheckout({ ...base, address: ' ' }, settings)).toContain('عنوان')
     expect(validateCheckout({ ...base, fulfillment: 'pickup', address: '' }, settings)).toBeNull()
   })
@@ -93,9 +94,10 @@ describe('checkout validation', () => {
 })
 
 describe('order flow + whatsapp', () => {
-  it('delivered/cancelled are terminal, cancel allowed before delivery', () => {
-    expect(ONLINE_ORDER_NEXT.delivered).toEqual([])
+  it('delivered only returns, cancelled/returned are terminal', () => {
+    expect(ONLINE_ORDER_NEXT.delivered).toEqual(['returned'])
     expect(ONLINE_ORDER_NEXT.cancelled).toEqual([])
+    expect(ONLINE_ORDER_NEXT.returned).toEqual([])
     expect(ONLINE_ORDER_NEXT.new).toContain('cancelled')
     expect(ONLINE_ORDER_NEXT.ready).toContain('shipped')
   })
@@ -124,5 +126,33 @@ describe('order flow + whatsapp', () => {
   it('builds wa.me links for Egyptian numbers', () => {
     expect(whatsappLink('01149584443')).toBe('https://wa.me/201149584443')
     expect(whatsappLink('123')).toBeNull()
+  })
+})
+
+describe('cart reconcile + arabic search', () => {
+  it('drops sold-out lines and clamps over-stock quantities', () => {
+    const out = reconcileCart(
+      [{ variantId: 'a', quantity: 5 }, { variantId: 'b', quantity: 1 }, { variantId: 'c', quantity: 2 }],
+      { a: 3, b: 0 },
+    )
+    expect(out.lines).toEqual([{ variantId: 'a', quantity: 3 }])
+    expect(out.clamped).toEqual(['a'])
+    expect(out.dropped).toEqual(['b', 'c'])
+  })
+  it('matches Arabic spelling variants', () => {
+    expect(arabicIncludes('بيجامة حريمي', 'بيجامه')).toBe(true)
+    expect(arabicIncludes('عباية سوداء', 'عبايه')).toBe(true)
+    expect(arabicIncludes('شرابات أطفال', 'اطفال')).toBe(true)
+    expect(arabicIncludes('بيجامة', 'عباية')).toBe(false)
+  })
+  it('rejects landlines and fake numbers at checkout', () => {
+    const settings = parseOnlineStoreSettings({})
+    const base = {
+      name: 'سارة', fulfillment: 'pickup' as const,
+      lines: [{ variantId: 'v1', quantity: 1, unitPrice: 100 }],
+    }
+    expect(validateCheckout({ ...base, phone: '0951234567' }, settings)).toContain('موبايل')
+    expect(validateCheckout({ ...base, phone: '01312345678' }, settings)).toContain('موبايل')
+    expect(validateCheckout({ ...base, phone: '+20 100 123 4567' }, settings)).toBeNull()
   })
 })

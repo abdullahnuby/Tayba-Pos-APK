@@ -43,6 +43,7 @@ export interface CheckoutPayload {
   discount?: number
   paid?: number
   paymentMethod?: string
+  payments?: Array<{ method: string; amount: number }>
   resumeDraftId?: string
   managerApproved?: boolean
   items?: CheckoutPayloadItem[]
@@ -111,7 +112,9 @@ export function checkoutQueueBlocker(
   if (paymentMethod === 'credit' && !payload.customerId) {
     return 'البيع الآجل يحتاج عميلًا'
   }
-  const subtotal = money(items.reduce((s, i) => s + i.quantity * i.unitPrice, 0))
+  const subtotal = money(items.reduce((s, i) => s + (Number(i.lineTotalCents) > 0
+    ? Number(i.lineTotalCents) / 100
+    : i.quantity * i.unitPrice), 0))
   const discount = money(payload.discount)
   const total = money(Math.max(0, subtotal - discount))
   if (discount < 0 || discount > subtotal) return 'خصم غير صالح'
@@ -122,13 +125,19 @@ export function checkoutQueueBlocker(
     // queueing would only park a sale sync will reject.
     return 'خصم أكبر من 5% يحتاج موافقة المدير على السيرفر — لم تُحفظ الفاتورة أوفلاين، أعد المحاولة عند رجوع النت أو قلّل الخصم'
   }
-  if (
-    (paymentMethod === 'card' || paymentMethod === 'transfer') &&
-    money(payload.paid) > total
-  ) {
-    // Sync records paid=total; an overpaid card/transfer sale queued
-    // as-is would silently change the amount taken.
+  const allocations = Array.isArray(payload.payments) ? payload.payments : null
+  const paidTotal = allocations
+    ? money(allocations.reduce((sum, payment) => sum + money(payment.amount), 0))
+    : paymentMethod === 'credit' ? 0 : money(payload.paid)
+  const nonCash = allocations
+    ? money(allocations.filter(payment => payment.method !== 'cash')
+        .reduce((sum, payment) => sum + money(payment.amount), 0))
+    : (paymentMethod === 'card' || paymentMethod === 'transfer') ? paidTotal : 0
+  if (nonCash > total || (allocations && paidTotal > total)) {
     return 'المدفوع بالبطاقة/التحويل أكبر من الإجمالي — صحّح المبلغ قبل الحفظ'
+  }
+  if (paidTotal < total && !payload.customerId) {
+    return 'الدفع الجزئي/الآجل يحتاج عميلًا عشان المتبقي يتسجل عليه'
   }
   return null
 }
@@ -143,6 +152,8 @@ export function offlineInputFromCheckout(
     shiftId: payload.registerSessionId ?? null,
     ...(payload.branchId ? { branchId: payload.branchId } : {}),
     paymentMethod: payload.paymentMethod ?? 'cash',
+    paid: money(payload.paid),
+    ...(payload.payments?.length ? { payments: payload.payments } : {}),
     items: (payload.items ?? []).map((i) => ({
       variantId: i.variantId,
       quantity: i.quantity,

@@ -36,7 +36,7 @@ export function ManagerApprovalDialog({ managerDialog, saveSalePending, setManag
           <DialogHeader>
             <DialogTitle>موافقة المدير مطلوبة</DialogTitle>
             <DialogDescription>
-              السعر خارج حدود الكاشير. استخدم اسم المدير وPIN من 4 أرقام للموافقة على الفاتورة.
+              الخصم/السعر خارج حدود الكاشير. استخدم اسم المدير وPIN التشغيلي (6 أرقام في السحابة، 4 في الوضع المحلي) للموافقة على الفاتورة.
             </DialogDescription>
           </DialogHeader>
 
@@ -53,7 +53,7 @@ export function ManagerApprovalDialog({ managerDialog, saveSalePending, setManag
                 onClick={() =>
                   openNumericPad({
                     value: managerPin,
-                    title: 'PIN المدير — 4 أرقام',
+                    title: 'PIN المدير',
                     decimal: false,
                     maxLength: 6,
                     password: true,
@@ -62,7 +62,7 @@ export function ManagerApprovalDialog({ managerDialog, saveSalePending, setManag
                 }
                 className="flex h-14 w-full items-center justify-center rounded-2xl border bg-background text-xl font-black tracking-[0.55em]"
               >
-                {managerPin ? '•'.repeat(managerPin.length) : 'أدخل PIN من 6 أرقام'}
+                {managerPin ? '•'.repeat(managerPin.length) : 'أدخل PIN المدير'}
               </button>
             </div>
           </div>
@@ -82,7 +82,7 @@ export function ManagerApprovalDialog({ managerDialog, saveSalePending, setManag
             </Button>
             <Button
               onClick={approveAndRetry}
-              disabled={saveSalePending || !managerUsername.trim() || managerPin.length !== 4 || !pendingSalePayload}
+              disabled={saveSalePending || !managerUsername.trim() || ![4, 6].includes(managerPin.length) || !pendingSalePayload}
             >
               {saveSalePending ? 'جارٍ التحقق...' : 'تأكيد الموافقة'}
             </Button>
