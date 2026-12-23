@@ -183,15 +183,11 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
                         </svg>
                       : <div style={{ fontSize: fontPx(7) }}>بدون باركود صالح</div>}
                   </div>
-                  <div className="flex items-baseline justify-between" dir="ltr" style={{ gap: 2 * scale }}>
+                  <div className="flex items-baseline justify-center" dir="ltr" style={{ gap: 4 * scale }}>
                     <span className="truncate font-mono font-bold" style={{ fontSize: fontPx(7) }}>{code || sample.sku}</span>
-                    <span className="font-extrabold leading-tight" style={{ fontSize: fontPx(9.5) }}>{formatEGP(sample.sellPrice)} ج.م</span>
+                    <span className="font-extrabold leading-tight" style={{ fontSize: fontPx(9.5) }}>{formatEGP(sample.sellPrice)}</span>
                   </div>
-                  {/* Same name row as print: name+color, size as its own badge */}
-                  <div className="flex items-center justify-center" style={{ gap: 1.5 * scale }}>
-                    <span className="min-w-0 truncate font-extrabold leading-tight" style={{ fontSize: fontPx(8.5) }}>{sample.productName}{sample.color ? ` · ${sample.color}` : ''}</span>
-                    {sample.size && <span className="size-badge-preview shrink-0 font-black leading-tight" style={{ fontSize: fontPx(10), border: '0.35mm solid #111', borderRadius: '1mm', padding: '0 1.2mm' }}>{sample.size}</span>}
-                  </div>
+                  <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(8.5) }}>{[sample.productName, sample.size, sample.color].filter(Boolean).join(' ')}</div>
                 </> : <>
                 <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(9) }}>{sample.productName}</div>
                 <div className="truncate leading-tight text-[#333]" style={{ fontSize: fontPx(7) }}>{sample.size || 'مقاس عام'}{sample.color ? ` · ${sample.color}` : ''}</div>

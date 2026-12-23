@@ -23,14 +23,28 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
   useEffect(() => {
     setFrameLoaded(false)
     if (!open) return
-    const frame = iframeRef.current
-    if (!frame) return
-    const onLoad = () => {
-      setFrameLoaded(true)
-      frame.contentWindow?.focus()
+    // A small srcDoc can finish loading before this effect runs, so the
+    // load event alone can be missed and the print button would stay on
+    // "جارٍ تجهيز المعاينة…" forever. Poll readyState as well, and never
+    // leave the button gated for more than a moment once content is in.
+    let cancelled = false
+    const check = () => {
+      if (cancelled) return true
+      const frame = iframeRef.current
+      const doc = frame?.contentDocument
+      if (doc && doc.readyState === 'complete' && doc.body && doc.body.innerHTML.trim()) {
+        setFrameLoaded(true)
+        return true
+      }
+      return false
     }
-    frame.addEventListener('load', onLoad)
-    return () => frame.removeEventListener('load', onLoad)
+    if (check()) return
+    const timer = window.setInterval(() => { if (check()) window.clearInterval(timer) }, 100)
+    const fallback = window.setTimeout(() => {
+      window.clearInterval(timer)
+      if (!cancelled && iframeRef.current?.contentDocument?.body?.innerHTML.trim()) setFrameLoaded(true)
+    }, 1500)
+    return () => { cancelled = true; window.clearInterval(timer); window.clearTimeout(fallback) }
   }, [open, html])
 
   const printPreviewFrame = () => {
@@ -57,6 +71,7 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
             srcDoc={html}
             className="h-[58dvh] w-full bg-white sm:h-[68vh]"
             sandbox="allow-modals allow-same-origin"
+            onLoad={() => setFrameLoaded(true)}
           />
         </div>
         {hint && <div className="shrink-0 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900">{hint}</div>}
