@@ -127,15 +127,20 @@ export function SuppliersSection() {
   const [payPurchaseId, setPayPurchaseId] = useState<string | null>(null)
   const payMutation = useMutation({
     mutationFn: async (data: { supplierId: string; amount: number; method: string; purchaseId?: string | null }) => {
-      const res = await fetch('/api/supplier-payments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...data, idempotencyKey: payIdemKey }),
-      })
-      if (!res.ok) {
-        const e = await res.json()
-        throw new Error(e.error || 'خطأ')
+      const send = async (confirmOverdraft: boolean) => {
+        const res = await fetch('/api/supplier-payments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...data, idempotencyKey: payIdemKey, confirmOverdraft }),
+        })
+        return { res, j: await res.json().catch(() => ({})) }
       }
+      let { res, j } = await send(false)
+      if (!res.ok && j.code === 'CASH_OVERDRAFT_CONFIRM') {
+        if (!confirm(j.error)) throw new Error('اتلغت الدفعة — رصيد الدرج مش مكفي')
+        ;({ res, j } = await send(true))
+      }
+      if (!res.ok) throw new Error(j.error || 'خطأ')
     },
     onSuccess: () => {
       // Remaining/due figures live on purchases + statement + briefs, so

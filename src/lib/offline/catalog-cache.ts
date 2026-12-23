@@ -173,6 +173,13 @@ export class CatalogCache {
           quantity: Number.isFinite(Number(v.quantity)) ? Number(v.quantity) : 0,
         })
       }
+      // A product with no sellable variant (none, or all invalid) cannot
+      // be sold offline; keeping it inflated the catalog count and
+      // returned search hits with nothing to pick.
+      if (!variants.length) {
+        dropped++
+        continue
+      }
       normalized.push({
         id: String(product.id),
         name: String(product.name),

@@ -64,8 +64,20 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys()
+      // Keep ONE previous build's asset cache: another tab may still be
+      // running the old shell mid-sale and lazy-load its hashed chunks,
+      // which no longer exist on the server after the deploy. Deleting
+      // them at activate broke that tab; cacheFirstAsset falls back to
+      // caches.match() across caches to serve them. Older generations
+      // and old shells still go, so storage stays bounded.
+      const previousAssets = keys.filter(
+        (key) => key.endsWith('-assets') && !key.startsWith(CACHE_VERSION),
+      )
+      const keep = previousAssets[previousAssets.length - 1]
       await Promise.all(
-        keys.filter((key) => !key.startsWith(CACHE_VERSION)).map((key) => caches.delete(key)),
+        keys
+          .filter((key) => !key.startsWith(CACHE_VERSION) && key !== keep)
+          .map((key) => caches.delete(key)),
       )
       await self.clients.claim()
     })(),
@@ -108,7 +120,9 @@ async function networkFirstNavigation(request) {
 
 async function cacheFirstAsset(request) {
   const cache = await caches.open(ASSET_CACHE)
-  const cached = await cache.match(request)
+  // Fall back across caches: a tab still on the previous build asks for
+  // its own hashed chunks, kept in the previous asset cache (activate).
+  const cached = (await cache.match(request)) || (await caches.match(request))
   if (cached) return cached
   const response = await fetch(request)
   if (response && response.ok) void cache.put(request, response.clone())

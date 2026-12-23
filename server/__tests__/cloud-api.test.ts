@@ -230,7 +230,7 @@ describe('cloud API', () => {
     const supplier = await call('POST', '/api/suppliers', { name: 'مورد اختبار' })
     expect(supplier.status).toBe(201)
     const purchase = await call('POST', '/api/purchases', {
-      supplierId: supplier.data.id, paid: 2400, idempotencyKey: 'pur-dozen',
+      supplierId: supplier.data.id, paid: 2400, confirmOverdraft: true, idempotencyKey: 'pur-dozen',
       items: [{ variantId, quantity: 12, enteredQuantity: 1, unitFactor: 12, unitCost: 2400 }],
     })
     expect(purchase.status).toBe(201)
@@ -265,7 +265,7 @@ describe('cloud API', () => {
     expect(expense.status).toBe(201)
     const expenses = await call('GET', `/api/expenses?from=${today}&to=${today}`)
     expect(expenses.data.items.some((e:any)=>e.category==='إيجار' && e.expense_type==='fixed')).toBe(true)
-    const recurring = await call('POST', '/api/recurring-expenses', { name: 'إيجار المحل', category: 'إيجار', amount: 1000, dayOfMonth: 1 })
+    const recurring = await call('POST', '/api/recurring-expenses', { name: 'إيجار المحل', category: 'إيجار', amount: 1000, dayOfMonth: 1, confirmOverdraft: true })
     expect(recurring.status).toBe(201)
     // Auto-posts on creation/read now; manual generate is a no-op after.
     expect(recurring.data.generated).toBe(1)

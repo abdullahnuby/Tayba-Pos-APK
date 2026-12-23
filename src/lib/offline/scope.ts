@@ -28,12 +28,12 @@ export function scopeKey(scope: OfflineScope | null | undefined): string {
 export function scopeMatches(
   stored: OfflineScope | null | undefined,
   current: OfflineScope | null | undefined,
-  options: { requireUser?: boolean } = {},
+  options: { requireUser?: boolean; ignoreBranch?: boolean } = {},
 ): boolean {
   if (!current || (!current.organizationId && !current.userId)) return true
   if (!stored || (!stored.organizationId && !stored.userId)) return false
   if (current.organizationId && stored.organizationId !== current.organizationId) return false
   if (options.requireUser && current.userId && stored.userId !== current.userId) return false
-  if (current.branchId && stored.branchId && stored.branchId !== current.branchId) return false
+  if (!options.ignoreBranch && current.branchId && stored.branchId && stored.branchId !== current.branchId) return false
   return true
 }

@@ -32,7 +32,7 @@ const STATUS_LABEL: Record<QueuedSale['status'], string> = {
 }
 
 const CONFLICT_ACTIONS: Array<{ strategy: ConflictStrategy; label: string; hint: string }> = [
-  { strategy: 'adjust-to-available', label: 'قلّص للمتاح', hint: 'ينقص الكمية للي موجود فعلًا ويعيد حساب الإجمالي' },
+  { strategy: 'adjust-to-available', label: 'قلّص للمتاح', hint: 'ينقص الكمية للي موجود فعلًا، ويشيل الصنف اللي اتحذف، ولو السعر اتغير مع نقص المخزون ياخد سعر السيرفر، ويعيد حساب الإجمالي' },
   { strategy: 'accept-server-price', label: 'اقبل سعر السيرفر', hint: 'يثبت الكمية وياخد السعر الحالي' },
   { strategy: 'retry-as-is', label: 'أعد كما هي', hint: 'تجاوز صريح: ممكن المخزون يبقى سالب — بصلاحية ومسؤولية' },
   { strategy: 'cancel', label: 'إلغاء الفاتورة', hint: 'مش هتتبعت تاني أبدًا' },
@@ -261,7 +261,7 @@ export function OfflineQueuePanel() {
                 <div className="mt-2 space-y-2">
                   {sale.conflicts.map((c, i) => (
                     <p key={i} className="font-bold text-[#92400e]">
-                      {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
+                      {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason === 'unknown_variant' ? 'صنف اتحذف أو مش موجود على السيرفر' : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
                     </p>
                   ))}
                   <div className="flex flex-wrap gap-1.5">

@@ -304,9 +304,15 @@ export class SaleQueue {
     // Legacy unscoped entries stay quarantined (invisible, never synced
     // under whoever logs in next) until explicitly claimed.
     // A cashier sees/syncs only their own queue; a manager may drain a
-    // cashier's pending sales for the same shop+branch.
+    // cashier's pending sales for the same shop. Branch does not hide a
+    // sale from a manager: the payload carries the branch it was rung
+    // up in, and a manager whose home branch differs (or who switched
+    // branches after queueing) must still see and drain it — scoping
+    // managers to their home branch stranded branch-B sales forever.
+    // (The catalog cache keeps its branch scope: serving branch A's
+    // prices/stock in branch B is a different, real hazard.)
     return scopeMatches(sale.owner, this.scope,
-      { requireUser: this.scope.role === 'cashier' })
+      { requireUser: this.scope.role === 'cashier', ignoreBranch: this.scope.role !== 'cashier' })
   }
 
   /**
@@ -448,9 +454,19 @@ export class SaleQueue {
     const key = input.idempotencyKey?.trim() || newId('sale')
     const hash = payloadFingerprint(payload)
     const sales = this.loadAll()
-    const owner = input.scope ?? this.scope
+    // The owner branch is the branch the sale was rung up in (payload),
+    // not the seller's home branch: a manager switched to branch B
+    // queues a branch-B sale even though their scope says branch A.
+    const baseOwner = input.scope ?? this.scope
+    const owner = baseOwner && payload.branchId
+      ? { ...baseOwner, branchId: payload.branchId }
+      : baseOwner
     const existing = sales.find((s) => s.idempotencyKey === key)
-    if (existing && owner && existing.owner && !scopeMatches(existing.owner, owner)) {
+    // Branch is not identity here: a legacy entry queued before the
+    // owner-branch stamp carries the seller's home branch, and the
+    // same physical sale re-enqueued after an update must dedupe,
+    // not throw. Organization/user mismatch still refuses.
+    if (existing && owner && existing.owner && !scopeMatches(existing.owner, owner, { ignoreBranch: true })) {
       throw new IdempotencyConflictError(key)
     }
     if (existing) {
@@ -611,25 +627,45 @@ export class SaleQueue {
         sale.status = 'pending'
         detail = 'Forced retry; server may drive stock negative'
       } else if (strategy === 'adjust-to-available') {
-        const byVariant = new Map(sale.conflicts.map((c) => [c.variantId, c]))
         const items: OfflineSaleItem[] = []
         // Available stock is shared across lines of one variant (piece +
         // dozen), and a pack line may only shrink in whole packs —
         // otherwise the resubmitted invoice is rejected again.
         const remainingByVariant = new Map<string, number>()
         for (const item of sale.payload.items) {
-          const conflict = byVariant.get(item.variantId)
-          if (!conflict || conflict.reason !== 'insufficient_stock') {
-            items.push(item)
+          const factor = Math.max(1, item.factor || 1)
+          const conflicts = sale.conflicts.filter((c) => c.variantId === item.variantId)
+          // A variant deleted while offline can never sync: keeping the
+          // line (the old behavior) looped conflict -> adjust -> conflict
+          // forever. Drop it like zero available stock.
+          if (conflicts.some((c) => c.reason === 'unknown_variant')) {
+            detail += `${item.variantId}: deleted variant dropped; `
+            continue
+          }
+          const conflict = conflicts.find((c) => c.reason === 'insufficient_stock')
+          // Price + stock conflicts arrive together for one variant.
+          // Shrinking that line at the old price conflicts again on
+          // price, so a line shrunk for stock also takes the server
+          // price (factor-matched). A price-only line keeps its price:
+          // that is accept-server-price's explicit decision.
+          const priceConflict = conflict ? conflicts.find((c) =>
+            c.reason === 'price_changed' && c.serverPrice != null
+            && (c.factor == null || c.factor === factor)) : undefined
+          const priced = priceConflict?.serverPrice != null
+            ? { ...item, unitPrice: priceConflict.serverPrice }
+            : item
+          if (priced !== item)
+            detail += `${item.variantId}: price ${item.unitPrice} -> ${priced.unitPrice}; `
+          if (!conflict) {
+            items.push(priced)
             continue
           }
           if (!remainingByVariant.has(item.variantId))
             remainingByVariant.set(item.variantId, Math.max(0, conflict.available ?? 0))
           const available = remainingByVariant.get(item.variantId)!
-          const factor = Math.max(1, item.factor || 1)
           const shrunk = Math.min(item.quantity, Math.floor(available / factor) * factor)
           remainingByVariant.set(item.variantId, available - shrunk)
-          if (shrunk > 0) items.push({ ...item, quantity: shrunk })
+          if (shrunk > 0) items.push({ ...priced, quantity: shrunk })
           detail += `${item.variantId}: ${item.quantity} -> ${shrunk}; `
         }
         if (items.length === 0) {
@@ -712,15 +748,18 @@ export class SaleQueue {
     })
   }
 
-  /** Drop synced/cancelled entries older than maxAgeMs. Returns removed count. */
+  /** Drop synced/cancelled entries older than maxAgeMs. Returns removed count.
+   *  Only entries visible to the current scope: on a shared device, shop
+   *  B tapping "تنضيف المنتهي" must not erase shop A's queue history. */
   prune(maxAgeMs = 7 * 24 * 60 * 60 * 1000): number {
     const cutoff = this.now() - maxAgeMs
     const sales = this.loadAll()
     const kept = sales.filter(
       (s) =>
         !(
+          this.visible(s) &&
           (s.status === 'synced' || s.status === 'cancelled') &&
-          Date.parse(s.updatedAt) < cutoff
+          Date.parse(s.updatedAt) <= cutoff
         ),
     )
     if (kept.length !== sales.length) this.saveAll(kept)

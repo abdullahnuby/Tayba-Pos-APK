@@ -82,10 +82,11 @@ export function buildReceiptHtml(sale: ReceiptSale, store: ReceiptStore, paper: 
       + `<td>${formatEGP(item.total)} ج.م</td></tr>`
   }).join('')
   const paymentRows = (sale.payments?.length
-    ? sale.payments
+    ? sale.payments.filter(p => Number(p.amount) > 0)
     : paid > 0 && sale.paymentMethod && sale.paymentMethod !== 'credit'
       ? [{ method: sale.paymentMethod, amount: Math.min(paid, total) }]
       : [])
+    .filter(p => Number(p.amount) > 0)
     .map(p => `<div class="row"><span>مدفوع ${escapeHtml(paymentMethodLabel(p.method))}</span><b>${formatEGP(p.amount)} ج.م</b></div>`)
     .join('')
   const totals = [
@@ -130,7 +131,9 @@ export function buildReceiptHtml(sale: ReceiptSale, store: ReceiptStore, paper: 
     + `<div class="head"><div class="title">${escapeHtml(storeName)}</div>${headMeta}`
     + `<div>فاتورة مبيعات</div>`
     + `<div class="meta">${escapeHtml(sale.invoiceNo)} · ${escapeHtml(formatDateTime(sale.date || ''))}${sale.user?.name ? ` · ${escapeHtml(sale.user.name)}` : ''}</div>`
-    + `<div class="meta">العميل: ${escapeHtml(sale.customer?.name || 'عميل نقدي')} · الدفع: ${escapeHtml(paymentMethodLabel(sale.paymentMethod || 'cash'))}</div></div>`
+    // A 100%-discount (zero-total) receipt owes nothing: naming a
+    // payment method ("آجل") on it reads as a debt that does not exist.
+    + `<div class="meta">العميل: ${escapeHtml(sale.customer?.name || 'عميل نقدي')} · الدفع: ${escapeHtml(total <= 0 && paid <= 0 ? (discount > 0 ? 'بدون دفع — خصم كامل' : 'بدون دفع') : paymentMethodLabel(sale.paymentMethod || 'cash'))}</div></div>`
     + `<table><thead><tr><th>الصنف</th><th>الكمية</th>${paper === 'a4' ? '<th>سعر الوحدة</th>' : ''}<th>الإجمالي</th></tr></thead><tbody>${rows}</tbody></table>`
     + `<div class="totals">${totals}</div>`
     + `<div class="foot">${footer}</div>`
