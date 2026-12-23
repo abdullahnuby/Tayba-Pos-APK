@@ -80,8 +80,9 @@ export function OnlineStorefront({ slug }: { slug: string }) {
     ? isDeliveryFeeUnknown(totals.subtotal, fulfillment, settings) : false
 
   function addToCart(product: ShopProduct) {
-    const variant = product.variants.find(v => v.id === selected[product.id]) ?? product.variants[0]
-    if (!variant) return
+    const variant = product.variants.find(v => v.id === selected[product.id])
+      ?? product.variants.find(v => v.quantity > 0) ?? product.variants[0]
+    if (!variant || variant.quantity <= 0) return
     setCart(prev => {
       const current = prev[variant.id]
       const quantity = Math.min(variant.quantity, (current?.quantity ?? 0) + 1)
@@ -245,11 +246,19 @@ export function OnlineStorefront({ slug }: { slug: string }) {
             ) : (
               <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" aria-label="منتجات المتجر">
                 {products.map(product => {
-                  const variant = product.variants.find(v => v.id === selected[product.id]) ?? product.variants[0]
+                  const variant = product.variants.find(v => v.id === selected[product.id])
+                    ?? product.variants.find(v => v.quantity > 0) ?? product.variants[0]
                   const inCart = cart[variant.id]?.quantity ?? 0
+                  const soldOut = variant.quantity <= 0
+                  const allSoldOut = product.variants.every(v => v.quantity <= 0)
                   return (
                     <article key={product.id} className="flex flex-col overflow-hidden rounded-3xl border border-[#e9e2ff] bg-white shadow-sm">
-                      <ProductImage product={product} showBadge className="aspect-[4/3] w-full" />
+                      <div className="relative">
+                        <ProductImage product={product} showBadge className={cn('aspect-[4/3] w-full', allSoldOut && 'opacity-70 grayscale')} />
+                        {allSoldOut && (
+                          <span className="absolute top-2 start-2 rounded-full bg-[#dc2626] px-2.5 py-1 text-[11px] font-black text-white shadow-sm">نفذت</span>
+                        )}
+                      </div>
                       <div className="flex flex-1 flex-col p-3">
                         <span className="text-[10px] font-black text-[#a21caf]">{product.category}</span>
                         <h3 className="mt-0.5 line-clamp-2 min-h-10 text-sm font-black leading-5">{product.name}</h3>
@@ -257,9 +266,11 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {product.variants.map(v => (
                               <button key={v.id} type="button" onClick={() => setSelected(prev => ({ ...prev, [product.id]: v.id }))}
+                                aria-label={v.quantity <= 0 ? `${variantLabel(v)} — نفذت` : variantLabel(v)}
                                 className={cn('rounded-full border px-2 py-1 text-[10px] font-black',
-                                  variant.id === v.id ? 'border-[#7c3aed] bg-[#ede9fe] text-[#5b21b6]' : 'border-[#e9e2ff] text-[#6d6390]')}>
-                                {variantLabel(v)}
+                                  variant.id === v.id ? 'border-[#7c3aed] bg-[#ede9fe] text-[#5b21b6]' : 'border-[#e9e2ff] text-[#6d6390]',
+                                  v.quantity <= 0 && 'line-through opacity-60')}>
+                                {variantLabel(v)}{v.quantity <= 0 ? ' · نفذت' : ''}
                               </button>
                             ))}
                           </div>
@@ -268,13 +279,16 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                           <div className="flex items-end justify-between gap-2">
                             <b className="text-base font-black text-[#7c3aed]">{formatMoney(variant.price)}</b>
                             <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-black',
-                              variant.quantity <= 3 ? 'bg-[#fff1d6] text-[#b45309]' : 'bg-[#e8f7ee] text-[#15803d]')}>
-                              {variant.quantity <= 3 ? `باقي ${variant.quantity} بس` : 'متاح'}
+                              soldOut ? 'bg-[#fef2f2] text-[#dc2626]'
+                                : variant.quantity <= 3 ? 'bg-[#fff1d6] text-[#b45309]' : 'bg-[#e8f7ee] text-[#15803d]')}>
+                              {soldOut ? 'نفذت' : variant.quantity <= 3 ? `باقي ${variant.quantity} بس` : 'متاح'}
                             </span>
                           </div>
-                          <button type="button" onClick={() => addToCart(product)}
-                            className="mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-l from-[#8b5cf6] to-[#f59e0b] text-xs font-black text-white">
-                            <Plus className="size-4" /> {inCart ? `في السلة (${inCart}) — زوّد` : 'ضيف للسلة'}
+                          <button type="button" onClick={() => addToCart(product)} disabled={soldOut}
+                            aria-label={soldOut ? `${product.name} — نفذت ومش متاحة للطلب` : `ضيف ${product.name} للسلة`}
+                            className={cn('mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-2xl text-xs font-black text-white',
+                              soldOut ? 'cursor-not-allowed bg-[#c9c2e0]' : 'bg-gradient-to-l from-[#8b5cf6] to-[#f59e0b]')}>
+                            {soldOut ? 'نفذت' : <><Plus className="size-4" /> {inCart ? `في السلة (${inCart}) — زوّد` : 'ضيف للسلة'}</>}
                           </button>
                         </div>
                       </div>

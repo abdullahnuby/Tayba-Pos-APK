@@ -951,6 +951,24 @@ describe('multi-tenant, branches, offline sync', () => {
     expect(customers.data).toHaveLength(1)
     expect(customers.data[0].name).toBe('عميلة أونلاين')
 
+    // Sold out: the product stays in the catalog with quantity 0 (the
+    // storefront labels it «نفذت»), and the server refuses to order it.
+    const stockRows = await db.query(
+      'SELECT branch_id, quantity FROM branch_inventory WHERE variant_id = $1', [variantId])
+    await db.query('UPDATE branch_inventory SET quantity = 0 WHERE variant_id = $1', [variantId])
+    const soldOutShop = await call('GET', `/api/shop/${slug}`, undefined, false)
+    const soldOutProduct = soldOutShop.data.products.find((x: any) => x.name === 'بيجامة قطيفة')
+    expect(soldOutProduct).toBeTruthy()
+    expect(soldOutProduct.variants[0].quantity).toBe(0)
+    const soldOutOrder = await call('POST', `/api/shop/${slug}/orders`, {
+      ...orderBody, idempotencyKey: 'web-order-sold-out', items: [{ variantId, quantity: 1 }],
+    }, false)
+    expect(soldOutOrder.status).toBe(409)
+    expect(soldOutOrder.data.error).toContain('نفذت')
+    for (const r of stockRows)
+      await db.query('UPDATE branch_inventory SET quantity = $3 WHERE branch_id = $1 AND variant_id = $2',
+        [r.branch_id, variantId, r.quantity])
+
     // Hidden products leave the storefront but stay in the POS catalog.
     const productId = list.data.items[0].id
     expect((await call('PATCH', `/api/products/${productId}/online-visibility`, { onlineVisible: false })).status).toBe(200)

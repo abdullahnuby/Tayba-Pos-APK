@@ -571,13 +571,16 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
       if (!shop.open) return json({ store: shop.store, settings: shop.settings, open: false, categories: [], products: [] })
       const q = (u.searchParams.get('q') || '').trim()
       const category = (u.searchParams.get('category') || '').trim()
+      // Sold-out products stay in the catalog with quantity 0 so the
+      // storefront can label them «نفذت»; ordering still checks real
+      // stock below and refuses anything unavailable.
       const rows = await db.query(
         `SELECT pr.id, pr.name, pr.description, pr.image, pr.gender, pr.season, pr.material,
            c.name AS category_name, b.name AS brand_name,
            COALESCE(json_agg(json_build_object(
              'id', v.id, 'size', v.size, 'color', v.color,
-             'price', v.sell_price, 'quantity', COALESCE(stock.qty, 0)
-           ) ORDER BY v.size, v.color) FILTER (WHERE v.id IS NOT NULL AND COALESCE(stock.qty, 0) > 0), '[]') AS variants
+             'price', v.sell_price, 'quantity', GREATEST(COALESCE(stock.qty, 0), 0)
+           ) ORDER BY v.size, v.color) FILTER (WHERE v.id IS NOT NULL), '[]') AS variants
          FROM products pr
          JOIN categories c ON c.id = pr.category_id
          LEFT JOIN brands b ON b.id = pr.brand_id
@@ -663,6 +666,8 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
              ORDER BY bi.quantity DESC, br.code FOR UPDATE OF bi`,
             [variantId, orgId])
           const available = piles.reduce((sum: number, r: any) => sum + Number(r.quantity), 0)
+          if (available <= 0)
+            fail(`الصنف ${v.product_name} نفذت كميته ومش متاح للطلب`, 409)
           if (available < qty)
             fail(`المخزون لا يكفي للصنف ${v.product_name} (المتاح ${available})`, 409)
           let remaining = qty
