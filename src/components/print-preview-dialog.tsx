@@ -47,11 +47,30 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
     return () => { cancelled = true; window.clearInterval(timer); window.clearTimeout(fallback) }
   }, [open, html])
 
+  // Print from a top-level window holding ONLY this document, never
+  // from the preview iframe: Chrome takes the paper size from the
+  // top document when printing an iframe and ignores the @page size
+  // inside it, so a 35×25 label came out small in the middle of a
+  // large page in Chrome's preview — then rotated/split on the roll
+  // (XP-233B, 2026-12-23). As its own document, @page{size:35mm 25mm}
+  // is the page Chrome sends to the printer.
   const printPreviewFrame = () => {
-    const frame = iframeRef.current
-    if (!frame?.contentWindow) return
-    frame.contentWindow.focus()
-    frame.contentWindow.print()
+    const win = window.open('', '_blank', 'width=520,height=420')
+    if (!win) {
+      // Popup blocked: fall back to the iframe rather than not printing.
+      const frame = iframeRef.current
+      if (!frame?.contentWindow) return
+      frame.contentWindow.focus()
+      frame.contentWindow.print()
+      return
+    }
+    win.document.open()
+    win.document.write(html)
+    win.document.close()
+    win.focus()
+    const go = () => { win.focus(); win.print() }
+    if (win.document.readyState === 'complete') window.setTimeout(go, 60)
+    else win.addEventListener('load', () => window.setTimeout(go, 60), { once: true })
   }
   const print = async () => {
     if (onPrint) { await onPrint(printPreviewFrame); return }
