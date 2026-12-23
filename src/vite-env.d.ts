@@ -11,7 +11,7 @@ declare global {
     taybaDevices?: {
       listPrinters: () => Promise<Array<{ name: string; isDefault: boolean; workOffline: boolean; status: number; portName: string; driverName: string }>>
       printTest: (printerName: string, mode: 'receipt' | 'a4') => Promise<{ ok: boolean }>
-      printHtml: (printerName: string, html: string, mode: 'receipt' | 'a4') => Promise<{ ok: boolean }>
+      printHtml: (printerName: string, html: string, mode: 'receipt' | 'a4' | 'label', page?: { w: number; h: number }) => Promise<{ ok: boolean }>
       openDrawer: (printerName: string) => Promise<{ ok: boolean }>
     }
     taybaBackup?: {

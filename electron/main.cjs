@@ -110,18 +110,38 @@ ipcMain.handle('devices:list-printers', async () => listWindowsPrinters())
 ipcMain.handle('devices:print-html', async (_event, payload) => {
   const name = String(payload?.printerName || '').trim()
   if (!name) throw new Error('اختر طابعة أولاً')
-  const mode = payload?.mode === 'a4' ? 'a4' : 'receipt'
+  const mode = payload?.mode === 'a4' ? 'a4' : payload?.mode === 'label' ? 'label' : 'receipt'
   const htmlBody = String(payload?.html || '').slice(0, 250000)
   if (!htmlBody) throw new Error('محتوى الطباعة فارغ')
+  // Label jobs carry their paper size: a silent print with no page size
+  // lays the 35×25 label out on the driver's default paper, and the
+  // XP-233B then feeds and splits it across two stickers. Clamp to a
+  // sane label range so a bad stored profile cannot ask for 0 mm.
+  const labelW = Math.min(300, Math.max(10, Number(payload?.page?.w) || 35))
+  const labelH = Math.min(300, Math.max(10, Number(payload?.page?.h) || 25))
   const bw = new BrowserWindow({ show: false, webPreferences: { sandbox: true } })
-  const html = '<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>@page{size:' + (mode === 'a4' ? 'A4' : '80mm auto') + ';margin:' + (mode === 'a4' ? '12mm' : '3mm') + '}body{margin:0;color:#111;font-size:12px;font-family:Arial,sans-serif}</style></head><body>' + htmlBody + '</body></html>'
+  const pageCss = mode === 'a4' ? 'A4' : mode === 'label' ? `${labelW}mm ${labelH}mm` : '80mm auto'
+  const marginCss = mode === 'a4' ? '12mm' : mode === 'label' ? '0' : '3mm'
+  // Label documents are complete documents with their own @page rule;
+  // wrapping them would put that rule inside <body> where it is ignored.
+  const isDocument = /^\s*(<!doctype|<html)/i.test(htmlBody)
+  const html = isDocument
+    ? htmlBody
+    : '<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>@page{size:' + pageCss + ';margin:' + marginCss + '}body{margin:0;color:#111;font-size:12px;font-family:Arial,sans-serif}</style></head><body>' + htmlBody + '</body></html>'
   await new Promise((resolve, reject) => {
     bw.webContents.once('did-finish-load', resolve)
     bw.webContents.once('did-fail-load', (_e, code, desc) => reject(new Error(desc || String(code))))
     bw.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
   })
   try {
-    await new Promise((resolve, reject) => bw.webContents.print({ deviceName: name, silent: true, printBackground: true }, success => success ? resolve() : reject(new Error('فشلت مهمة الطباعة'))))
+    const printOptions = { deviceName: name, silent: true, printBackground: true }
+    if (mode === 'label') {
+      // Microns, as Electron's print() expects.
+      printOptions.pageSize = { width: Math.round(labelW * 1000), height: Math.round(labelH * 1000) }
+      printOptions.margins = { marginType: 'none' }
+      printOptions.scaleFactor = 100
+    }
+    await new Promise((resolve, reject) => bw.webContents.print(printOptions, success => success ? resolve() : reject(new Error('فشلت مهمة الطباعة'))))
   } finally { bw.destroy() }
   return { ok: true }
 })

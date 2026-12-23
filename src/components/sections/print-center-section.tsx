@@ -8,7 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { formatDateTime, formatEGP, paymentMethodLabel, todayISO } from '@/lib/format'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
-import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, defaultLabelCalibration, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, MAX_LABELS_PER_PRINT, mergeLabelCalibrationProfiles, parseLabelCalibrationProfiles, wholeLabelCopies, type BarcodeLabelItem, type LabelCalibration, type LabelCalibrationProfiles, type LabelSizeId } from '@/lib/barcode-labels'
+import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, defaultLabelCalibration, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, MAX_LABELS_PER_PRINT, mergeLabelCalibrationProfiles, parseLabelCalibrationProfiles, rollLabelPageMm, wholeLabelCopies, type BarcodeLabelItem, type LabelCalibration, type LabelCalibrationProfiles, type LabelSizeId } from '@/lib/barcode-labels'
+import { getDeviceConfig } from '@/lib/device-config'
+import { toast } from 'sonner'
 import { LabelCalibrationPanel } from '@/components/sections/label-calibration-panel'
 import { escapeHtml } from '@/lib/utils'
 import { printLabelsDirect } from '@/lib/label-direct-print'
@@ -37,7 +39,7 @@ export function PrintCenterSection() {
   const [search, setSearch] = useState('')
   const [reportFrom, setReportFrom] = useState(todayISO())
   const [reportTo, setReportTo] = useState(todayISO())
-  const [preview, setPreview] = useState<{ title: string; html: string; hint?: string; labelItems?: BarcodeLabelItem[] } | null>(null)
+  const [preview, setPreview] = useState<{ title: string; html: string; hint?: string; labelItems?: BarcodeLabelItem[]; pageMm?: { w: number; h: number } } | null>(null)
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(new Set())
 
   const queryClient = useQueryClient()
@@ -101,7 +103,27 @@ export function PrintCenterSection() {
       html: buildBarcodeLabelsHtml(labelItems, labelSize, calibration),
       hint: labelPrintHint(labelSize),
       labelItems,
+      pageMm: rollLabelPageMm(labelSize, calibration),
     })
+  }
+
+  /**
+   * Desktop build (Electron): print the label straight to the configured
+   * label printer with the page size in the job itself, so no Chrome
+   * dialog can pick the driver's paper and centre the label on it. In a
+   * browser there is no such bridge and the normal print window opens.
+   */
+  const printLabelsToConfiguredPrinter = async (printPreviewFrame: () => void) => {
+    const api = typeof window !== 'undefined' ? window.taybaDevices : undefined
+    const printer = getDeviceConfig(storeSettings.data?.deviceConfig).labelPrinter
+    if (!api || !printer || !preview?.pageMm) { printPreviewFrame(); return }
+    try {
+      await api.printHtml(printer, preview.html, 'label', preview.pageMm)
+      toast.success('تم إرسال الملصق للطابعة')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'فشل إرسال الملصق للطابعة')
+      printPreviewFrame()
+    }
   }
 
   const calibrationSample: BarcodeLabelItem = labelItems[0] || { productName: 'دفاية رجالي مونتاليزا', sku: 'TAY-20261010-0006-D2', barcode: '2010000000236', size: 'XL', color: null, sellPrice: 590, copies: 1 }
@@ -110,6 +132,7 @@ export function PrintCenterSection() {
     html: buildBarcodeLabelsHtml([{ ...calibrationSample, copies: 1 }], labelSize, calibration, { testPattern: true }),
     hint: labelPrintHint(labelSize),
     labelItems: [{ ...calibrationSample, copies: 1 }],
+    pageMm: rollLabelPageMm(labelSize, calibration),
   })
   const saveCalibration = async (profileName: string) => {
     setSavingCalibration(true); setCalibrationMessage('')
@@ -173,6 +196,6 @@ export function PrintCenterSection() {
       {!variants.length && !products.isLoading && <div className="py-8 text-center text-muted-foreground">لا توجد أصناف مطابقة للبحث.</div>}
     </CardContent></Card>}
 
-    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} onOpenChange={open=>!open&&setPreview(null)} onDirectPrint={preview?.labelItems && labelSize !== 'a4' ? () => printLabelsDirect(preview.labelItems!, labelSize, calibration.rotation === 180) : undefined} />
+    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} pageMm={preview?.pageMm} onPrint={preview?.pageMm ? printLabelsToConfiguredPrinter : undefined} onOpenChange={open=>!open&&setPreview(null)} onDirectPrint={preview?.labelItems && labelSize !== 'a4' ? () => printLabelsDirect(preview.labelItems!, labelSize, calibration.rotation === 180) : undefined} />
   </div>
 }

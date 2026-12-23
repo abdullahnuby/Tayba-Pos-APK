@@ -19,6 +19,6 @@ contextBridge.exposeInMainWorld('taybaBackup', {
 contextBridge.exposeInMainWorld('taybaDevices', {
   listPrinters: () => ipcRenderer.invoke('devices:list-printers'),
   printTest: (printerName, mode) => ipcRenderer.invoke('devices:print-test', { printerName, mode }),
-  printHtml: (printerName, html, mode) => ipcRenderer.invoke('devices:print-html', { printerName, html, mode }),
+  printHtml: (printerName, html, mode, page) => ipcRenderer.invoke('devices:print-html', { printerName, html, mode, page }),
   openDrawer: (printerName) => ipcRenderer.invoke('devices:open-drawer', printerName),
 })

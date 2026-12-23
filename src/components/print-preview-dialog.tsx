@@ -15,12 +15,19 @@ type PrintPreviewDialogProps = {
   /** Direct-to-printer route (roll labels): bypasses Chrome's dialog,
    *  whose paper size comes from the driver, not from @page. */
   onDirectPrint?: () => Promise<number>
+  /** Exact paper the document asks for, mm — shown so the shop can compare it
+   *  with the paper Chrome's print window picked before wasting a label. */
+  pageMm?: { w: number; h: number }
 }
 
-export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, hint, onDirectPrint }: PrintPreviewDialogProps) {
+export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, hint, onDirectPrint, pageMm }: PrintPreviewDialogProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [directState, setDirectState] = useState<{ busy: boolean; msg: string }>({ busy: false, msg: '' })
   useEffect(() => { setDirectState({ busy: false, msg: '' }) }, [open, html])
+  // A popup-blocked print from inside the preview iframe prints on the app's
+  // paper, not the label's — that is how a 35×25 label ended up split over two
+  // stickers. Say it instead of printing a wrong label.
+  const [blocked, setBlocked] = useState(false)
   // Printing before the srcDoc frame loads prints a blank page (or the
   // previous preview); gate the button on this html actually loading.
   const [frameLoaded, setFrameLoaded] = useState(false)
@@ -65,13 +72,10 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
     const win = window.open(url, '_blank', 'width=520,height=420')
     if (!win) {
       URL.revokeObjectURL(url)
-      // Popup blocked: fall back to the iframe rather than not printing.
-      const frame = iframeRef.current
-      if (!frame?.contentWindow) return
-      frame.contentWindow.focus()
-      frame.contentWindow.print()
+      setBlocked(true)
       return
     }
+    setBlocked(false)
     let went = false
     const go = () => { if (went) return; went = true; win.focus(); win.print(); window.setTimeout(() => URL.revokeObjectURL(url), 60000) }
     win.addEventListener('load', () => window.setTimeout(go, 60), { once: true })
@@ -99,6 +103,12 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
         <DialogHeader>
           <DialogTitle className="truncate text-base">{title} — معاينة قبل الطباعة</DialogTitle>
         </DialogHeader>
+        {pageMm && <div className="shrink-0 rounded-xl bg-sky-100 px-3 py-2 text-xs font-black text-sky-950" dir="rtl">
+          صفحة الطباعة: {pageMm.w}×{pageMm.h} مم · في نافذة كروم لازم «Paper size» يظهر {pageMm.w}×{pageMm.h} مم، والهوامش «Default» مش «None»، والـScale ‏100% — غير كده متطبعش.
+        </div>}
+        {blocked && <div className="shrink-0 rounded-xl bg-red-100 px-3 py-2 text-xs font-black text-red-900" dir="rtl">
+          المتصفح منع نافذة الطباعة، ولو طبعنا من الإطار هنا هيطبع بمقاس التطبيق مش مقاس الملصق. اسمح بالنوافذ المنبثقة لهذا الموقع ودوس «طباعة الآن» تاني.
+        </div>}
         <div className="min-h-0 flex-1 overflow-hidden rounded-2xl border bg-muted/30">
           <iframe
             ref={iframeRef}

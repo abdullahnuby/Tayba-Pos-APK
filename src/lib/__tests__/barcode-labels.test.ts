@@ -24,6 +24,7 @@ import {
   countBarcodeLabels,
   isScannableBarcodeLabel,
   labelPrintHint,
+  rollLabelPageMm,
   LABEL_SIZES,
   activeLabelCalibration,
   defaultLabelCalibration,
@@ -93,7 +94,7 @@ describe('barcode label quantities', () => {
       // the 50×30 roll), with no printer margins added.
       const page = size.id === '50x30' ? { w: 30, h: 50 } : size
       expect(html).toContain(`@page{size:${page.w}mm ${page.h}mm;margin:0}`)
-      expect(html).toContain('html,body{margin:0;padding:0}')
+      expect(html).toContain('html,body{margin:0;padding:0;background:#fff')
       // Content box is the readable label, a hair smaller so rounding
       // cannot overflow onto a blank label between stickers.
       expect(html).toContain(`width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm)`)
@@ -109,7 +110,7 @@ describe('barcode label quantities', () => {
       // crop it; the Arabic text inside the label stays RTL.
       expect(html).toContain('<html dir="ltr" lang="ar">')
       expect(html).toContain('body{font-family:Arial;color:#111;direction:ltr}')
-      expect(html).toContain('.label{page:kayan-label;direction:rtl;')
+      expect(html).toContain('.label{direction:rtl;position:relative;display:flex;align-items:center;justify-content:center;page:kayan-label;')
       expect(html).toContain('margin:0 auto 0 0')
       // The hint must cover drivers that only offer USER/2x4 (XP-233B):
       // USER has to be defined as the label size in Portrait with gap
@@ -199,7 +200,7 @@ describe('in-app label calibration', () => {
     expect(html).toContain('rotate(90deg)')
     // Content box swaps back to the readable 50×30 inside the 30×50 page.
     expect(html).toContain('width:calc(50mm - 0.4mm);height:calc(30mm - 0.4mm)')
-    expect(html).toContain('left:calc(50% + 1.5mm);top:calc(50% + -1mm)')
+    expect(html).toContain('transform:translate(1.5mm,-1mm) rotate(90deg)')
     expect(html).toContain('padding:1mm 2mm')
     expect(html).toContain('.name{font-weight:800;font-size:7.2px')
     expect(html).toContain('.bars svg{width:100%;height:6mm')
@@ -291,6 +292,30 @@ describe('XP-233B 35×25 Easy Store default', () => {
     expect(html).toContain('بيجامة سحايل')
     // No duplicate digits inside the bars; code sits in the code+price line.
     expect(html).not.toContain('y="42"')
+  })
+  it('closes the page on 35×25 so nothing spills to a second sticker', () => {
+    const html = buildBarcodeLabelsHtml([item(1)], '35x25')
+    expect(html).toContain('@page{size:35mm 25mm;margin:0}')
+    // html/body pinned to the page size with overflow hidden: no scroll,
+    // no second page, no blank sticker between labels.
+    expect(html).toContain('@media print{html,body{width:35mm;max-width:35mm}}')
+    // Every label must be its own page: the label body is a plain flex box,
+    // not an absolutely positioned one. Chrome's paged layout dropped the
+    // first label of a multi-label job when the body was absolute.
+    expect(html).not.toContain('.label-inner{position:absolute')
+    expect(html).toContain('.label{direction:rtl;position:relative;display:flex;align-items:center;justify-content:center;')
+    expect(rollLabelPageMm('35x25')).toEqual({ w: 35, h: 25 })
+    expect(rollLabelPageMm('50x30')).toEqual({ w: 30, h: 50 })
+  })
+  it('tells Chrome to keep Margins on Default, because None drops the page size', () => {
+    const hint = labelPrintHint('35x25')
+    expect(hint).toContain('Default')
+    expect(hint).toContain('مش «None»')
+    // Chrome ignores @page size when margins are None and lays the label
+    // out centred on the driver paper — that is the split-across-two
+    // stickers bug from 2026-12-23.
+    expect(hint).toContain('يتجاهل مقاس الصفحة')
+    expect(hint).toContain('متطبعش')
   })
   it('migrates a saved 50×30 profile to the 35×25 preset', () => {
     const raw = JSON.stringify({ active: 'XP-233B 50x30', profiles: { 'XP-233B 50x30': { rotation: 90, widthMm: 30, heightMm: 50 } } })

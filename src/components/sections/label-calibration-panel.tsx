@@ -217,6 +217,9 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
         <p className="text-center text-[11px] font-bold text-muted-foreground">
           الصفحة المرسلة للطابعة {cal.widthMm}×{cal.heightMm} مم · المحتوى {contentW}×{contentH} مم · دوران {cal.rotation}° · مقياس المحتوى {Math.round(cal.contentScale * 100)}%
         </p>
+        <p className="text-center text-[11px] font-black text-sky-900">
+          فحص قبل الطباعة: على «مقاس حقيقي 1:1» قيس الملصق بالمسطرة على الشاشة — لازم يطلع {cal.widthMm} مم عرض و{cal.heightMm} مم طول بالمسطرة.
+        </p>
         <div className="flex flex-wrap justify-center gap-2">
           {[0, 90, 180, 270].map(deg => (
             <Button key={deg} type="button" size="sm" variant={cal.rotation === deg ? 'default' : 'outline'}
@@ -271,7 +274,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
     </div>
     <p className="text-[11px] font-bold leading-5 text-muted-foreground">
       ملصق الاختبار بيطبع بإطار عشان تعرف القص من مرة واحدة.
-      في نافذة كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل — من غير أي تعديل في الطابعة.
+      في نافذة كروم: المقاس لازم يظهر 35×25 مم، والهوامش «Default» مش «None» (‏«None» بيخلي كروم يتجاهل مقاس الصفحة ويوسّط الملصق على ورق الطابعة الكبير، وده اللي بيقسّمه على ملصقين)، والـScale ‏100% مش Fit to page، واقفل الترويسة والتذييل.
       الافتراضي XP-233B هو 35×25 (3.5×2.5) زي Easy Store من غير لف. لو طلع مقلوب اختر بريسيت «لو طالع مقلوب»، ولو صغير كبّر «مقياس المحتوى كله».
     </p>
   </div>
