@@ -109,7 +109,7 @@ describe('barcode label quantities', () => {
       // crop it; the Arabic text inside the label stays RTL.
       expect(html).toContain('<html dir="ltr" lang="ar">')
       expect(html).toContain('body{font-family:Arial;color:#111;direction:ltr}')
-      expect(html).toContain('.label{direction:rtl;')
+      expect(html).toContain('.label{page:kayan-label;direction:rtl;')
       expect(html).toContain('margin:0 auto 0 0')
       // The hint must cover drivers that only offer USER/2x4 (XP-233B):
       // USER has to be defined as the label size in Portrait with gap
@@ -119,7 +119,7 @@ describe('barcode label quantities', () => {
       expect(hint).toContain('100%')
       expect(hint).toContain('USER')
       // Calibration now lives in the app; no driver edit required.
-      expect(hint).toContain('مش لازم تعدّل في الطابعة')
+      expect(hint).toContain('طباعة مباشرة')
       expect(hint).toContain('تظبيط ملصق الباركود')
       expect(hint).toContain('ملصق اختبار')
     }
@@ -276,7 +276,7 @@ describe('XP-233B 35×25 Easy Store default', () => {
     expect(html).toContain('rotate(0deg) scale(1)')
     expect(html.match(/class="label"/g)).toHaveLength(1)
     expect(labelPrintHint('35x25')).toContain('35×25')
-    expect(labelPrintHint('35x25')).toContain('Easy Store')
+    expect(labelPrintHint('35x25')).toContain('طباعة مباشرة')
   })
   it('uses the Easy Store design: barcode, then code + price, then name', () => {
     const html = buildBarcodeLabelsHtml([item(1, { productName: 'بيجامة سحايل', barcode: '1003', sellPrice: 795, size: null, color: null })], '35x25')

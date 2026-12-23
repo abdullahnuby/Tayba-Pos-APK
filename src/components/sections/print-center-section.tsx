@@ -11,6 +11,7 @@ import { PrintPreviewDialog } from '@/components/print-preview-dialog'
 import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, defaultLabelCalibration, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, MAX_LABELS_PER_PRINT, mergeLabelCalibrationProfiles, parseLabelCalibrationProfiles, wholeLabelCopies, type BarcodeLabelItem, type LabelCalibration, type LabelCalibrationProfiles, type LabelSizeId } from '@/lib/barcode-labels'
 import { LabelCalibrationPanel } from '@/components/sections/label-calibration-panel'
 import { escapeHtml } from '@/lib/utils'
+import { printLabelsDirect } from '@/lib/label-direct-print'
 import { buildReceiptHtml } from '@/lib/receipt'
 
 type Variant = { id: string; sku: string; barcode?: string | null; size?: string | null; color?: string | null; sellPrice: number; quantity: number; productName: string }
@@ -36,7 +37,7 @@ export function PrintCenterSection() {
   const [search, setSearch] = useState('')
   const [reportFrom, setReportFrom] = useState(todayISO())
   const [reportTo, setReportTo] = useState(todayISO())
-  const [preview, setPreview] = useState<{ title: string; html: string; hint?: string } | null>(null)
+  const [preview, setPreview] = useState<{ title: string; html: string; hint?: string; labelItems?: BarcodeLabelItem[] } | null>(null)
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(new Set())
 
   const queryClient = useQueryClient()
@@ -99,6 +100,7 @@ export function PrintCenterSection() {
       title: labelMode === 'stock' ? `باركود كمية المخزون (${totalLabels} ملصق)` : `باركود وملصقات (${totalLabels})`,
       html: buildBarcodeLabelsHtml(labelItems, labelSize, calibration),
       hint: labelPrintHint(labelSize),
+      labelItems,
     })
   }
 
@@ -107,6 +109,7 @@ export function PrintCenterSection() {
     title: 'ملصق اختبار واحد — تظبيط الباركود',
     html: buildBarcodeLabelsHtml([{ ...calibrationSample, copies: 1 }], labelSize, calibration, { testPattern: true }),
     hint: labelPrintHint(labelSize),
+    labelItems: [{ ...calibrationSample, copies: 1 }],
   })
   const saveCalibration = async (profileName: string) => {
     setSavingCalibration(true); setCalibrationMessage('')
@@ -170,6 +173,6 @@ export function PrintCenterSection() {
       {!variants.length && !products.isLoading && <div className="py-8 text-center text-muted-foreground">لا توجد أصناف مطابقة للبحث.</div>}
     </CardContent></Card>}
 
-    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} onOpenChange={open=>!open&&setPreview(null)} />
+    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} onOpenChange={open=>!open&&setPreview(null)} onDirectPrint={preview?.labelItems && labelSize !== 'a4' ? () => printLabelsDirect(preview.labelItems!, labelSize, calibration.rotation === 180) : undefined} />
   </div>
 }
