@@ -7,6 +7,7 @@
  * the device and margins are not needed to sell.
  */
 import { scopeMatches, type OfflineScope } from './scope'
+import { barcodeCodesMatch, normalizeBarcodeCode } from '../barcode-scan'
 import {
   defaultStorage,
   readJson,
@@ -228,18 +229,24 @@ export class CatalogCache {
     this.storage.removeItem(CATALOG_CACHE_KEY)
   }
 
-  /** Exact barcode or SKU lookup (barcode scanner path). */
+  /** Barcode or SKU lookup (scanner path): canonical forms match, so a
+   *  UPC-A stored code is found by its EAN-13 label scan and Arabic-Indic
+   *  digits typed on an Arabic keyboard find the Latin code. Exact
+   *  barcode beats exact SKU beats canonical equivalents. */
   findByCode(code: string): { product: CachedProduct; variant: CachedVariant } | null {
-    const needle = String(code ?? '').trim()
+    const needle = normalizeBarcodeCode(code)
     if (!needle) return null
     const snapshot = this.load({ allowStale: true })
     if (!snapshot) return null
-    for (const product of snapshot.products) {
-      for (const variant of product.variants) {
-        if (variant.barcode === needle || variant.sku === needle) return { product, variant }
-      }
-    }
-    return null
+    const flat = snapshot.products.flatMap((product) =>
+      (product.variants ?? []).map((variant) => ({ product, variant })))
+    const exact = (value: string | null | undefined) =>
+      Boolean(value) && normalizeBarcodeCode(value).toLowerCase() === needle.toLowerCase()
+    return flat.find(({ variant }) => exact(variant.barcode))
+      ?? flat.find(({ variant }) => exact(variant.sku))
+      ?? flat.find(({ variant }) => barcodeCodesMatch(variant.barcode, needle))
+      ?? flat.find(({ variant }) => barcodeCodesMatch(variant.sku, needle))
+      ?? null
   }
 
   /** Sell-price snapshot for a variant, or null when not cached. */
@@ -247,25 +254,40 @@ export class CatalogCache {
     const snapshot = this.load({ allowStale: true })
     if (!snapshot) return null
     for (const product of snapshot.products) {
-      const variant = product.variants.find((v) => v.id === variantId)
+      const variant = (product.variants ?? []).find((v) => v.id === variantId)
       if (variant) return variant.sellPrice
     }
     return null
   }
 
-  /** Case-insensitive substring search over product name / SKU / barcode. */
+  /**
+   * Substring search over product name / category / SKU / barcode /
+   * size / color (the fields the print center searches online). A
+   * variant-level match narrows the product to the matching variants
+   * only, so an emergency sale searching "أحمر" or "XL" cannot pick
+   * the wrong size from a full variant list. Codes match canonically
+   * (Arabic digits, UPC/EAN form).
+   */
   search(query: string, limit = 50): CachedProduct[] {
     const q = String(query ?? '').trim().toLowerCase()
     const snapshot = this.load({ allowStale: true })
     if (!snapshot) return []
     if (!q) return snapshot.products.slice(0, limit)
+    const codeQ = normalizeBarcodeCode(query)
     const hits: CachedProduct[] = []
     for (const product of snapshot.products) {
+      const variants = product.variants ?? []
       const inProduct = product.name.toLowerCase().includes(q)
-      const inVariant = product.variants.some(
-        (v) => v.sku.toLowerCase().includes(q) || (v.barcode ?? '').includes(q),
-      )
-      if (inProduct || inVariant) hits.push(product)
+        || (product.categoryName ?? '').toLowerCase().includes(q)
+      const matching = variants.filter((v) =>
+        v.sku.toLowerCase().includes(q)
+        || (v.barcode ?? '').toLowerCase().includes(q)
+        || (v.size ?? '').toLowerCase() === q
+        || (v.color ?? '').toLowerCase().includes(q)
+        || (codeQ.length >= 4 && (barcodeCodesMatch(v.barcode, codeQ)
+          || barcodeCodesMatch(v.sku, codeQ))))
+      if (inProduct) hits.push(product)
+      else if (matching.length) hits.push({ ...product, variants: matching })
       if (hits.length >= limit) break
     }
     return hits

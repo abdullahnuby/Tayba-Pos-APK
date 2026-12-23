@@ -201,23 +201,38 @@ export async function returnPurchase(input:{userId:string;purchaseId:string;supp
   const payableFactor=Number(purchase.subtotal)>0?Number(purchase.total)/Number(purchase.subtotal):1
   const taxFactor=Number(purchase.subtotal)>0?Number(purchase.tax_amount||0)/Number(purchase.subtotal):0
   let total=0,taxTotal=0;const rows:{itemId:string;variantId:string;qty:number;cost:number;lineTotal:number}[]=[]
-  const merged=new Map<string,PurchaseReturnLine>()
-  for(const l of input.lines){const key=l.purchaseItemId||l.variantId;const old=merged.get(key);merged.set(key,old?{...old,quantity:old.quantity+l.quantity}:({...l}))}
-  for(const l of merged.values()){
+  // Allocate against the invoice's own lines (bought − already returned −
+  // allocated here): the same line addressed by purchaseItemId AND by
+  // variantId used to pass the per-line cap twice, and a variant return
+  // stopped at the first of several duplicate lines. Mirrors the server.
+  const purchaseItems=query<any>(db,'SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY rowid',[input.purchaseId])
+  const leftByItem=new Map<string,number>(purchaseItems.map((item:any)=>{
+    const already=query<{q:number}>(db,"SELECT COALESCE(SUM(quantity),0) q FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id=pri.purchase_return_id WHERE pr.purchase_id=? AND pri.purchase_item_id=? AND pr.status='completed'",[input.purchaseId,item.id])[0]?.q??0
+    return [item.id,Number(item.quantity)-Number(already)] as [string,number]
+  }))
+  for(const l of input.lines){
     if(!Number.isInteger(l.quantity)||l.quantity<=0)throw new Error('كمية مرتجع غير صحيحة')
-    const row=l.purchaseItemId
-      ? query<any>(db,'SELECT * FROM purchase_items WHERE id=? AND purchase_id=?',[l.purchaseItemId,input.purchaseId])[0]
-      : query<any>(db,'SELECT * FROM purchase_items WHERE purchase_id=? AND variant_id=? LIMIT 1',[input.purchaseId,l.variantId])[0]
-    if(!row)throw new Error('الصنف غير موجود في فاتورة الشراء')
-    const already=query<{q:number}>(db,"SELECT COALESCE(SUM(quantity),0) q FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id=pri.purchase_return_id WHERE pr.purchase_id=? AND pri.purchase_item_id=? AND pr.status='completed'",[input.purchaseId,row.id])[0]?.q??0
-    if(already+l.quantity>row.quantity)throw new Error('كمية المرتجع تتجاوز الكمية المشتراة')
-    const grossShare=Number(row.gross_unit_cost??row.unit_cost)*l.quantity
-    const lineTotal=Math.round(grossShare*payableFactor*100)/100
-    total+=lineTotal;taxTotal+=grossShare*taxFactor
-    rows.push({itemId:row.id,variantId:row.variant_id,qty:l.quantity,cost:Number(row.unit_cost),lineTotal})
+    const candidates=l.purchaseItemId
+      ? purchaseItems.filter((item:any)=>item.id===l.purchaseItemId&&(!l.variantId||item.variant_id===l.variantId))
+      : purchaseItems.filter((item:any)=>item.variant_id===l.variantId)
+    if(!candidates.length)throw new Error('الصنف غير موجود في فاتورة الشراء')
+    let remaining=l.quantity
+    for(const row of candidates){
+      if(remaining<=0)break
+      const left=leftByItem.get(row.id)||0
+      const take=Math.min(left,remaining)
+      if(take<=0)continue
+      leftByItem.set(row.id,left-take);remaining-=take
+      const grossShare=Number(row.gross_unit_cost??row.unit_cost)*take
+      const lineTotal=Math.round(grossShare*payableFactor*100)/100
+      total+=lineTotal;taxTotal+=grossShare*taxFactor
+      rows.push({itemId:row.id,variantId:row.variant_id,qty:take,cost:Number(row.unit_cost),lineTotal})
+    }
+    if(remaining>0)throw new Error('كمية المرتجع تتجاوز الكمية المشتراة')
   }
   total=Math.round(total*100)/100;taxTotal=Math.round(taxTotal*100)/100
-  for(const r of rows){ const stock=query<any>(db,'SELECT quantity FROM product_variants WHERE id=?',[r.variantId])[0]; if(!stock || Number(stock.quantity)<r.qty) throw new Error('المخزون الحالي لا يسمح بتنفيذ مرتجع الشراء بهذه الكمية') }
+  const decByVariant=new Map<string,number>();for(const r of rows)decByVariant.set(r.variantId,(decByVariant.get(r.variantId)||0)+r.qty)
+  for(const [variantId,qty] of decByVariant){ const stock=query<any>(db,'SELECT quantity FROM product_variants WHERE id=?',[variantId])[0]; if(!stock || Number(stock.quantity)<qty) throw new Error('المخزون الحالي لا يسمح بتنفيذ مرتجع الشراء بهذه الكمية') }
   const id=uuid(),no=nextNo(db,'PURCHASE_RETURN'),refund=input.refundMethod??'credit',noteText=`${input.notes??''}${input.idempotencyKey?` [idem:${input.idempotencyKey}]`:''}`.trim()||null
   if(!['credit','cash','card','transfer'].includes(refund)) throw new Error('طريقة رد غير صحيحة')
   const stillOwed=Math.max(0,Number(purchase.total)-Number(purchase.returned_amount||0)-Number(purchase.paid||0))

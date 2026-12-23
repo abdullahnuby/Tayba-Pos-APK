@@ -63,7 +63,10 @@ export function PwaInstallButton({ compact = false, className }: { compact?: boo
       setBusy(true)
       const outcome = await promptAppInstall()
       setBusy(false)
-      if (outcome === 'unavailable') setShowSteps(true)
+      // The native prompt is single-use: after a dismissal it is gone,
+      // so show the manual steps right away instead of leaving a button
+      // that silently changed meaning.
+      if (outcome === 'unavailable' || outcome === 'dismissed') setShowSteps(true)
       return
     }
     setShowSteps((value) => !value)

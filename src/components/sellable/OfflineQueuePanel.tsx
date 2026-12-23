@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CloudOff, RefreshCw, ShoppingBasket, Trash2, Wifi } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -12,6 +12,7 @@ import type { ConflictStrategy, QueuedSale } from '@/lib/offline/sale-queue'
 import { HonestNote, PanelCard, StateBadge } from './status-bits'
 import {
   catalogCache,
+  OFFLINE_CHANGED_EVENT,
   enqueueOfflineSale,
   formatAge,
   newOfflineSaleKey,
@@ -53,6 +54,17 @@ export function OfflineQueuePanel() {
   const [draftKey, setDraftKey] = useState(() => newOfflineSaleKey())
 
   const refresh = () => setQueue(saleQueue.list())
+  // Background sync (online event / periodic) changes queue state
+  // without this panel acting: keep the list as fresh as the stats.
+  useEffect(() => {
+    const onChange = () => setQueue(saleQueue.list())
+    window.addEventListener(OFFLINE_CHANGED_EVENT, onChange)
+    const interval = window.setInterval(onChange, 10_000)
+    return () => {
+      window.removeEventListener(OFFLINE_CHANGED_EVENT, onChange)
+      window.clearInterval(interval)
+    }
+  }, [])
   const results = useMemo(() => (query.trim().length >= 2 ? catalogCache.search(query, 20) : []), [query, status.catalog?.ageMs])
   const subtotal = lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0)
   // VAT terms primed with the catalog. The customer pays this total; the
@@ -104,6 +116,9 @@ export function OfflineQueuePanel() {
     try {
       const { deduped } = enqueueOfflineSale({
         idempotencyKey: draftKey,
+        // The branch whose catalog priced this sale, stamped now: sync
+        // must not re-home it to whatever branch is selected later.
+        branchId: catalogCache.load({ allowStale: true })?.scope?.branchId ?? null,
         paymentMethod: payment,
         paid: total,
         taxRate: tax.rate,
@@ -183,7 +198,7 @@ export function OfflineQueuePanel() {
       </div>
       <HonestNote>
         {serverMode
-          ? 'المزامنة مربوطة بالسيرفر: الفاتورة المعلقة بتتبعت بمفتاحها الثابت عند رجوع الشبكة، والسيرفر بيعيد حساب الأسعار ويرجع تعارض بدل خصم جزئي. نقطة البيع نفسها لسه ما بتحفظش أوفلاين تلقائيًا (فيه شغل صوت/عملاء جارٍ عليها)؛ البيع الطارئ تحت هو المسار الشغال دلوقتي.'
+          ? 'المزامنة مربوطة بالسيرفر: الفاتورة المعلقة بتتبعت بمفتاحها الثابت عند رجوع الشبكة، والسيرفر بيعيد حساب الأسعار ويرجع تعارض بدل خصم جزئي. نقطة البيع نفسها بتحفظ الفاتورة في الطابور تلقائيًا لو الشبكة قطعت وقت الدفع، والبيع الطارئ تحت مسار إضافي من كاش الكتالوج.'
           : 'في الوضع المحلي البيانات على الجهاز أصلًا؛ طابور المزامنة يخص وضع السيرفر.'}
       </HonestNote>
 

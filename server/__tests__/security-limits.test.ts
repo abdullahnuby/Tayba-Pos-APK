@@ -211,17 +211,24 @@ describe('IP rate limits', () => {
   }, 60000)
 
   it('InstaPay proof submissions are capped per IP', async () => {
+    // A trial shop submits proofs; the setup shop is legacy (no expiry)
+    // and is refused at submit since scenario-4.
+    const signup = await call('POST', '/api/auth/signup', {
+      organizationName: 'محل حدود الدفع', username: 'payowner', pin: '135791',
+      password: 'KayanPay2026', name: 'صاحب المحل', slug: 'limits-pay-store',
+    }, { ip: '10.6.0.2' })
+    expect(signup.status).toBe(201)
     const ip = '10.6.0.1'
     for (let i = 0; i < 10; i++) {
       const res = await call('POST', '/api/billing/instapay', {
         planCode: 'basic', months: 1, proofReference: `TXN-LIMIT-${i}`,
         senderName: 'المالك',
-      }, { cookie: adminCookie, ip })
+      }, { cookie: signup.cookie, ip })
       expect(res.status).toBe(201)
     }
     const eleventh = await call('POST', '/api/billing/instapay', {
       planCode: 'basic', months: 1, proofReference: 'TXN-LIMIT-X', senderName: 'المالك',
-    }, { cookie: adminCookie, ip })
+    }, { cookie: signup.cookie, ip })
     expect(eleventh.status).toBe(429)
   }, 60000)
 })

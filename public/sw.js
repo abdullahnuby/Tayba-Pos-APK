@@ -76,13 +76,30 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') void self.skipWaiting()
 })
 
+// Only the POS shell itself may be cached as /index.html. A navigation
+// to a file (/sw.js, /manifest.webmanifest, /precache-manifest.json) or
+// to a shop storefront (/shop/<slug>, /store/<slug>) used to overwrite
+// the cached shell with that response — the next offline reopen then
+// served JSON/JS/shop HTML instead of the POS.
+function isShellNavigation(url) {
+  if (url.pathname.startsWith('/shop/') || url.pathname.startsWith('/store/')) return false
+  if (url.pathname === '/' || url.pathname === '/index.html') return true
+  // App routes have no file extension; files do.
+  return !/\.[a-z0-9]+$/i.test(url.pathname)
+}
+
 async function networkFirstNavigation(request) {
   const cache = await caches.open(SHELL_CACHE)
+  const url = new URL(request.url)
   try {
     const response = await fetch(request)
-    if (response && response.ok) void cache.put('/index.html', response.clone())
+    const type = response.headers.get('content-type') || ''
+    if (response && response.ok && isShellNavigation(url) && type.includes('text/html')) {
+      void cache.put('/index.html', response.clone())
+    }
     return response
   } catch {
+    if (!isShellNavigation(url)) throw new Error('offline file navigation')
     const cached = (await cache.match('/index.html')) || (await cache.match('/'))
     if (cached) return cached
     throw new Error('offline and no cached shell')

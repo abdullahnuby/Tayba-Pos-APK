@@ -86,7 +86,7 @@ describe('checkout validation', () => {
     expect(validateCheckout({ ...base, lines: [] }, settings)).toContain('السلة')
     expect(validateCheckout({ ...base, phone: '123' }, settings)).toContain('موبايل')
     expect(validateCheckout({ ...base, address: ' ' }, settings)).toContain('عنوان')
-    expect(validateCheckout({ ...base, fulfillment: 'pickup', address: '' }, settings)).toBeNull()
+    expect(validateCheckout({ ...base, fulfillment: 'pickup', address: '', pickupBranchKey: 'branch-key' }, settings)).toBeNull()
   })
   it('respects disabled store / fulfillment switches', () => {
     expect(validateCheckout(base, parseOnlineStoreSettings({ onlineStoreEnabled: 'false' }))).toContain('مقفول')
@@ -149,7 +149,7 @@ describe('cart reconcile + arabic search', () => {
   it('rejects landlines and fake numbers at checkout', () => {
     const settings = parseOnlineStoreSettings({})
     const base = {
-      name: 'سارة', fulfillment: 'pickup' as const,
+      name: 'سارة', fulfillment: 'pickup' as const, pickupBranchKey: 'branch-key',
       lines: [{ variantId: 'v1', quantity: 1, unitPrice: 100 }],
     }
     expect(validateCheckout({ ...base, phone: '0951234567' }, settings)).toContain('موبايل')

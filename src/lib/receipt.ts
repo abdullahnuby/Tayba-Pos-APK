@@ -12,6 +12,8 @@ export interface ReceiptSale {
   total: number
   paid: number
   change?: number
+  /** Returns recorded after the sale; a reprint must net them. */
+  returnedAmount?: number
   paymentMethod?: string
   payments?: Array<{ method: string; amount: number }>
   customer?: { name?: string | null } | null
@@ -20,6 +22,9 @@ export interface ReceiptSale {
     quantity: number
     unitPrice?: number
     total: number
+    unit?: string | null
+    unit_factor?: number | null
+    factor?: number | null
     product_name?: string
     sku?: string
     variant?: {
@@ -50,14 +55,30 @@ export function buildReceiptHtml(sale: ReceiptSale, store: ReceiptStore, paper: 
   const total = Number(sale.total || 0)
   const paid = Number(sale.paid || 0)
   const change = Number(sale.change ?? Math.max(0, paid - total))
-  const remaining = Math.max(0, total - paid)
+  const returned = Math.max(0, Number(sale.returnedAmount || 0))
+  // Reprint after a partial return: the customer owes total - returns
+  // - paid, not the original total - paid.
+  const remaining = Math.max(0, total - returned - paid)
+  const UNIT_LABELS: Record<string, string> = {
+    dozen: 'دستة', half_dozen: 'نصف دستة', quarter_dozen: 'ربع دستة',
+  }
   const rows = (sale.items || []).map(item => {
     const name = item.product_name || item.variant?.product?.name || 'صنف'
     const meta = [item.sku || item.variant?.sku, item.variant?.size, item.variant?.color]
       .filter(Boolean).join(' · ')
+    // A dozen line is stored as 12 pieces at a per-piece price; the
+    // customer bought 1 dozen and the receipt must say so.
+    const factor = Math.max(1, Math.trunc(Number(item.unit_factor ?? item.factor) || 1))
+    const packs = factor > 1 && item.quantity % factor === 0 ? item.quantity / factor : null
+    const qtyLabel = packs != null
+      ? `${packs} ${UNIT_LABELS[item.unit || ''] || 'عبوة'} (${item.quantity} قطعة)`
+      : String(item.quantity)
+    const unitPrice = packs != null
+      ? item.total / packs
+      : Number(item.unitPrice ?? (item.quantity ? item.total / item.quantity : 0))
     return `<tr><td>${escapeHtml(name)}${meta ? `<div class="muted">${escapeHtml(meta)}</div>` : ''}</td>`
-      + `<td>${item.quantity}</td>`
-      + (paper === 'a4' ? `<td>${formatEGP(Number(item.unitPrice ?? (item.quantity ? item.total / item.quantity : 0)))} ج.م</td>` : '')
+      + `<td>${escapeHtml(qtyLabel)}</td>`
+      + (paper === 'a4' ? `<td>${formatEGP(unitPrice)} ج.م</td>` : '')
       + `<td>${formatEGP(item.total)} ج.م</td></tr>`
   }).join('')
   const paymentRows = (sale.payments?.length
@@ -74,6 +95,7 @@ export function buildReceiptHtml(sale: ReceiptSale, store: ReceiptStore, paper: 
       ? `<div class="row"><span>ضريبة القيمة المضافة${sale.taxRate ? ` ${sale.taxRate}%` : ''}${sale.taxInclusive ? ' (شاملة في السعر)' : ''}</span><b>${sale.taxInclusive ? '' : '+ '}${formatEGP(taxAmount)} ج.م</b></div>`
       : '',
     `<div class="row grand"><span>الإجمالي</span><b>${formatEGP(total)} ج.م</b></div>`,
+    returned > 0 ? `<div class="row"><span>مرتجعات</span><b>- ${formatEGP(returned)} ج.م</b></div>` : '',
     paymentRows,
     `<div class="row"><span>إجمالي المدفوع</span><b>${formatEGP(paid)} ج.م</b></div>`,
     change > 0 ? `<div class="row"><span>الباقي للعميل</span><b>${formatEGP(change)} ج.م</b></div>` : '',
@@ -94,15 +116,15 @@ export function buildReceiptHtml(sale: ReceiptSale, store: ReceiptStore, paper: 
     + `body{font-family:Arial,sans-serif;margin:0;padding:${paper === 'a4' ? '24px' : '12px'};color:#111}`
     + `.sheet{max-width:${paper === 'a4' ? '780px' : '420px'};margin:auto}`
     + `.head{text-align:center;border-bottom:1px dashed #777;padding-bottom:12px}`
-    + `.title{font-size:${paper === 'a4' ? '26px' : '22px'};font-weight:800}`
+    + `.title{font-size:${paper === 'a4' ? '26px' : '22px'};font-weight:800;overflow-wrap:anywhere}`
     + `.meta{font-size:11px;color:#555;margin-top:3px}`
     + `table{width:100%;border-collapse:collapse;margin-top:14px}`
-    + `th,td{padding:7px;border-bottom:1px solid #eee;text-align:right;font-size:12px}`
+    + `th,td{padding:7px;border-bottom:1px solid #eee;text-align:right;font-size:12px;overflow-wrap:anywhere}`
     + `.muted{font-size:9px;color:#777}`
     + `.totals{margin-top:14px${paper === 'a4' ? ';margin-right:auto;width:320px' : ''}}`
-    + `.row{display:flex;justify-content:space-between;padding:4px 0;font-size:13px}`
+    + `.row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;font-size:13px;overflow-wrap:anywhere}.row b{white-space:nowrap}`
     + `.grand{border-top:1px solid #222;margin-top:6px;padding-top:8px;font-weight:800;font-size:16px}`
-    + `.foot{text-align:center;margin-top:16px;font-size:11px;color:#555}`
+    + `.foot{text-align:center;margin-top:16px;font-size:11px;color:#555;white-space:pre-line;overflow-wrap:anywhere}`
     + `@media print{${page}body{padding:0}.sheet{max-width:none}}`
     + `</style></head><body><div class="sheet">`
     + `<div class="head"><div class="title">${escapeHtml(storeName)}</div>${headMeta}`

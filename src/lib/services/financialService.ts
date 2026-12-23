@@ -122,9 +122,11 @@ export async function generateDueRecurringExpenses(userId: string) {
 }
 
 export async function setBudget(userId: string, input: { periodMonth: string; category: string; plannedAmount: number; note?: string }) {
-  if (!/^\d{4}-\d{2}$/.test(input.periodMonth)) throw new Error('صيغة الشهر غير صحيحة (YYYY-MM)')
+  const monthNum = Number(String(input.periodMonth).slice(5, 7))
+  if (!/^\d{4}-\d{2}$/.test(input.periodMonth) || monthNum < 1 || monthNum > 12)
+    throw new Error('صيغة الشهر غير صحيحة (YYYY-MM)')
   if (!input.category.trim()) throw new Error('التصنيف مطلوب')
-  if (input.plannedAmount < 0) throw new Error('القيمة غير صحيحة')
+  if (!Number.isFinite(input.plannedAmount) || input.plannedAmount < 0) throw new Error('القيمة غير صحيحة')
   return withTransaction(db => {
     const existing = query<{ id: string }>(db, 'SELECT id FROM budgets WHERE period_month=? AND category=?', [input.periodMonth, input.category.trim()])
     const id = existing[0]?.id || uuid()

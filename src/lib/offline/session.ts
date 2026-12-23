@@ -72,6 +72,13 @@ export function loadOfflineSession(
   const snapshot = readJson<OfflineSessionSnapshot>(storage, OFFLINE_SESSION_KEY)
   if (!snapshot || snapshot.version !== 1 || !snapshot.user?.id) return null
   if (snapshot.user.mustChangeCredential) return null
+  // Future-dated snapshot (clock skew at save time) would outlive its
+  // 7-day TTL by the skew amount; refuse beyond a small tolerance.
+  const savedAt = Date.parse(snapshot.savedAt)
+  if (!Number.isFinite(savedAt) || savedAt - now() > 5 * 60_000) {
+    storage.removeItem(OFFLINE_SESSION_KEY)
+    return null
+  }
   const expires = Date.parse(snapshot.expiresAt)
   if (!Number.isFinite(expires) || now() >= expires) {
     storage.removeItem(OFFLINE_SESSION_KEY)
@@ -109,6 +116,12 @@ export function loadOfflineShift(
   if (!snapshot || snapshot.version !== 1 || !snapshot.shift) return null
   if (snapshot.scope?.userId !== scope.userId) return null
   if (scope.organizationId && snapshot.scope?.organizationId !== scope.organizationId) return null
+  // A shift belongs to one branch: serving branch B's open shift while
+  // selling in branch A queues sales the server rejects (shift not in
+  // this branch). Unknown branch on either side stays permissive.
+  const shiftBranch = (snapshot.shift as { branchId?: string | null }).branchId
+    ?? snapshot.scope?.branchId
+  if (scope.branchId && shiftBranch && shiftBranch !== scope.branchId) return null
   if (snapshot.shift.status !== 'open') return null
   return snapshot.shift
 }

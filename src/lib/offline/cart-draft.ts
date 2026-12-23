@@ -61,6 +61,12 @@ function sanitizeLine(raw: unknown): CartDraftLine | null {
   const quantity = Math.floor(Number(line.quantity))
   const factor = Math.max(1, Math.trunc(Number(line.factor) || 1))
   if (!variantId || !Number.isFinite(price) || price < 0 || quantity < 1) return null
+  const max = Math.max(0, Math.floor(Number(line.max) || 0))
+  // Stock at save time bounds the restored packs: a draft for 5 dozen
+  // with 24 pieces in stock must not resurrect as a 60-piece cart.
+  const clampedQuantity = max > 0
+    ? Math.min(quantity, Math.max(1, Math.floor(max / factor)))
+    : quantity
   return {
     variantId,
     name: String(line.name ?? ''),
@@ -68,8 +74,8 @@ function sanitizeLine(raw: unknown): CartDraftLine | null {
     size: line.size == null ? null : String(line.size),
     color: line.color == null ? null : String(line.color),
     price,
-    quantity,
-    max: Math.max(0, Math.floor(Number(line.max) || 0)),
+    quantity: clampedQuantity,
+    max,
     unit: String(line.unit || 'piece'),
     factor,
     ...(line.packLabel ? { packLabel: String(line.packLabel) } : {}),
@@ -86,17 +92,22 @@ export function loadCartDraft(
   if (!draft || draft.version !== 1 || !Array.isArray(draft.cart)) return null
   const savedAt = Date.parse(draft.savedAt)
   const now = (options.now ?? Date.now)()
-  if (!Number.isFinite(savedAt) || now - savedAt > CART_DRAFT_TTL_MS) {
+  // Future-dated (device clock was ahead at save time): the TTL check
+  // alone would keep it alive until real time catches up — days of
+  // stale prices. Small skew is tolerated, beyond that it is dropped.
+  if (!Number.isFinite(savedAt) || savedAt - now > 5 * 60_000
+    || now - savedAt > CART_DRAFT_TTL_MS) {
     storage.removeItem(cartDraftKey(scope))
     return null
   }
   const cart = draft.cart.map(sanitizeLine).filter((l): l is CartDraftLine => l !== null).slice(0, 200)
   if (!cart.length) return null
+  const subtotal = cart.reduce((sum, l) => sum + l.price * l.quantity, 0)
   return {
     version: 1,
     savedAt: draft.savedAt,
     cart,
-    discount: Math.max(0, Number(draft.discount) || 0),
+    discount: Math.min(subtotal, Math.max(0, Number(draft.discount) || 0)),
     customerId: String(draft.customerId ?? ''),
     pickedCustomer: draft.pickedCustomer && draft.pickedCustomer.id
       ? {

@@ -18,13 +18,13 @@ export const PRODUCT_EXCEL_HEADERS = [
   'اسم المنتج', 'التصنيف', 'الماركة', 'SKU', 'الباركود', 'المقاس', 'اللون', 'الخامة',
   'سعر التكلفة', 'سعر البيع', 'الكمية', 'حد التنبيه', 'إعادة الطلب', 'الوحدة الأساسية',
   'وحدة الشراء', 'معامل الشراء', 'وحدة البيع', 'معامل البيع', 'سعر ربع الدستة',
-  'سعر نصف الدستة', 'سعر الدستة',
+  'سعر نصف الدستة', 'سعر الدستة', 'ظاهر في المتجر', 'رابط الصورة',
 ]
 export const PRODUCT_EXCEL_KEYS = [
   'productName', 'categoryName', 'brandName', 'sku', 'barcode', 'size', 'color',
   'material', 'costPrice', 'sellPrice', 'quantity', 'minQuantity', 'reorderQty',
   'baseUnit', 'purchaseUnit', 'purchaseUnitFactor', 'saleUnit', 'saleUnitFactor',
-  'quarterDozenPrice', 'halfDozenPrice', 'dozenPrice',
+  'quarterDozenPrice', 'halfDozenPrice', 'dozenPrice', 'onlineVisible', 'image',
 ] as const
 export type ProductExcelKey = typeof PRODUCT_EXCEL_KEYS[number]
 export type ProductExcelRow = Record<ProductExcelKey, any>
@@ -35,6 +35,7 @@ export const emptyProductExcelRow = (): ProductExcelRow => ({
   minQuantity: 5, reorderQty: 10, baseUnit: 'piece', purchaseUnit: 'piece',
   purchaseUnitFactor: 1, saleUnit: 'piece', saleUnitFactor: 1,
   quarterDozenPrice: null, halfDozenPrice: null, dozenPrice: null,
+  onlineVisible: '', image: '',
 })
 
 const NUMERIC_KEYS = new Set<ProductExcelKey>([

@@ -365,7 +365,7 @@ const COLUMN_SPECS: Record<BackupTable, string> = {
   supplier_ledger: 'id:uuid! supplier_id:uuid! entry_type:text! reference_type:text reference_id:uuid debit:numeric! credit:numeric! note:text created_at:timestamptz! organization_id:uuid',
   cash_ledger: 'id:uuid! branch_id:uuid register_session_id:uuid user_id:uuid entry_type:text! reference_type:text reference_id:uuid amount_in:numeric! amount_out:numeric! note:text idempotency_key:text created_at:timestamptz! organization_id:uuid account:text!',
   stock_movements: 'id:uuid! branch_id:uuid! variant_id:uuid! type:text! quantity:integer! reference_type:text reference_id:uuid user_id:uuid created_at:timestamptz! organization_id:uuid!',
-  expenses: 'id:uuid! branch_id:uuid category:text! amount:numeric! note:text user_id:uuid register_session_id:uuid created_at:timestamptz! legacy_date:text expense_type:text recurring_expense_id:uuid period_month:text organization_id:uuid payment_method:text!',
+  expenses: 'id:uuid! branch_id:uuid category:text! amount:numeric! note:text user_id:uuid register_session_id:uuid created_at:timestamptz! legacy_date:text expense_type:text recurring_expense_id:uuid period_month:text organization_id:uuid payment_method:text! idempotency_key:text',
   budgets: 'id:uuid! branch_id:uuid period_month:text! category:text! planned_amount:numeric! note:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid',
   owner_transactions: 'id:uuid! branch_id:uuid type:text! amount:numeric! legacy_date:text note:text user_id:uuid created_at:timestamptz! organization_id:uuid payment_method:text!',
   customer_requests: 'id:uuid! branch_id:uuid! user_id:uuid customer_id:uuid query:text! size:text color:text bought_alternative:boolean! status:text! created_at:timestamptz! updated_at:timestamptz! organization_id:uuid customer_name:text customer_phone:text closed_at:timestamptz closed_by:uuid',
@@ -588,8 +588,12 @@ function validateBackupTables(
           throw new RestoreError(`عمود غير مسموح ${table}.${key} — النسخة مرفوضة`)
       }
       if (opts.exactColumns) {
+        // NOT NULL columns must be present. A missing NULLABLE column is
+        // an older signed backup from before that column joined the
+        // allowlist (e.g. expenses.idempotency_key) — it restores as
+        // NULL/default instead of refusing a genuine Drive backup.
         for (const col of COLUMNS.get(table)!) {
-          if (!(col.name in row))
+          if (col.notNull && !(col.name in row))
             throw new RestoreError(`عمود ${table}.${col.name} ناقص — النسخة جزئية ومرفوضة`)
         }
       }
@@ -794,6 +798,11 @@ async function ensureOnlineOrderTaxColumns(db: Db): Promise<void> {
   await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_rate numeric')
   await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_amount numeric NOT NULL DEFAULT 0')
   await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_inclusive boolean NOT NULL DEFAULT false')
+  // Migration 0019: without the expense idempotency key in the backup, a
+  // client retry after restore double-posted the expense + treasury out.
+  await db.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS idempotency_key text')
+  await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_expenses_org_idempotency
+    ON expenses(organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL`)
 }
 
 async function exportShopDataTx(db: Db, organizationId: string) {

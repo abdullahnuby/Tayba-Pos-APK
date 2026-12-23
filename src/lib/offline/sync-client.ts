@@ -94,87 +94,111 @@ export class SaleSyncClient {
   async syncOnce(): Promise<SyncSummary> {
     const summary = emptySummary()
     if (this.inFlight) return { ...summary, skipped: true }
-    let due: QueuedSale[] = []
-    let keys: string[] = []
     this.inFlight = true
     try {
-      due = this.queue.dueForSync(this.batchSize)
+      const due = this.queue.dueForSync(this.batchSize)
       if (due.length === 0) return summary
       summary.attempted = due.length
-      keys = due.map((s) => s.idempotencyKey)
-      // A storage failure here must not kill sync (or wedge inFlight):
-      // the queue keeps state in memory and the idempotency keys make
-      // sending anyway safe.
-      try { this.queue.markSyncing(keys) } catch { /* send anyway */ }
-      const response = await this.postBatch(due)
-      if (response.status === 401 || response.status === 403) {
-        // Retryable with backoff: after re-login the next periodic sync
-        // picks these up on its own — never parked terminally.
-        for (const key of keys) {
-          this.queue.markFailed(key, `auth rejected (HTTP ${response.status}) — سجّل دخولك تاني والمزامنة هتكمل`)
-        }
-        summary.deferred = keys.length
-        summary.error = `auth rejected (HTTP ${response.status})`
-        return summary
-      }
-      if (!response.ok) {
-        // 5xx / 429 / anything else: whole batch retries with backoff.
-        for (const key of keys) this.queue.markFailed(key, `HTTP ${response.status}`)
-        summary.deferred = keys.length
-        summary.error = `HTTP ${response.status}`
-        return summary
-      }
-
-      const body = (await response.json().catch(() => null)) as {
-        results?: SalesBatchResult[]
-      } | null
-      const results = new Map((body?.results ?? []).map((r) => [r.idempotencyKey, r]))
-
-      for (const sale of due) {
-        const result = results.get(sale.idempotencyKey)
-        if (!result) {
-          // Server did not mention this sale: unknown outcome, retry later.
-          // Idempotency key makes the retry safe either way.
-          this.queue.markFailed(sale.idempotencyKey, 'missing result in batch response')
-          summary.deferred++
-          continue
-        }
-        switch (result.status) {
-          case 'applied':
-            this.queue.markSynced(sale.idempotencyKey, result.serverSaleId ?? null)
-            summary.applied++
-            break
-          case 'duplicate':
-            this.queue.markSynced(sale.idempotencyKey, result.serverSaleId ?? null)
-            summary.duplicates++
-            break
-          case 'conflict':
-            this.queue.markConflict(sale.idempotencyKey, result.conflicts ?? [])
-            summary.conflicts++
-            break
-          case 'rejected':
-            this.queue.markFailed(sale.idempotencyKey, result.error ?? 'rejected by server', {
-              retryable: result.retryable ?? false,
-            })
-            summary.rejected++
-            break
-          default:
-            this.queue.markFailed(
-              sale.idempotencyKey,
-              `unknown result status: ${String(result.status)}`,
-            )
-            summary.deferred++
-        }
-      }
-      return summary
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      for (const key of keys) this.queue.markFailed(key, message)
-      summary.deferred = keys.length
-      summary.error = message
+      await this.processBatch(due, summary)
       return summary
     } finally {
       this.inFlight = false
+    }
+  }
+
+  private async processBatch(due: QueuedSale[], summary: SyncSummary): Promise<void> {
+    const keys = due.map((s) => s.idempotencyKey)
+    // A storage failure here must not kill sync (or wedge inFlight):
+    // the queue keeps state in memory and the idempotency keys make
+    // sending anyway safe.
+    try { this.queue.markSyncing(keys) } catch { /* send anyway */ }
+    let response: Response
+    try {
+      response = await this.postBatch(due)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      for (const key of keys) this.queue.markFailed(key, message)
+      summary.deferred += keys.length
+      summary.error = message
+      return
+    }
+    if (response.status === 413 && due.length > 1) {
+      // Oversized batch (many sales x many lines): retrying it whole
+      // would 413 forever and block every sale behind it. Split and
+      // send the halves; idempotency keys make this safe.
+      const mid = Math.ceil(due.length / 2)
+      await this.processBatch(due.slice(0, mid), summary)
+      await this.processBatch(due.slice(mid), summary)
+      return
+    }
+    if (response.status === 401 || response.status === 403) {
+      // Short fixed retry: the fix is re-login, after which the next
+      // periodic sync must pick these up in seconds — exponential
+      // backoff parked them for minutes past a successful re-login.
+      for (const key of keys) {
+        this.queue.markFailed(
+          key,
+          `auth rejected (HTTP ${response.status}) — سجّل دخولك تاني والمزامنة هتكمل`,
+          { retryDelayMs: 10_000 },
+        )
+      }
+      summary.deferred += keys.length
+      summary.error = `auth rejected (HTTP ${response.status})`
+      return
+    }
+    if (!response.ok) {
+      // 5xx / 429 / anything else: whole batch retries with backoff.
+      // A single sale that alone exceeds the body limit can never sync:
+      // park it terminally instead of looping on 413.
+      const terminal = response.status === 413
+      for (const key of keys) {
+        this.queue.markFailed(key, `HTTP ${response.status}`, { retryable: !terminal })
+      }
+      summary.deferred += keys.length
+      summary.error = `HTTP ${response.status}`
+      return
+    }
+
+    const body = (await response.json().catch(() => null)) as {
+      results?: SalesBatchResult[]
+    } | null
+    const results = new Map((body?.results ?? []).map((r) => [r.idempotencyKey, r]))
+
+    for (const sale of due) {
+      const result = results.get(sale.idempotencyKey)
+      if (!result) {
+        // Server did not mention this sale: unknown outcome, retry later.
+        // Idempotency key makes the retry safe either way.
+        this.queue.markFailed(sale.idempotencyKey, 'missing result in batch response')
+        summary.deferred++
+        continue
+      }
+      switch (result.status) {
+        case 'applied':
+          this.queue.markSynced(sale.idempotencyKey, result.serverSaleId ?? null)
+          summary.applied++
+          break
+        case 'duplicate':
+          this.queue.markSynced(sale.idempotencyKey, result.serverSaleId ?? null)
+          summary.duplicates++
+          break
+        case 'conflict':
+          this.queue.markConflict(sale.idempotencyKey, result.conflicts ?? [])
+          summary.conflicts++
+          break
+        case 'rejected':
+          this.queue.markFailed(sale.idempotencyKey, result.error ?? 'rejected by server', {
+            retryable: result.retryable ?? false,
+          })
+          summary.rejected++
+          break
+        default:
+          this.queue.markFailed(
+            sale.idempotencyKey,
+            `unknown result status: ${String(result.status)}`,
+          )
+          summary.deferred++
+      }
     }
   }
 
@@ -193,9 +217,9 @@ export class SaleSyncClient {
           deviceId: this.deviceId,
           sentAt: new Date(this.now()).toISOString(),
           sales: due.map((sale) => ({
+            ...sale.payload,
             idempotencyKey: sale.idempotencyKey,
             payloadHash: sale.payloadHash,
-            ...sale.payload,
           })),
         }),
       })

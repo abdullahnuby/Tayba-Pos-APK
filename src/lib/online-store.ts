@@ -205,7 +205,9 @@ export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSett
     if (!String(input.address ?? '').trim()) return 'اكتب عنوان التوصيل'
   } else if (!settings.pickupEnabled) {
     return 'الاستلام من المحل غير متاح حاليًا، اختر التوصيل'
-  } else if (input.pickupBranchKey !== undefined && !input.pickupBranchKey) {
+  } else if (!input.pickupBranchKey) {
+    // The server refuses pickup without its branch; mirror it here even
+    // when the caller omitted the key entirely (scenario4).
     return 'اختر فرع الاستلام من المحل'
   }
   return null
@@ -215,8 +217,14 @@ export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSett
 export function whatsappLink(raw: string, text?: string): string | null {
   let d = toLatinDigits(raw).replace(/\D/g, '')
   if (d.startsWith('00')) d = d.slice(2)
-  if (d.startsWith('0') && d.length === 11) d = '20' + d.slice(1)
-  if (d.length < 10 || d.length > 15) return null
+  // Egyptian mobile in local form; a landline (02…) or a short/fake
+  // mobile must not become a dead wa.me link (scenario4).
+  if (d.startsWith('0')) {
+    if (!/^01[0125]\d{8}$/.test(d)) return null
+    d = '20' + d.slice(1)
+  }
+  if (d.length < 11 || d.length > 15) return null
+  if (d.startsWith('20') && !/^201[0125]\d{8}$/.test(d)) return null
   return `https://wa.me/${d}${text ? `?text=${encodeURIComponent(text)}` : ''}`
 }
 
@@ -238,20 +246,26 @@ export interface OrderWhatsappInput {
  *  there without opening the dashboard first. */
 export function orderWhatsappText(input: OrderWhatsappInput): string {
   const money = (n: number) => `${Math.round(n * 100) / 100} ج.م`
+  // Every interpolated field is one clean line: an embedded newline in a
+  // product/customer/notes field must not forge extra order lines
+  // («الإجمالي: 1») in the shop's WhatsApp (scenario4).
+  const line = (v: unknown) => String(v ?? '')
+    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ').trim()
   const parts = [
-    `طلب جديد من المتجر الإلكتروني رقم ${input.orderNo}`,
+    `طلب جديد من المتجر الإلكتروني رقم ${line(input.orderNo)}`,
     ...input.lines.map(l =>
-      `- ${l.name}${l.variant ? ` (${l.variant})` : ''} × ${l.quantity} = ${money(l.unitPrice * l.quantity)}`),
+      `- ${line(l.name)}${l.variant ? ` (${line(l.variant)})` : ''} × ${l.quantity} = ${money(l.unitPrice * l.quantity)}`),
     input.deliveryFeeUnknown
       ? `إجمالي المنتجات: ${money(input.total)} عند الاستلام، والتوصيل يُحسب عند التأكيد`
       : `الإجمالي: ${money(input.total)} عند الاستلام`,
-    `الاسم: ${input.customerName}`,
-    `التليفون: ${input.customerPhone}`,
+    `الاسم: ${line(input.customerName)}`,
+    `التليفون: ${line(input.customerPhone)}`,
     input.fulfillment === 'delivery'
-      ? `توصيل: ${[input.city, input.address].filter(Boolean).join(' — ')}`
+      ? `توصيل: ${[line(input.city), line(input.address)].filter(Boolean).join(' — ')}`
       : 'استلام من المحل',
   ]
-  if (input.notes?.trim()) parts.push(`ملاحظات: ${input.notes.trim()}`)
+  if (line(input.notes)) parts.push(`ملاحظات: ${line(input.notes)}`)
   return parts.join('\n')
 }
 

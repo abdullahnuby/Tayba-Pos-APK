@@ -702,9 +702,10 @@ export function whatsappSegment(
 }
 
 export function renderWhatsappTemplate(template: string, customer: SegmentCustomer, storeName: string): string {
+  // Single pass: a customer literally named «{store}» must not have the
+  // store name substituted into their own name (scenario4).
   return String(template || '')
-    .replaceAll('{name}', customer.name)
-    .replaceAll('{store}', storeName)
+    .replace(/\{name\}|\{store\}/g, m => m === '{name}' ? customer.name : storeName)
     .trim()
 }
 

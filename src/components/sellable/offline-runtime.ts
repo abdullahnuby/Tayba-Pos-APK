@@ -146,6 +146,8 @@ export function enqueueOfflineSale(input: OfflineSaleInput & { idempotencyKey: s
   return result
 }
 
+let primeSeq = 0
+
 export async function primeCatalogCache(force = false): Promise<{ ok: boolean; productCount?: number; variantCount?: number; error?: string }> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return { ok: false, error: 'غير متصل' }
   const age = catalogCache.ageMs()
@@ -153,12 +155,18 @@ export async function primeCatalogCache(force = false): Promise<{ ok: boolean; p
     const snap = catalogCache.load({ allowStale: true })
     return { ok: true, productCount: snap?.productCount, variantCount: snap?.variantCount }
   }
+  // Only the LATEST prime may save: branch switch A->B starts a second
+  // prime, and the slower A response used to land last and re-scope the
+  // cache to A while the seller is selling in B. A logout/login during
+  // the fetch likewise discards the previous shop's catalog.
+  const seq = ++primeSeq
+  const scopeAtStart = currentScope
   try {
-    let branchId = currentScope?.branchId || ''
-    try {
-      const selectedBranch = localStorage.getItem('kayan-selected-branch-v1') || ''
-      if (/^[0-9a-f-]{36}$/i.test(selectedBranch)) branchId = selectedBranch
-    } catch { /* ignore */ }
+    // Cashiers never select a branch: a stale selected-branch value from
+    // a manager's session on this shared device must not prime (or
+    // serve) another branch's stock to the cashier.
+    const scope = catalogScopeFor(currentScope)
+    const branchId = scope?.branchId || ''
     const branchParam = branchId ? `&branchId=${branchId}` : ''
     // Every page, verified against the server total: a catalog cache that
     // silently stops at 1000 products makes the rest unsellable offline.
@@ -179,7 +187,9 @@ export async function primeCatalogCache(force = false): Promise<{ ok: boolean; p
       }
     } catch { /* keep previous terms below */ }
     if (!tax) tax = catalogCache.load({ allowStale: true })?.tax ?? null
-    const scope = currentScope ? { ...currentScope, branchId: branchId || currentScope.branchId || null } : null
+    if (seq !== primeSeq || currentScope !== scopeAtStart) {
+      return { ok: false, error: 'اتغير الفرع أو المستخدم أثناء تعبئة الكاش — اتعاد التعبئة للفرع الحالي' }
+    }
     catalogCache.setScope(scope)
     const { snapshot } = catalogCache.save(items, scope, tax)
     notify()
@@ -206,7 +216,31 @@ export async function syncNow(): Promise<SyncAttempt> {
   }
   let due = 0
   try { due = saleQueue.dueForSync(1).length } catch { due = 1 }
-  const summary = due ? await syncClient.syncOnce().catch(() => null) : null
+  // Drain more than one batch: a long offline day can queue hundreds of
+  // sales, and one 50-sale batch per minute left the rest pending long
+  // after the network returned. Stop on error/deferred (backoff owns
+  // the retry) or when nothing is due anymore.
+  let summary: SyncSummary | null = null
+  if (due) {
+    for (let batch = 0; batch < 10; batch++) {
+      const part = await syncClient.syncOnce().catch(() => null)
+      if (!part || part.skipped || part.attempted === 0) break
+      summary = summary
+        ? {
+            attempted: summary.attempted + part.attempted,
+            applied: summary.applied + part.applied,
+            duplicates: summary.duplicates + part.duplicates,
+            conflicts: summary.conflicts + part.conflicts,
+            rejected: summary.rejected + part.rejected,
+            deferred: summary.deferred + part.deferred,
+            skipped: false,
+            error: part.error ?? summary.error,
+          }
+        : part
+      if (part.error || part.deferred > 0) break
+      try { if (!saleQueue.dueForSync(1).length) break } catch { break }
+    }
+  }
   const flush = errorReporter.pending().length ? await errorReporter.flush() : { sent: 0, remaining: 0, error: null }
   notify()
   return {

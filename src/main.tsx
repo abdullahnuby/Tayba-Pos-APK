@@ -30,7 +30,9 @@ registerServiceWorker()
 if (serverMode) {
   // Manager branch switcher is real: the selected branch rides on every
   // branch-scoped API call as ?branchId= (server verifies access; cashiers
-  // never set it — cleared on cashier login).
+  // never set it — cleared on cashier login). Offline sync is excluded:
+  // each queued sale carries the branch it was rung up in, and a stale
+  // selected branch must not fail or re-home the whole batch.
   const originalFetch = window.fetch.bind(window)
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     try {
@@ -38,7 +40,7 @@ if (serverMode) {
       const selected = localStorage.getItem('kayan-selected-branch-v1') || ''
       if (url.origin === location.origin && url.pathname.startsWith('/api/')
         && /^[0-9a-f-]{36}$/i.test(selected) && !url.searchParams.has('branchId')
-        && !/^\/api\/(auth|branches|shop|billing|admin|drive|backups|client-errors|onboarding)/.test(url.pathname)) {
+        && !/^\/api\/(auth|branches|shop|billing|admin|drive|backups|client-errors|onboarding|sync)/.test(url.pathname)) {
         url.searchParams.set('branchId', selected)
         input = url.pathname + url.search
       }

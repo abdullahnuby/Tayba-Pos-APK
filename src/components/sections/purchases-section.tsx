@@ -18,7 +18,7 @@ import { EmptyState } from '@/components/empty-state'
 import { LoadMore } from '@/components/load-more'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
 import { unitLabel } from '@/lib/units'
-import { activeLabelCalibration, buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
+import { activeLabelCalibration, buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, MAX_LABELS_PER_PRINT, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
 
 interface Variant { id: string; sku: string; barcode?: string | null; size: string | null; color: string | null; costPrice: number; sellPrice?: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
 interface Supplier { id: string; name: string; balance: number }
@@ -164,6 +164,7 @@ export function PurchasesSection() {
   function openPurchaseLabels(invoiceNo: string, labelItems: BarcodeLabelItem[]) {
     const totalLabels = countBarcodeLabels(labelItems)
     if (!totalLabels) return toast.error('لا توجد كمية في فاتورة الشراء لطباعة باركودها')
+    if (totalLabels > MAX_LABELS_PER_PRINT) return toast.error(`عدد الملصقات ${totalLabels} أكبر من حد الطبعة الواحدة ${MAX_LABELS_PER_PRINT} — اطبع على دفعات`)
     setPrintPreview({ title: `باركود كمية فاتورة الشراء ${invoiceNo} (${totalLabels} ملصق)`, html: buildBarcodeLabelsHtml(labelItems, labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)) })
   }
   function submit() { if (!supplierId) return toast.error('اختر المورد'); if (!items.length) return toast.error('أضف صنفًا واحدًا على الأقل'); if (items.some(i => i.enteredQuantity <= 0 || i.unitCost <= 0)) return toast.error('راجع الكميات والأسعار'); if (discount > subtotal) return toast.error('الخصم أكبر من إجمالي الفاتورة'); if (paid > total) return toast.error('المدفوع أكبر من الإجمالي'); pendingPurchaseLabelsRef.current = draftPurchaseLabelItems(); const payload = { supplierId, discount: Number(discount) || 0, paid: Number(paid) || 0, paymentMethod, notes, supplierInvoiceNo: supplierInvoiceNo.trim() || undefined, dueDate: dueDate || undefined, taxRate: taxRate === '' ? undefined : Number(taxRate), status: 'completed', items: items.map(i => ({ variantId: i.variantId, quantity: i.quantity, unitCost: i.unitCost, enteredQuantity: i.enteredQuantity, unit: i.unit, unitFactor: i.unitFactor })) }; createMutation.mutate({ ...payload, idempotencyKey: stableIdempotencyKey('purchase', draftNonceRef.current, payload) }) }
@@ -285,7 +286,7 @@ export function PurchasesSection() {
       <DialogHeader><DialogTitle>اتحفظت فاتورة الشراء {savedPurchaseLabels?.invoiceNo}</DialogTitle><DialogDescription>تطبع باركود كمية المشتريات دي لوحدها؟ هيتطبع {savedPurchaseLabels ? countBarcodeLabels(savedPurchaseLabels.items) : 0} ملصق، بعدد القطع اللي دخلت في الفاتورة بس، مش كل المخزون.</DialogDescription></DialogHeader>
       {savedPurchaseLabels && <div className="space-y-3">
         <div className="max-h-44 space-y-1.5 overflow-y-auto">{savedPurchaseLabels.items.map((item, index) => <div key={`${item.sku}-${index}`} className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-sm"><span className="min-w-0 truncate font-bold">{item.productName}{item.size ? ` · ${item.size}` : ''}{item.color ? ` · ${item.color}` : ''}</span><b className="shrink-0">{item.copies} ملصق</b></div>)}</div>
-        {savedPurchaseLabels.items.some(item => !isScannableBarcodeLabel(item.barcode) || item.sellPrice <= 0) && <div className="rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900">فيه صنف باركوده لا يُطبع قابلًا للمسح أو سعر بيعه صفر؛ راجعه قبل الطباعة.</div>}
+        {savedPurchaseLabels.items.some(item => !isScannableBarcodeLabel(item.barcode, labelSize) || item.sellPrice <= 0) && <div className="rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900">فيه صنف باركوده لا يُطبع قابلًا للمسح أو سعر بيعه صفر؛ راجعه قبل الطباعة.</div>}
         <label className="block text-xs font-black">مقاس الملصق<select aria-label="مقاس ملصق باركود الشراء الجديد" className="mt-1 h-11 w-full rounded-xl border bg-background px-3 text-sm font-bold" value={labelSize} onChange={e=>{labelSizeTouchedRef.current=true;setLabelSize(e.target.value as LabelSizeId)}}>{LABEL_SIZES.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
         <div className="flex gap-2"><Button type="button" variant="outline" className="h-11 flex-1 rounded-xl font-black" onClick={() => setSavedPurchaseLabels(null)}>مش دلوقتي</Button><Button type="button" className="h-11 flex-[2] rounded-xl bg-[#15803d] font-black text-white hover:bg-[#166534]" onClick={() => { const saved = savedPurchaseLabels; setSavedPurchaseLabels(null); openPurchaseLabels(saved.invoiceNo, saved.items) }}><Barcode className="me-2 size-4"/>معاينة وطباعة الباركود</Button></div>
       </div>}

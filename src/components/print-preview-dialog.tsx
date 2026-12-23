@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Printer } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -16,14 +16,21 @@ type PrintPreviewDialogProps = {
 
 export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, hint }: PrintPreviewDialogProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  // Printing before the srcDoc frame loads prints a blank page (or the
+  // previous preview); gate the button on this html actually loading.
+  const [frameLoaded, setFrameLoaded] = useState(false)
 
   useEffect(() => {
+    setFrameLoaded(false)
     if (!open) return
     const frame = iframeRef.current
     if (!frame) return
-    const focus = () => frame.contentWindow?.focus()
-    frame.addEventListener('load', focus)
-    return () => frame.removeEventListener('load', focus)
+    const onLoad = () => {
+      setFrameLoaded(true)
+      frame.contentWindow?.focus()
+    }
+    frame.addEventListener('load', onLoad)
+    return () => frame.removeEventListener('load', onLoad)
   }, [open, html])
 
   const printPreviewFrame = () => {
@@ -55,8 +62,8 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
         {hint && <div className="shrink-0 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900">{hint}</div>}
         <DialogFooter className="shrink-0 flex-row gap-2 [&>button]:h-11 [&>button]:flex-1 sm:justify-between sm:[&>button]:flex-none">
           <Button variant="outline" onClick={() => onOpenChange(false)}>إغلاق</Button>
-          <Button onClick={print} className="gap-2">
-            <Printer className="size-4" /> طباعة الآن
+          <Button onClick={print} disabled={!frameLoaded} className="gap-2">
+            <Printer className="size-4" /> {frameLoaded ? 'طباعة الآن' : 'جارٍ تجهيز المعاينة…'}
           </Button>
         </DialogFooter>
       </DialogContent>

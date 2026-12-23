@@ -90,6 +90,7 @@ export interface OfflineSaleInput {
   taxRate?: number
   taxInclusive?: boolean
   note?: string | null
+  allowNegativeStock?: boolean
 }
 
 export interface SaleConflict {
@@ -99,6 +100,10 @@ export interface SaleConflict {
   available: number | null
   clientPrice: number | null
   serverPrice: number | null
+  /** Pack factor/unit of the conflicting line: one variant can conflict
+   *  as pieces AND as a dozen at different per-piece prices. */
+  factor?: number
+  unit?: string
 }
 
 export interface ConflictResolution {
@@ -156,18 +161,23 @@ const DEFAULT_MAX_RETRY_MS = 5 * 60_000
 const DEFAULT_STALE_SYNCING_MS = 2 * 60_000
 
 export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): OfflineSalePayload {
+  // Validate against the sync contract HERE, while the customer is still
+  // at the counter: the server terminally rejects fractional pieces,
+  // pack quantities not divisible by their factor, discount over the
+  // subtotal and unknown payment methods — queueing those would park a
+  // paid sale that can never sync.
   const items = (input.items ?? []).map((item) => {
     const quantity = Number(item.quantity)
     const unitPrice = Number(item.unitPrice)
     if (!item.variantId) throw new Error('Offline sale item is missing variantId')
-    if (!Number.isFinite(quantity) || quantity <= 0) {
+    if (!Number.isInteger(quantity) || quantity <= 0) {
       throw new Error(`Offline sale item ${item.variantId} has invalid quantity ${item.quantity}`)
     }
     if (!Number.isFinite(unitPrice) || unitPrice < 0) {
       throw new Error(`Offline sale item ${item.variantId} has invalid unitPrice ${item.unitPrice}`)
     }
-    const factor = item.factor == null ? 1 : Math.trunc(Number(item.factor))
-    if (!Number.isFinite(factor) || factor < 1) {
+    const factor = item.factor == null ? 1 : Number(item.factor)
+    if (!Number.isInteger(factor) || factor < 1 || quantity % factor !== 0) {
       throw new Error(`Offline sale item ${item.variantId} has invalid factor ${item.factor}`)
     }
     // Omit factor=1 / no branchId so payloads queued before these fields
@@ -182,30 +192,76 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
     }
   })
   if (items.length === 0) throw new Error('Offline sale has no items')
-  const discount = roundMoney(Math.max(0, Number(input.discount ?? 0) || 0))
+  if (items.length > 200) throw new Error('Offline sale has more than 200 items')
   const subtotal = roundMoney(items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0))
+  const discountRaw = Number(input.discount ?? 0)
+  if (!Number.isFinite(discountRaw) || discountRaw < 0) throw new Error('Offline sale discount is invalid')
+  const discount = roundMoney(discountRaw)
+  if (discount > subtotal) throw new Error('Offline sale discount exceeds subtotal')
+  const paymentMethod = input.paymentMethod ?? 'cash'
+  if (!['cash', 'card', 'transfer', 'credit'].includes(paymentMethod)) {
+    throw new Error(`Offline sale payment method is invalid: ${paymentMethod}`)
+  }
+  if (input.paid != null && (!Number.isFinite(Number(input.paid)) || Number(input.paid) < 0)) {
+    throw new Error('Offline sale paid amount is invalid')
+  }
+  const payments = (input.payments ?? []).flatMap((pay) => {
+    if (!['cash', 'card', 'transfer'].includes(pay.method)
+      || !Number.isFinite(Number(pay.amount)) || Number(pay.amount) < 0) {
+      throw new Error(`Offline sale payment allocation is invalid: ${pay.method} ${pay.amount}`)
+    }
+    return Number(pay.amount) > 0 ? [{ method: pay.method, amount: roundMoney(pay.amount) }] : []
+  })
+  // The clamped rate is the rate the total is computed with: a stored
+  // taxRate of 140 (or -14) used to queue a total the server would
+  // never reproduce, so paid and total disagreed at sync.
+  const hasTax = input.taxRate != null && Number.isFinite(Number(input.taxRate))
+  const taxRate = hasTax ? Math.max(0, Math.min(100, Number(input.taxRate))) : null
+  const net = roundMoney(subtotal - discount)
   return {
     createdAt: input.createdAt ?? new Date(nowMs).toISOString(),
     customerId: input.customerId ?? null,
     shiftId: input.shiftId ?? null,
     ...(input.branchId ? { branchId: input.branchId } : {}),
-    paymentMethod: input.paymentMethod ?? 'cash',
-    ...(input.paid != null ? { paid: roundMoney(Math.max(0, Number(input.paid) || 0)) } : {}),
-    ...(input.payments?.length
-      ? { payments: input.payments.filter(p => p.amount > 0).map(p => ({ method: p.method, amount: roundMoney(p.amount) })) }
-      : {}),
+    paymentMethod,
+    ...(input.paid != null ? { paid: roundMoney(Number(input.paid)) } : {}),
+    ...(payments.length ? { payments } : {}),
     items,
     discount,
     // Explicit taxRate: 0 must survive: it is the terms the customer paid
     // under. Dropping it made the sync endpoint fall back to current shop
     // VAT and add tax on top of an already-paid total.
-    ...(input.taxRate != null && Number.isFinite(Number(input.taxRate))
-      ? { taxRate: Math.max(0, Math.min(100, Number(input.taxRate))), taxInclusive: Boolean(input.taxInclusive) }
-      : {}),
-    total: roundMoney(Math.max(0, subtotal - discount)
-      + (input.taxRate && !input.taxInclusive
-        ? roundMoney(Math.max(0, subtotal - discount) * input.taxRate / 100) : 0)),
+    ...(taxRate != null ? { taxRate, taxInclusive: Boolean(input.taxInclusive) } : {}),
+    total: taxRate && !input.taxInclusive
+      ? roundMoney(net + roundMoney(net * taxRate / 100)) : net,
     note: input.note ?? null,
+    ...(input.allowNegativeStock ? { allowNegativeStock: true } : {}),
+  }
+}
+
+const QUEUED_STATUSES = new Set(['pending', 'syncing', 'synced', 'conflict', 'failed', 'cancelled'])
+
+/**
+ * A stored row from an older build (or a partially corrupted write) must
+ * never crash the queue panel or poison stats with NaN: unknown statuses
+ * and non-array items are dropped (raw stays quarantined by the caller),
+ * missing arrays/counters default instead of throwing on .length.
+ */
+function sanitizeQueuedSale(e: any): QueuedSale | null {
+  if (!e || typeof e.idempotencyKey !== 'string' || !e.idempotencyKey) return null
+  if (!QUEUED_STATUSES.has(e.status)) return null
+  if (!e.payload || !Array.isArray(e.payload.items) || e.payload.items.length === 0) return null
+  return {
+    ...e,
+    attempts: Number.isFinite(Number(e.attempts)) ? Math.max(0, Math.trunc(Number(e.attempts))) : 0,
+    nextRetryAt: typeof e.nextRetryAt === 'string' ? e.nextRetryAt : null,
+    lastError: typeof e.lastError === 'string' ? e.lastError : null,
+    serverSaleId: typeof e.serverSaleId === 'string' ? e.serverSaleId : null,
+    conflicts: Array.isArray(e.conflicts) ? e.conflicts : [],
+    resolutions: Array.isArray(e.resolutions) ? e.resolutions : [],
+    payloadHash: typeof e.payloadHash === 'string' ? e.payloadHash : '',
+    createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date(0).toISOString(),
+    updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : new Date(0).toISOString(),
   }
 }
 
@@ -328,14 +384,19 @@ export class SaleQueue {
       let parsed: unknown = null
       try { parsed = JSON.parse(rawText) } catch { parsed = null }
       if (Array.isArray(parsed)) {
-        sales = parsed.filter((e: any) =>
-          e && typeof e.idempotencyKey === 'string' && e.payload?.items && e.status)
+        sales = parsed.flatMap((e: any) => {
+          const clean = sanitizeQueuedSale(e)
+          return clean ? [clean] : []
+        })
         if (sales.length !== parsed.length) this.quarantine(rawText)
       } else {
         // Corrupt JSON must never silently wipe pending invoices: keep
         // the raw blob quarantined and salvage every complete entry.
         this.quarantine(rawText)
-        sales = this.salvage(rawText)
+        sales = this.salvage(rawText).flatMap((e: any) => {
+          const clean = sanitizeQueuedSale(e)
+          return clean ? [clean] : []
+        })
         if (sales.length) this.saveAll(sales)
       }
     }
@@ -459,7 +520,7 @@ export class SaleQueue {
   markSyncing(keys: string[]): void {
     const sales = this.loadAll()
     for (const sale of sales) {
-      if (keys.includes(sale.idempotencyKey) && sale.status !== 'synced') {
+      if (keys.includes(sale.idempotencyKey) && (sale.status === 'pending' || sale.status === 'failed')) {
         sale.status = 'syncing'
         sale.attempts++
         this.touch(sale)
@@ -494,17 +555,22 @@ export class SaleQueue {
    * with jitter; terminal failures (retryable=false) park in `failed`
    * with no retry time until a human requeues them.
    */
-  markFailed(key: string, error: string, options: { retryable?: boolean } = {}): void {
+  markFailed(key: string, error: string, options: { retryable?: boolean; retryDelayMs?: number } = {}): void {
     const retryable = options.retryable ?? true
     this.update(key, (sale) => {
       sale.status = 'failed'
       sale.lastError = String(error).slice(0, 500)
       if (retryable) {
-        const backoff = Math.min(
-          this.maxRetryMs,
-          this.baseRetryMs * 2 ** Math.max(0, sale.attempts - 1),
-        )
-        const jitter = Math.floor(this.random() * Math.min(1000, backoff * 0.2))
+        // Auth failures pass a short fixed delay: the fix is re-login,
+        // and exponential backoff would keep the sale parked for minutes
+        // after the seller is back in.
+        const backoff = options.retryDelayMs != null
+          ? Math.max(0, options.retryDelayMs)
+          : Math.min(
+            this.maxRetryMs,
+            this.baseRetryMs * 2 ** Math.max(0, sale.attempts - 1),
+          )
+        const jitter = options.retryDelayMs != null ? 0 : Math.floor(this.random() * Math.min(1000, backoff * 0.2))
         sale.nextRetryAt = new Date(this.now() + backoff + jitter).toISOString()
       } else {
         sale.nextRetryAt = null
@@ -596,17 +662,43 @@ export class SaleQueue {
           sale.status = 'pending'
         }
       } else if (strategy === 'accept-server-price') {
-        const byVariant = new Map(sale.conflicts.map((c) => [c.variantId, c]))
         const items = sale.payload.items.map((item) => {
-          const conflict = byVariant.get(item.variantId)
+          const factor = Math.max(1, item.factor || 1)
+          // One variant can conflict as pieces and as a dozen at
+          // different per-piece prices; match by factor when the server
+          // sent it, never let the last conflict overwrite the others.
+          const conflict = sale.conflicts.find((c) =>
+            c.variantId === item.variantId && c.serverPrice != null
+            && (c.factor == null || c.factor === factor))
           if (conflict?.serverPrice != null) {
             detail += `${item.variantId}: price ${item.unitPrice} -> ${conflict.serverPrice}; `
             return { ...item, unitPrice: conflict.serverPrice }
           }
           return item
         })
+        // A price DROP can leave discount over the new subtotal and a
+        // card payment over the new total — both terminally rejected at
+        // sync. Cap them like adjust-to-available (excess refunded).
+        const subtotal = roundMoney(items.reduce(
+          (sum, i) => sum + i.quantity * roundMoney(i.unitPrice), 0))
+        const discount = Math.min(sale.payload.discount, subtotal)
+        const net = roundMoney(subtotal - discount)
+        const total = sale.payload.taxRate && !sale.payload.taxInclusive
+          ? roundMoney(net + roundMoney(net * sale.payload.taxRate / 100)) : net
+        let payments = sale.payload.payments
+        let paid = sale.payload.paid
+        if (payments?.length) {
+          let room = total
+          payments = [...payments]
+            .sort((a, b) => (a.method === 'cash' ? 1 : 0) - (b.method === 'cash' ? 1 : 0))
+            .map(pay => { const kept = roundMoney(Math.min(pay.amount, room)); room = roundMoney(room - kept); return { ...pay, amount: kept } })
+            .filter(pay => pay.amount > 0)
+          paid = roundMoney(payments.reduce((sum, pay) => sum + pay.amount, 0))
+        } else if (paid != null) {
+          paid = Math.min(paid, total)
+        }
         sale.payload = normalizeSalePayload(
-          { ...sale.payload, items, discount: sale.payload.discount },
+          { ...sale.payload, items, discount, payments, paid },
           this.now(),
         )
         sale.status = 'pending'

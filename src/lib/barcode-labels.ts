@@ -228,6 +228,13 @@ export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSize
       const clean = String(name).trim().slice(0, 60)
       if (clean) {
         const cal = normalizeLabelCalibration(value, labelSize)
+        // Profiles saved with their label size (mergeLabelCalibrationProfiles)
+        // belong to that size only, even when dimensions happen to be near.
+        const storedSize = (value as { labelSize?: string } | null)?.labelSize
+        if (storedSize && storedSize !== labelSize) {
+          profiles[clean] = defaultLabelCalibration(labelSize)
+          continue
+        }
         // A profile saved for a different roll (e.g. 30x50 for 50x30)
         // must not leak into this label size; but a rotated profile of
         // THIS size (25x35, rotation 90) is the shop's calibration and
@@ -242,6 +249,10 @@ export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSize
     }
   } else if (parsed && typeof parsed === 'object' && ('rotation' in parsed || 'widthMm' in parsed)) {
     const cal = normalizeLabelCalibration(parsed, labelSize)
+    if (parsed.labelSize && parsed.labelSize !== labelSize) {
+      profiles['الطابعة الافتراضية'] = defaultLabelCalibration(labelSize)
+      return { active: 'الطابعة الافتراضية', profiles }
+    }
     const size = LABEL_SIZES.find(x => x.id === labelSize)
     const near = (a: number, b: number) => Math.abs(a - b) <= 3
     const matches = !size || !size.w
@@ -257,6 +268,34 @@ export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSize
 export function activeLabelCalibration(raw: unknown, labelSize: LabelSizeId): LabelCalibration {
   const { active, profiles } = parseLabelCalibrationProfiles(raw, labelSize)
   return profiles[active]
+}
+
+/**
+ * Save one profile without destroying the others. The settings blob is
+ * shared across label sizes, and parseLabelCalibrationProfiles converts
+ * a 35x25 profile to the 50x30 default when read for 50x30 — spreading
+ * that parsed view back into settings (the old save) permanently erased
+ * the shop's 35x25 calibration the first time a 50x30 profile was saved.
+ * Merge into the RAW saved profiles instead, stamping the label size.
+ */
+export function mergeLabelCalibrationProfiles(
+  raw: unknown,
+  labelSize: LabelSizeId,
+  profileName: string,
+  calibration: LabelCalibration,
+): string {
+  let parsed: any = raw
+  if (typeof raw === 'string') { try { parsed = JSON.parse(raw) } catch { parsed = null } }
+  const profiles: Record<string, unknown> = {}
+  if (parsed && typeof parsed === 'object' && parsed.profiles && typeof parsed.profiles === 'object') {
+    for (const [name, value] of Object.entries(parsed.profiles)) {
+      const clean = String(name).trim().slice(0, 60)
+      if (clean && value && typeof value === 'object') profiles[clean] = value
+    }
+  }
+  const cleanName = String(profileName).trim().slice(0, 60) || 'الطابعة الافتراضية'
+  profiles[cleanName] = { ...calibration, labelSize }
+  return JSON.stringify({ active: cleanName, profiles })
 }
 
 /**
@@ -333,7 +372,13 @@ function upcCheckDigit(first11: string): number {
  * prints exactly as stored.
  */
 export function normalizeBarcode(code: string | null | undefined) {
-  const clean = String(code || '').replace(/\s+/g, '')
+  // Arabic-Indic / Eastern digits are the same code the scanner's
+  // canonical matching produces; printing them verbatim made Code128
+  // return no bars for a perfectly valid EAN typed on an Arabic keyboard.
+  const clean = String(code || '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/\s+/g, '')
   if (/^\d{12}$/.test(clean) && upcCheckDigit(clean.slice(0, 11)) === Number(clean[11])) {
     return `0${clean}`
   }
@@ -358,19 +403,36 @@ export function validUPCA(code: string | null | undefined) {
  * Code 128 with the exact text; anything else must be fixed in the
  * product data instead of printing a label that lies.
  */
-export function barcodeLabelProblem(code: string | null | undefined): string | null {
-  const clean = String(code || '').replace(/\s+/g, '')
+export function barcodeLabelProblem(
+  code: string | null | undefined,
+  labelSize?: LabelSizeId,
+): string | null {
+  const clean = normalizeBarcode(code)
   if (!clean) return 'بدون باركود'
-  if (validEAN13(clean) || validUPCA(clean)) return null
-  if (/^\d{13}$/.test(clean)) return null // printed as Code 128, exact digits
   if ([...clean].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) > 126)) {
     return 'باركود فيه حروف لا تُطبع — غيّره لأرقام/حروف إنجليزية'
+  }
+  if (labelSize && labelSize !== 'a4') {
+    // Density: a long Code128 squeezed onto a 35mm roll has modules
+    // narrower than a 203dpi print head dot (~0.125mm) and will not
+    // scan back, however correct the digits are. Flag it before the
+    // roll is wasted; EAN-13 (95 modules) stays comfortably readable.
+    const size = LABEL_SIZES.find(x => x.id === labelSize)
+    const cal = defaultLabelCalibration(labelSize)
+    const printableMm = (size?.w ?? 35) - cal.marginXMm * 2 - 2
+    const { bits } = barcodeBits(clean)
+    if (bits && printableMm / bits.length < 0.15) {
+      return 'باركود طويل على مقاس الملصق ده — خطوطه هتبقى أرفع من قدرة الطابعة ومش هيتقرأ، كبّر الملصق أو قصّر الكود'
+    }
   }
   return null
 }
 
-export function isScannableBarcodeLabel(code: string | null | undefined): boolean {
-  return barcodeLabelProblem(code) === null
+export function isScannableBarcodeLabel(
+  code: string | null | undefined,
+  labelSize?: LabelSizeId,
+): boolean {
+  return barcodeLabelProblem(code, labelSize) === null
 }
 
 /** Labels are physical pieces: never print a fraction or a negative stock balance. */
@@ -378,6 +440,10 @@ export function wholeLabelCopies(quantity: number | null | undefined) {
   const value = Number(quantity)
   return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
 }
+
+/** One print job cap: stock-wide selection can mean 100k labels and a
+ *  frozen tab. Print in batches instead. */
+export const MAX_LABELS_PER_PRINT = 5000
 
 export function countBarcodeLabels(items: BarcodeLabelItem[]) {
   return items.reduce((sum, item) => sum + wholeLabelCopies(item.copies), 0)
@@ -414,6 +480,10 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   const printable = items
     .map(item => ({ ...item, copies: wholeLabelCopies(item.copies) }))
     .filter(item => item.copies > 0)
+  const totalCopies = printable.reduce((sum, item) => sum + item.copies, 0)
+  if (totalCopies > MAX_LABELS_PER_PRINT) {
+    throw new Error(`عدد الملصقات ${totalCopies} أكبر من حد الطبعة الواحدة ${MAX_LABELS_PER_PRINT} — اطبع على دفعات`)
+  }
 
   // Define each distinct barcode once and <use> it for every copy. Printing the
   // whole stock (or a large purchase) therefore stays light instead of

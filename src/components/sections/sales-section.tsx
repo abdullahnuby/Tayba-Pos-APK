@@ -62,7 +62,7 @@ import { attemptCheckout } from '@/lib/offline/checkout-offline'
 import { findAllByBarcodeCode, normalizeBarcodeCode } from '@/lib/barcode-scan'
 import { getSelectedBranchId } from '@/components/sellable/use-branches'
 import { stableIdempotencyKey } from '@/lib/idempotency'
-import { catalogCache, enqueueOfflineSale, getOfflineScope } from '@/components/sellable/offline-runtime'
+import { catalogCache, enqueueOfflineSale } from '@/components/sellable/offline-runtime'
 import { loadOfflineShift, saveOfflineShift } from '@/lib/offline/session'
 import { cartDraftKey, loadCartDraft, saveCartDraft } from '@/lib/offline/cart-draft'
 
@@ -198,10 +198,13 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 }>({
     queryKey: ['register-sessions'],
     queryFn: async () => {
-      const scope = getOfflineScope() ?? {
+      // Shift snapshot is scoped to the branch being sold in (the
+      // manager's selected branch), not the home branch: the register
+      // query above is branch-scoped by the fetch wrapper.
+      const scope = {
         organizationId: user.organizationId ?? user.organization_id ?? null,
         userId: user.id,
-        branchId: user.branchId ?? user.branch_id ?? null,
+        branchId: draftScope.branchId,
       }
       try {
         const r = await fetch('/api/register-sessions')
