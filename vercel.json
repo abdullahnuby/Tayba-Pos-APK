@@ -103,7 +103,7 @@
     },
     {
       "path": "/api/cron/expire-reservations",
-      "schedule": "17 * * * *"
+      "schedule": "17 2 * * *"
     }
   ]
 }
