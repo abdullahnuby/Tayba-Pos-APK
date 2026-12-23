@@ -250,7 +250,7 @@ describe('XP-233B ready preset + printer detection', () => {
     expect(html).toContain('@page{size:30mm 50mm;margin:0}')
     expect(html).toContain('width:calc(50mm - 0.4mm);height:calc(30mm - 0.4mm)')
     expect(html).toContain('test-frame')
-    expect(html).toContain('أعلى الملصق')
+    expect(html).not.toContain('أعلى الملصق')
   })
   it('content scale enlarges the whole label, clamped', () => {
     const html = buildBarcodeLabelsHtml([item(1)], '50x30', { contentScale: 1.25 })
