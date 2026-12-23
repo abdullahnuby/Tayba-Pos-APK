@@ -200,7 +200,7 @@ describe('accounts package', () => {
 
   it('15/16: recurring auto-posts before profit, expenses/owner move treasury, report details net of discount+return', async () => {
     const recurring = await call('POST', '/api/recurring-expenses', {
-      name: 'إيجار', category: 'إيجار', amount: 300, dayOfMonth: 1, paymentMethod: 'cash',
+      name: 'إيجار', category: 'إيجار', amount: 300, dayOfMonth: 1, paymentMethod: 'cash', confirmOverdraft: true,
     })
     expect(recurring.status).toBe(201)
     expect(recurring.data.generated).toBeGreaterThanOrEqual(1)

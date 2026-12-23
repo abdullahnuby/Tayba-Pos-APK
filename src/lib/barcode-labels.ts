@@ -226,22 +226,28 @@ export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSize
   if (parsed && typeof parsed === 'object' && parsed.profiles && typeof parsed.profiles === 'object') {
     for (const [name, value] of Object.entries(parsed.profiles)) {
       const clean = String(name).trim().slice(0, 60)
-      if (clean) profiles[clean] = normalizeLabelCalibration(value, labelSize)
-    }
-  } else if (parsed && typeof parsed === 'object' && ('rotation' in parsed || 'widthMm' in parsed)) {
-    profiles['الطابعة الافتراضية'] = normalizeLabelCalibration(parsed, labelSize)
-  }
-  // Migration to the 35×25 default: a profile saved for the old
-  // 50×30/30×50 attempts must not keep rotating/splitting the new
-  // label. Only a profile actually sized 35×25 (or its 180° twin)
-  // survives; anything else resets to the XP-233B 35×25 preset.
-  if (labelSize === '35x25') {
-    for (const name of Object.keys(profiles)) {
-      const c = profiles[name]
-      if (!(Math.abs(c.widthMm - 35) < 0.01 && Math.abs(c.heightMm - 25) < 0.01)) {
-        profiles[name] = defaultLabelCalibration(labelSize)
+      if (clean) {
+        const cal = normalizeLabelCalibration(value, labelSize)
+        // A profile saved for a different roll (e.g. 30x50 for 50x30)
+        // must not leak into this label size; but a rotated profile of
+        // THIS size (25x35, rotation 90) is the shop's calibration and
+        // must stick exactly as saved.
+        const size = LABEL_SIZES.find(x => x.id === labelSize)
+        const near = (a: number, b: number) => Math.abs(a - b) <= 3
+        const matches = !size || !size.w
+          || (near(cal.widthMm, size.w) && near(cal.heightMm, size.h))
+          || (near(cal.widthMm, size.h) && near(cal.heightMm, size.w))
+        profiles[clean] = matches ? cal : defaultLabelCalibration(labelSize)
       }
     }
+  } else if (parsed && typeof parsed === 'object' && ('rotation' in parsed || 'widthMm' in parsed)) {
+    const cal = normalizeLabelCalibration(parsed, labelSize)
+    const size = LABEL_SIZES.find(x => x.id === labelSize)
+    const near = (a: number, b: number) => Math.abs(a - b) <= 3
+    const matches = !size || !size.w
+      || (near(cal.widthMm, size.w) && near(cal.heightMm, size.h))
+      || (near(cal.widthMm, size.h) && near(cal.heightMm, size.w))
+    profiles['الطابعة الافتراضية'] = matches ? cal : defaultLabelCalibration(labelSize)
   }
   if (!Object.keys(profiles).length) profiles['الطابعة الافتراضية'] = defaultLabelCalibration(labelSize)
   const active = typeof parsed?.active === 'string' && profiles[parsed.active] ? parsed.active : Object.keys(profiles)[0]
@@ -420,12 +426,20 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
     const frame = options?.testPattern ? '<div class="test-frame"></div><div class="test-top">▲ أعلى الملصق</div>' : ''
     // Easy Store 3.5×2.5 design: barcode on top, code + price under
     // it on one line, product name (with size) at the bottom.
-    if (easyStore) return `
+    if (easyStore) {
+      const code = normalizeBarcode(item.barcode) || item.sku
+      const price = `${formatEGP(item.sellPrice)} ج.م`
+      // Auto-shrink so size/code/price are never clipped on 35x25: the
+      // size is its own prominent badge, not the tail of the name line.
+      const fit = (text: string, base: number, min: number, chars: number) =>
+        Math.max(min, Math.min(base, base * chars / Math.max(chars, text.length)))
+      return `
       <div class="label"><div class="label-inner">${frame}
         ${bars}
-        <div class="code-price"><span class="code">${escapeHtml(normalizeBarcode(item.barcode) || item.sku)}</span><span class="price">${formatEGP(item.sellPrice)} ج.م</span></div>
-        <div class="name">${escapeHtml(item.productName)}${item.size ? ` · ${escapeHtml(item.size)}` : ''}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
+        <div class="code-price"><span class="code" style="font-size:${fit(code, 7, 4.5, 13)}px">${escapeHtml(code)}</span><span class="price" style="font-size:${fit(price, 9.5, 6, 9)}px">${escapeHtml(price)}</span></div>
+        <div class="name-row"><span class="name" style="font-size:${fit(item.productName, 8.5, 5, 18)}px">${escapeHtml(item.productName)}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</span>${item.size ? `<span class="size-badge" style="font-size:${fit(item.size, 10, 6, 4)}px">${escapeHtml(item.size)}</span>` : ''}</div>
       </div></div>`
+    }
     return `
       <div class="label"><div class="label-inner">${frame}
         <div class="name">${escapeHtml(item.productName)}</div>
@@ -464,5 +478,5 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   const contentW = swapped ? cal.heightMm : cal.widthMm
   const contentH = swapped ? cal.widthMm : cal.heightMm
   const padding = `${mm(cal.marginYMm)}mm ${mm(cal.marginXMm)}mm`
-  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}.test-top{position:absolute;top:0.8mm;left:0;right:0;font-size:6px;font-weight:800}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}.code-price{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;direction:ltr}.code{font-family:monospace;font-weight:700;font-size:${px(7)}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style></head><body>${defs}${labels}</body></html>`
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}.test-top{position:absolute;top:0.8mm;left:0;right:0;font-size:6px;font-weight:800}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}.code-price{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;direction:ltr}.code{font-family:monospace;font-weight:700;font-size:${px(7)}px;white-space:nowrap}.name-row{display:flex;align-items:center;justify-content:center;gap:1.5mm;direction:rtl}.name-row .name{min-width:0}.size-badge{flex-shrink:0;border:0.35mm solid #111;border-radius:1mm;padding:0 1.2mm;font-weight:900;line-height:1.25}</style></head><body>${defs}${labels}</body></html>`
 }

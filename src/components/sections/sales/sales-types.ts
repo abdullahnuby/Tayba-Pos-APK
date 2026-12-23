@@ -68,6 +68,7 @@ export interface CartItem {
 export interface SaleItem {
   id: string
   quantity: number
+  unitPrice?: number
   total: number
   variant: {
     product: { name: string }
@@ -81,10 +82,16 @@ export interface Sale {
   id: string
   invoiceNo: string
   date: string
+  subtotal?: number
+  discount?: number
+  taxRate?: number
+  taxAmount?: number
+  taxInclusive?: boolean
   total: number
   paid: number
   change: number
   paymentMethod: string
+  payments?: Array<{ method: string; amount: number }>
   status: string
   customer?: { name: string; phone?: string | null } | null
   items: SaleItem[]

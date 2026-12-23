@@ -286,7 +286,7 @@ describe('XP-233B 35×25 Easy Store default', () => {
     expect(bars).toBeGreaterThan(-1)
     expect(codePrice).toBeGreaterThan(bars)
     expect(name).toBeGreaterThan(codePrice)
-    expect(html).toContain('<span class="code">1003</span>')
+    expect(html).toContain('>1003</span>')
     expect(html).toContain('795')
     expect(html).toContain('بيجامة سحايل')
     // No duplicate digits inside the bars; code sits in the code+price line.

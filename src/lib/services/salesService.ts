@@ -28,7 +28,7 @@ function nextDocumentNo(db:Database,type:'SALE'){const d=new Date();const key=`$
 export async function completeSale(input:CompleteSaleInput):Promise<CompletedSale>{
  if(!input.cart.length)throw new Error('الفاتورة فارغة')
  if(input.discount<0)throw new Error('الخصم غير صحيح')
- if(input.paymentMethod==='credit'&&!input.customerId)throw new Error('البيع الآجل يحتاج عميل')
+ if(input.paymentMethod==='credit'&&!input.customerId&&input.status!=='draft')throw new Error('البيع الآجل يحتاج عميل')
  return withTransaction(db=>{
   const status=input.status??'completed'
   const session=query<any>(db,"SELECT id,user_id FROM register_sessions WHERE id=? AND status='open'",[input.registerSessionId])[0]
@@ -88,6 +88,7 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
     if(tenderedCents>totalCents)throw new Error('مجموع الدفعات أكبر من إجمالي الفاتورة — الباقي يرجع للعميل نقدًا ولا يُسجل دفعة')
   }else if(input.paymentMethod!=='credit'){
     tenderedCents=Math.max(0,Math.round((Number(input.paid)||0)*100))
+    if(input.paymentMethod!=='cash'&&tenderedCents>totalCents)throw new Error('البطاقة/التحويل أكبر من إجمالي الفاتورة — الزيادة لا تُسجل باقيًا وهميًا')
     const keptCents=Math.min(tenderedCents,totalCents)
     if(keptCents>0)allocationCents.set(input.paymentMethod,keptCents)
   }
@@ -97,7 +98,7 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
   if(status==='draft'&&paidCents>0)throw new Error('المسودة لا تسجل دفعة')
   if(status==='completed'&&paidCents<totalCents&&!input.customerId)throw new Error('الدفع الجزئي/الآجل يحتاج اختيار عميل عشان المتبقي يتسجل عليه')
   const payments:SalePaymentInput[]=[...allocationCents.entries()].map(([method,cents])=>({method,amount:roundMoney(cents/100)})).sort((a,b)=>b.amount-a.amount)
-  const primaryMethod:PaymentMethod=payments[0]?.method??(totalCents===0?'cash':'credit')
+  const primaryMethod:PaymentMethod=payments[0]?.method??((totalCents===0||status==='draft')?'cash':'credit')
   const subtotal=roundMoney(subtotalCents/100); const discount=roundMoney(discountCents/100); const total=roundMoney(totalCents/100);
   const effectivePaid=roundMoney(paidCents/100);
   const change=roundMoney(Math.max(0,tenderedCents-paidCents)/100)

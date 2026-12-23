@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -25,9 +25,11 @@ export function CustomersSection(){
   const [paying,setPaying]=useState<Customer|null>(null)
   const [payAmount,setPayAmount]=useState('')
   const [payMethod,setPayMethod]=useState('cash')
+  const payKeyRef=useRef<{fp:string;key:string}>({fp:'',key:''})
+  const payKey=()=>{const fp=`${paying?.id}|${payAmount}|${payMethod}`;if(payKeyRef.current.fp!==fp)payKeyRef.current={fp,key:crypto.randomUUID()};return payKeyRef.current.key}
   const {data:customersData,isLoading,isFetching}=useQuery<{items:Customer[];total:number;hasMore:boolean}>({queryKey:['customers',search,consent,inactive,minSpend,sort,page],queryFn:async()=>{const qs=new URLSearchParams({q:search,consent,inactiveDays:inactive,minSpend,sort});const {fetchPagesUpTo}=await import('@/lib/pagination');return fetchPagesUpTo<Customer>('/api/customers?'+qs,page,60)}})
   const save=useMutation({mutationFn:async()=>{const url=editing?`/api/customers/${editing.id}`:'/api/customers';const r=await fetch(url,{method:editing?'PATCH':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل الحفظ');return j},onSuccess:()=>{qc.invalidateQueries({queryKey:['customers']});setOpen(false);toast.success('تم الحفظ')},onError:(e:Error)=>toast.error(e.message)})
-  const pay=useMutation({mutationFn:async()=>{const r=await fetch('/api/customer-payments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({customerId:paying!.id,amount:Number(payAmount),method:payMethod,idempotencyKey:crypto.randomUUID()})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل تسجيل الدفعة');return j},onSuccess:()=>{qc.invalidateQueries({queryKey:['customers']});qc.invalidateQueries({queryKey:['dashboard-stats']});setPaying(null);setPayAmount('');toast.success('تم تسجيل دفعة العميل وتحديث رصيده')},onError:(e:Error)=>toast.error(e.message)})
+  const pay=useMutation({mutationFn:async()=>{const r=await fetch('/api/customer-payments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({customerId:paying!.id,amount:Number(payAmount),method:payMethod,idempotencyKey:payKey()})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل تسجيل الدفعة');return j},onSuccess:()=>{payKeyRef.current={fp:'',key:''};qc.invalidateQueries({queryKey:['customers']});qc.invalidateQueries({queryKey:['dashboard-stats']});setPaying(null);setPayAmount('');toast.success('تم تسجيل دفعة العميل وتحديث رصيده')},onError:(e:Error)=>toast.error(e.message)})
   const del=useMutation({mutationFn:async(id:string)=>{const r=await fetch(`/api/customers/${id}`,{method:'DELETE'});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'فشل الحذف')},onSuccess:()=>{qc.invalidateQueries({queryKey:['customers']});toast.success('تم حذف العميل')},onError:(e:Error)=>toast.error(e.message)})
   const data: Customer[] = Array.isArray(customersData?.items) ? customersData.items : []
   const filtered=data

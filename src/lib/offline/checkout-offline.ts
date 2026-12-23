@@ -46,6 +46,8 @@ export interface CheckoutPayload {
   payments?: Array<{ method: string; amount: number }>
   resumeDraftId?: string
   managerApproved?: boolean
+  taxRate?: number
+  taxInclusive?: boolean
   items?: CheckoutPayloadItem[]
   [key: string]: unknown
 }
@@ -116,7 +118,10 @@ export function checkoutQueueBlocker(
     ? Number(i.lineTotalCents) / 100
     : i.quantity * i.unitPrice), 0))
   const discount = money(payload.discount)
-  const total = money(Math.max(0, subtotal - discount))
+  const net = money(Math.max(0, subtotal - discount))
+  const taxRate = Math.max(0, Number(payload.taxRate) || 0)
+  const total = payload.taxInclusive || taxRate <= 0 ? net
+    : money(net + Math.round(net * taxRate) / 100)
   if (discount < 0 || discount > subtotal) return 'خصم غير صالح'
   if (context.role === 'cashier' && subtotal > 0 && discount / subtotal > 0.05) {
     // Same 5% rule the server enforces online AND at sync time. Manager
@@ -161,6 +166,7 @@ export function offlineInputFromCheckout(
       ...(i.factor && i.factor > 1 ? { factor: i.factor } : {}),
     })),
     discount: money(payload.discount),
+    ...(payload.taxRate ? { taxRate: payload.taxRate, taxInclusive: Boolean(payload.taxInclusive) } : {}),
     note: 'بيع نقطة بيع — اتحفظ أوفلاين بعد فشل الشبكة',
   }
 }

@@ -27,6 +27,25 @@ try { localStorage.removeItem('tayba-theme') } catch { /* private mode */ }
 // in-app install button works even when the seller lands in the POS.
 initInstallPromptCapture()
 registerServiceWorker()
+if (serverMode) {
+  // Manager branch switcher is real: the selected branch rides on every
+  // branch-scoped API call as ?branchId= (server verifies access; cashiers
+  // never set it — cleared on cashier login).
+  const originalFetch = window.fetch.bind(window)
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    try {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.origin)
+      const selected = localStorage.getItem('kayan-selected-branch-v1') || ''
+      if (url.origin === location.origin && url.pathname.startsWith('/api/')
+        && /^[0-9a-f-]{36}$/i.test(selected) && !url.searchParams.has('branchId')
+        && !/^\/api\/(auth|branches|shop|billing|admin|drive|backups|client-errors|onboarding)/.test(url.pathname)) {
+        url.searchParams.set('branchId', selected)
+        input = url.pathname + url.search
+      }
+    } catch { /* fall through with the original request */ }
+    return originalFetch(input as any, init)
+  }
+}
 if (!serverMode) {
   // Local mode only: sql.js + the whole local API stay out of the server
   // bundle (login/storefront/POS on Vercel never download them).

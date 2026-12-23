@@ -273,7 +273,13 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         }),
       })
       const j = await r.json().catch(() => null)
-      if (!r.ok) throw new Error(j?.error || 'تعذر إرسال الطلب، حاول تاني')
+      if (!r.ok || j?.status === 'cancelled' || j?.status === 'returned') {
+        // Cancelled order under the same key: rotate so the next submit
+        // is a genuinely new order, never a phantom success.
+        if (j?.code === 'ORDER_CANCELLED' || j?.status === 'cancelled' || j?.status === 'returned')
+          setOrderKey({ key: crypto.randomUUID(), fingerprint: '' })
+        throw new Error(j?.error || 'الطلب السابق اتلغى — ابعت طلبًا جديدًا')
+      }
       setPlaced({
         orderNo: j.orderNo, total: Number(j.total), deliveryFeeUnknown,
         whatsappText: orderWhatsappText({

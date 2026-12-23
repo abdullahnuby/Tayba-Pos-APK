@@ -8,6 +8,7 @@ export interface OfflineScope {
   organizationId: string | null
   userId: string | null
   branchId?: string | null
+  role?: string | null
 }
 
 export function scopeKey(scope: OfflineScope | null | undefined): string {

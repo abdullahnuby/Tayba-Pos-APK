@@ -18,14 +18,14 @@ interface StoreSettings {
   storeName: string
   storeAddress: string
   storePhone: string
-  storeTaxNumber: string
+  taxNumber: string
   storeLogo: string
   receiptFooter: string
   vatEnabled: string
   vatRate: string
   vatInclusive: string
-  saleInvoicePrefix: string
-  purchaseInvoicePrefix: string
+  invoicePrefix: string
+  purchasePrefix: string
   returnPrefix: string
   currency: string
   loyaltyEnabled: string
@@ -54,13 +54,16 @@ export function StoreSettingsSection() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ settings }),
       })
-      if (!res.ok) throw new Error('فشل الحفظ')
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(j.error || 'فشل الحفظ')
+      if (Array.isArray(j.ignored) && j.ignored.length)
+        throw new Error(`إعدادات غير معروفة لم تُحفظ: ${j.ignored.join('، ')}`)
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['store-settings'] })
       toast.success('تم حفظ الإعدادات')
     },
-    onError: () => toast.error('فشل الحفظ'),
+    onError: (e: Error) => toast.error(e.message || 'فشل الحفظ'),
   })
 
   function save() {
@@ -88,7 +91,7 @@ export function StoreSettingsSection() {
           <CardTitle className="text-base flex items-center gap-2">
             <Store className="size-4" /> معلومات المحل
           </CardTitle>
-          <CardDescription>تظهر في رأس الفاتورة والإيصالات</CardDescription>
+          <CardDescription>تظهر في رأس الفاتورة والإيصالات (80مم وA4)</CardDescription>
         </CardHeader>
         <CardContent className="grid grid-cols-2 gap-3 px-4 sm:px-6">
           <div className="col-span-2 space-y-1.5 sm:col-span-1">
@@ -105,7 +108,7 @@ export function StoreSettingsSection() {
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="st">السجل الضريبي</Label>
-            <Input id="st" value={form.storeTaxNumber || ''} onChange={(e) => update('storeTaxNumber', e.target.value)} dir="ltr" />
+            <Input id="st" value={form.taxNumber || ''} onChange={(e) => update('taxNumber', e.target.value)} dir="ltr" />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="sf">تذييل الإيصال</Label>
@@ -149,15 +152,15 @@ export function StoreSettingsSection() {
         <CardContent className="grid grid-cols-1 gap-3 px-4 sm:grid-cols-3 sm:px-6">
           <div className="space-y-1.5">
             <Label htmlFor="sip">بادئة بيع</Label>
-            <Input id="sip" value={form.saleInvoicePrefix || 'INV'} onChange={(e) => update('saleInvoicePrefix', e.target.value)} dir="ltr" />
+            <Input id="sip" value={form.invoicePrefix || 'S'} onChange={(e) => update('invoicePrefix', e.target.value)} dir="ltr" />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="pip">بادئة شراء</Label>
-            <Input id="pip" value={form.purchaseInvoicePrefix || 'PUR'} onChange={(e) => update('purchaseInvoicePrefix', e.target.value)} dir="ltr" />
+            <Input id="pip" value={form.purchasePrefix || 'P'} onChange={(e) => update('purchasePrefix', e.target.value)} dir="ltr" />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="rp">بادئة مرتجع</Label>
-            <Input id="rp" value={form.returnPrefix || 'RET'} onChange={(e) => update('returnPrefix', e.target.value)} dir="ltr" />
+            <Input id="rp" value={form.returnPrefix || 'R'} onChange={(e) => update('returnPrefix', e.target.value)} dir="ltr" />
           </div>
           <div className="space-y-1.5 sm:col-span-3">
             <Label>GS1 Company Prefix (اختياري)</Label>

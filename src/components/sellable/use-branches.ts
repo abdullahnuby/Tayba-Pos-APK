@@ -29,9 +29,9 @@ export function setSelectedBranchId(id: string) {
  * endpoint does not exist, so branches are local drafts only and are
  * labelled as such — they do not split inventory by themselves.
  *
- * NOTE: selecting a branch here is a UI preference. The current API scopes
- * data by the signed-in user's branch_id and ignores branchId on GET, so
- * re-scoping POS/inventory/reports needs a server change.
+ * Selecting a branch scopes POS/purchases/stocktake/reports: main.tsx
+ * appends ?branchId= to API calls and the server verifies access
+ * (manager/admin any shop branch, cashier own branch only).
  */
 export function useBranches() {
   const qc = useQueryClient()
@@ -61,7 +61,11 @@ export function useBranches() {
   const branches: BranchInfo[] = serverMode && query.data?.length ? query.data : localBranches
   const selected = branches.find(b => b.id === selectedId) || branches[0] || null
 
-  const select = useCallback((id: string) => setSelectedBranchId(id), [])
+  const select = useCallback((id: string) => {
+    setSelectedBranchId(id)
+    // Everything branch-scoped refetches under the new branch.
+    void qc.invalidateQueries()
+  }, [qc])
 
   const addLocalBranch = useCallback((branch: BranchInfo) => {
     setLocalBranches(prev => {

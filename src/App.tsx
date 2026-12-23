@@ -72,10 +72,14 @@ function PosApp() {
   const [user, setUser] = useState<SessionUser | null>(null)
 
   const enterApp = useCallback((nextUser: SessionUser) => {
+    if (nextUser.role === 'cashier') {
+      try { localStorage.removeItem('kayan-selected-branch-v1') } catch { /* ignore */ }
+    }
     setOfflineScope({
       organizationId: nextUser.organizationId ?? null,
       userId: nextUser.id,
       branchId: nextUser.branchId ?? null,
+      role: nextUser.role,
     })
     setUser(nextUser)
     setView('app')

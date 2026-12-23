@@ -61,7 +61,9 @@ export interface OfflineSalePayload {
   payments?: Array<{ method: string; amount: number }>
   items: OfflineSaleItem[]
   discount: number
-  /** items total - discount, recomputed locally; server must recompute too. */
+  taxRate?: number
+  taxInclusive?: boolean
+  /** items total - discount + VAT, recomputed locally; server recomputes too. */
   total: number
   note: string | null
   /** Set only by the 'retry-as-is' conflict resolution. */
@@ -83,6 +85,8 @@ export interface OfflineSaleInput {
   scope?: OfflineScope | null
   items: OfflineSaleItem[]
   discount?: number
+  taxRate?: number
+  taxInclusive?: boolean
   note?: string | null
 }
 
@@ -189,7 +193,10 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
       : {}),
     items,
     discount,
-    total: roundMoney(Math.max(0, subtotal - discount)),
+    ...(input.taxRate ? { taxRate: input.taxRate, taxInclusive: Boolean(input.taxInclusive) } : {}),
+    total: roundMoney(Math.max(0, subtotal - discount)
+      + (input.taxRate && !input.taxInclusive
+        ? Math.round(Math.max(0, subtotal - discount) * input.taxRate) / 100 : 0)),
     note: input.note ?? null,
   }
 }
@@ -232,7 +239,10 @@ export class SaleQueue {
     if (!this.scope || (!this.scope.organizationId && !this.scope.userId)) return true
     // Legacy unscoped entries stay quarantined (invisible, never synced
     // under whoever logs in next) until explicitly claimed.
-    return scopeMatches(sale.owner, this.scope)
+    // A cashier sees/syncs only their own queue; a manager may drain a
+    // cashier's pending sales for the same shop+branch.
+    return scopeMatches(sale.owner, this.scope,
+      { requireUser: this.scope.role === 'cashier' })
   }
 
   /**
@@ -529,22 +539,50 @@ export class SaleQueue {
       } else if (strategy === 'adjust-to-available') {
         const byVariant = new Map(sale.conflicts.map((c) => [c.variantId, c]))
         const items: OfflineSaleItem[] = []
+        // Available stock is shared across lines of one variant (piece +
+        // dozen), and a pack line may only shrink in whole packs —
+        // otherwise the resubmitted invoice is rejected again.
+        const remainingByVariant = new Map<string, number>()
         for (const item of sale.payload.items) {
           const conflict = byVariant.get(item.variantId)
           if (!conflict || conflict.reason !== 'insufficient_stock') {
             items.push(item)
             continue
           }
-          const available = Math.max(0, conflict.available ?? 0)
-          if (available > 0) items.push({ ...item, quantity: Math.min(item.quantity, available) })
-          detail += `${item.variantId}: ${item.quantity} -> ${Math.min(item.quantity, available)}; `
+          if (!remainingByVariant.has(item.variantId))
+            remainingByVariant.set(item.variantId, Math.max(0, conflict.available ?? 0))
+          const available = remainingByVariant.get(item.variantId)!
+          const factor = Math.max(1, item.factor || 1)
+          const shrunk = Math.min(item.quantity, Math.floor(available / factor) * factor)
+          remainingByVariant.set(item.variantId, available - shrunk)
+          if (shrunk > 0) items.push({ ...item, quantity: shrunk })
+          detail += `${item.variantId}: ${item.quantity} -> ${shrunk}; `
         }
         if (items.length === 0) {
           sale.status = 'cancelled'
           detail += 'nothing left in stock, sale cancelled'
         } else {
+          const subtotal = roundMoney(items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0))
+          const discount = Math.min(sale.payload.discount, subtotal)
+          const net = roundMoney(subtotal - discount)
+          const total = sale.payload.taxRate && !sale.payload.taxInclusive
+            ? roundMoney(net + Math.round(net * sale.payload.taxRate) / 100) : net
+          // Cap payments at the new total (excess was refunded at the
+          // counter): non-cash first, cash takes the remainder.
+          let payments = sale.payload.payments
+          let paid = sale.payload.paid
+          if (payments?.length) {
+            let room = total
+            payments = [...payments]
+              .sort((a, b) => (a.method === 'cash' ? 1 : 0) - (b.method === 'cash' ? 1 : 0))
+              .map(pay => { const kept = roundMoney(Math.min(pay.amount, room)); room = roundMoney(room - kept); return { ...pay, amount: kept } })
+              .filter(pay => pay.amount > 0)
+            paid = roundMoney(payments.reduce((sum, pay) => sum + pay.amount, 0))
+          } else if (paid != null) {
+            paid = Math.min(paid, total)
+          }
           sale.payload = normalizeSalePayload(
-            { ...sale.payload, items, discount: sale.payload.discount },
+            { ...sale.payload, items, discount, payments, paid },
             this.now(),
           )
           sale.status = 'pending'

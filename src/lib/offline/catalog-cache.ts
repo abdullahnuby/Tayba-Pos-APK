@@ -64,6 +64,8 @@ export interface CatalogProductInput {
     color?: string | null
     sell_price?: number
     sellPrice?: number
+    saleUnitFactor?: number
+    sale_unit_factor?: number
     quantity?: number
     // cost_price may be present on input; it is never copied to the cache.
     [key: string]: unknown
@@ -114,7 +116,10 @@ export class CatalogCache {
       }
       const variants: CachedVariant[] = []
       for (const v of product.variants ?? []) {
-        const sellPrice = Number(v.sellPrice ?? v.sell_price)
+        // sellPrice is per sale unit (e.g. dozen): cache the per-piece
+        // price the emergency sale charges by.
+        const factor = Math.max(1, Math.trunc(Number(v.saleUnitFactor ?? v.sale_unit_factor) || 1))
+        const sellPrice = Number(v.sellPrice ?? v.sell_price) / factor
         if (!v.id || !Number.isFinite(sellPrice) || sellPrice < 0 || seenVariants.has(v.id)) {
           dropped++
           continue

@@ -434,8 +434,8 @@ const CHILD_PARENT: Partial<Record<BackupTable, [string, BackupTable]>> = {
 }
 const SETTINGS_KEYS = new Set(['storeName', 'currency', 'storeAddress', 'storePhone',
   'taxNumber', 'vatEnabled', 'vatRate', 'vatInclusive', 'invoicePrefix', 'purchasePrefix',
-  'returnPrefix', 'loyaltyRate', 'receiptFooter', 'gs1CompanyPrefix', 'storeTemplate',
-  'sizePresets', 'barcodeLabelSize', 'onlineStoreEnabled', 'onlineStoreTagline',
+  'returnPrefix', 'loyaltyEnabled', 'loyaltyRate', 'receiptFooter', 'gs1CompanyPrefix', 'storeTemplate',
+  'sizePresets', 'barcodeLabelSize', 'barcodeLabelCalibration', 'onlineStoreEnabled', 'onlineStoreTagline',
   'onlineDeliveryFee', 'onlineFreeDeliveryAbove', 'onlineDeliveryEnabled',
   'onlinePickupEnabled', 'onlineWhatsapp', 'onlineStoreImage', 'onlineStoreDomain'])
 // Polymorphic reference_id targets (no DB FK). Unknown/dangling pointers are

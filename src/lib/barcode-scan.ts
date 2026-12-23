@@ -211,3 +211,20 @@ export function supportedNativeFormats(supported: readonly string[] | null | und
   if (!supported?.length) return [...NATIVE_BARCODE_FORMATS]
   return NATIVE_BARCODE_FORMATS.filter(format => supported.includes(format))
 }
+
+/** All variants carrying a (possibly shared factory) code, exact first. */
+export function findAllByBarcodeCode<T>(
+  items: readonly T[],
+  rawCode: string,
+  barcodeOf: (item: T) => string | null | undefined,
+  skuOf: (item: T) => string | null | undefined,
+): T[] {
+  const code = normalizeBarcodeCode(rawCode)
+  if (!code) return []
+  const exact = items.filter(item => exactCodeMatch(barcodeOf(item), code))
+  if (exact.length) return exact
+  const sku = items.filter(item => exactCodeMatch(skuOf(item), code))
+  if (sku.length) return sku
+  return items.filter(item => barcodeCodesMatch(barcodeOf(item), code)
+    || barcodeCodesMatch(skuOf(item), code))
+}

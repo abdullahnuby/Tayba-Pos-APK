@@ -24,6 +24,7 @@ type Props = {
   onLabelSizeChange?: (size: LabelSizeId) => void
   onTestPrint: () => void
   sample: BarcodeLabelItem
+  hasSavedCalibration?: boolean
 }
 
 const LOCAL_PRINTER_KEY = 'kayan-label-printer'
@@ -38,9 +39,9 @@ function Stepper({ label, value, min, max, step, unit, onChange }: {
     <div className="flex items-center justify-between gap-2 text-xs font-black">
       <span>{label}</span>
       <span className="flex items-center gap-1">
-        <button type="button" aria-label={`تقليل ${label}`} className="grid size-7 place-items-center rounded-lg border bg-background" onClick={() => onChange(clamp(value - step))}><Minus className="size-3.5" /></button>
+        <button type="button" aria-label={`تقليل ${label}`} className="grid size-11 place-items-center rounded-lg border bg-background" onClick={() => onChange(clamp(value - step))}><Minus className="size-3.5" /></button>
         <span className="min-w-16 text-center tabular-nums" dir="ltr">{value} {unit}</span>
-        <button type="button" aria-label={`زيادة ${label}`} className="grid size-7 place-items-center rounded-lg border bg-background" onClick={() => onChange(clamp(value + step))}><Plus className="size-3.5" /></button>
+        <button type="button" aria-label={`زيادة ${label}`} className="grid size-11 place-items-center rounded-lg border bg-background" onClick={() => onChange(clamp(value + step))}><Plus className="size-3.5" /></button>
       </span>
     </div>
     <input type="range" aria-label={label} className="w-full accent-primary" min={min} max={max} step={step} value={value}
@@ -48,7 +49,7 @@ function Stepper({ label, value, min, max, step, unit, onChange }: {
   </div>
 }
 
-export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, profiles, activeProfile, onSelectProfile, onSave, saving, savedMessage, onReset, onLabelSizeChange, onTestPrint, sample }: Props) {
+export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, profiles, activeProfile, onSelectProfile, onSave, saving, savedMessage, onReset, onLabelSizeChange, onTestPrint, sample, hasSavedCalibration }: Props) {
   const [profileName, setProfileName] = useState(activeProfile)
   const [zoom, setZoom] = useState(1.6)
   const [printerName, setPrinterName] = useState('')
@@ -81,10 +82,15 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
       const preset = presets.find(p => p.id === saved?.presetId) || presetForPrinterName(saved?.name, labelSize)
       if (preset) {
         setPrinterName(saved.name || preset.name)
-        setDetectMsg(`طابعة محفوظة على الجهاز ده: ${saved.name || preset.name} — اتطبق بريسيتها.`)
-        if (preset.labelSize !== labelSize) onLabelSizeChange?.(preset.labelSize)
-        onChange({ ...preset.calibration })
-        setProfileName(preset.profileName)
+        if (hasSavedCalibration) {
+          // Saved shop calibration wins over the device preset.
+          setDetectMsg(`طابعة محفوظة على الجهاز ده: ${saved.name || preset.name} — معايرة المحل المحفوظة شغالة ومش هتتدهس بالبريسيت.`)
+        } else {
+          setDetectMsg(`طابعة محفوظة على الجهاز ده: ${saved.name || preset.name} — اتطبق بريسيتها.`)
+          if (preset.labelSize !== labelSize) onLabelSizeChange?.(preset.labelSize)
+          onChange({ ...preset.calibration })
+          setProfileName(preset.profileName)
+        }
       }
     } catch { /* no saved printer */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps

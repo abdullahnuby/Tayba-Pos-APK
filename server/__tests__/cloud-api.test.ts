@@ -306,7 +306,7 @@ describe('cloud API', () => {
     const socks = await call('GET', '/api/products?q=SK-001')
     expect(socks.data.items[0].variants[0].quantity).toBe(25)
     // Re-import without a barcode column keeps the printed label barcode.
-    expect(socks.data.items[0].variants[0].barcode).toBe('622000000001')
+    expect(socks.data.items[0].variants[0].barcode).toBe('0622000000001') // canonical EAN-13 form of the 12-digit UPC
     const stale = await call('POST', '/api/stock-adjustments', { items:[{ variantId, actualQuantity:8, expectedQuantity:999 }] })
     expect(stale.status).toBe(409)
   })

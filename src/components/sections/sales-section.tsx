@@ -59,7 +59,8 @@ import { VoiceSearchDialog } from './sales/VoiceSearchDialog'
 import { CustomerAskedDialog } from './sales/CustomerAskedDialog'
 import type { ApiError, CartItem, Customer, PaymentMethod, Product, Sale, SessionUser, Variant } from './sales/sales-types'
 import { attemptCheckout } from '@/lib/offline/checkout-offline'
-import { findByBarcodeCode, normalizeBarcodeCode } from '@/lib/barcode-scan'
+import { findAllByBarcodeCode, normalizeBarcodeCode } from '@/lib/barcode-scan'
+import { getSelectedBranchId } from '@/components/sellable/use-branches'
 import { stableIdempotencyKey } from '@/lib/idempotency'
 import { catalogCache, enqueueOfflineSale, getOfflineScope } from '@/components/sellable/offline-runtime'
 import { loadOfflineShift, saveOfflineShift } from '@/lib/offline/session'
@@ -643,11 +644,20 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     if (!normalized) return false
 
     const flat = products.flatMap(p => p.variants.map(v => ({ v, name: p.name })))
-    const found = findByBarcodeCode(flat, normalized, x => x.v.barcode, x => x.v.sku)
+    const matches = findAllByBarcodeCode(flat, normalized, x => x.v.barcode, x => x.v.sku)
+    const found = matches[0]
 
     if (!found) {
       toast.error(`اتقرأ الباركود ${normalized} بس مش موجود في المنتجات`)
       return false
+    }
+    if (matches.length > 1) {
+      // Shared factory barcode: the cashier picks the size in hand.
+      setSelectedProduct({
+        id: 'shared-barcode', name: `${found.name} — اختر المقاس`,
+        variants: matches.map(m => ({ ...m.v, product: { id: 'shared-barcode', name: m.name } })),
+      } as Product)
+      return true
     }
     // A scan is a piece in hand: add the default unit immediately instead
     // of opening the unit picker after every label. Dozens are still one
@@ -670,13 +680,16 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     const safePaid = roundMoney(allocations.reduce((sum, payment) => sum + payment.amount, 0))
     const primary = [...allocations].sort((a, b) => b.amount - a.amount)[0]?.method
 
-    const branchId = user.branchId || user.branch_id || undefined
+    const branchId = (user.role !== 'cashier' && getSelectedBranchId())
+      || user.branchId || user.branch_id || undefined
     const payload: Record<string, unknown> = {
       registerSessionId: openShift?.id || undefined,
       branchId: branchId && /^[0-9a-f-]{36}$/i.test(branchId) ? branchId : undefined,
       customerId: customerId || undefined,
       date: status === 'completed' && historical && user.role !== 'cashier' ? saleDate : undefined,
       discount: roundMoney(discount),
+      taxRate: vatRate || undefined,
+      taxInclusive: vatInclusive || undefined,
       paid: safePaid,
       payments: allocations,
       paymentMethod: status === 'draft' ? 'cash' : (primary || 'credit'),
