@@ -32,6 +32,7 @@ import {
   parseLabelCalibrationProfiles,
   labelPrinterPresets,
   presetForPrinterName,
+  rotateLabelCalibration,
   XP233B_50X30_PRESET,
   validEAN13,
   validUPCA,
@@ -201,6 +202,23 @@ describe('in-app label calibration', () => {
     expect(html).toContain('padding:1mm 2mm')
     expect(html).toContain('.name{font-weight:800;font-size:7.2px')
     expect(html).toContain('.bars svg{width:100%;height:6mm')
+  })
+
+  it('rotating to 90 turns the whole label: page, margins and content together', () => {
+    const landscape = { ...defaultLabelCalibration('50x30'), rotation: 0 as const, widthMm: 50, heightMm: 30, marginXMm: 2, marginYMm: 1, offsetXMm: 1.5, offsetYMm: -1 }
+    const turned = rotateLabelCalibration(landscape, 90)
+    // Page swaps to portrait, margins swap with it, offset rotates.
+    expect(turned).toMatchObject({ rotation: 90, widthMm: 30, heightMm: 50, marginXMm: 1, marginYMm: 2, offsetXMm: 1, offsetYMm: 1.5 })
+    const html = buildBarcodeLabelsHtml([item(1)], '50x30', turned)
+    expect(html).toContain('@page{size:30mm 50mm;margin:0}')
+    // Readable content keeps its real 50×30 shape inside the turned page.
+    expect(html).toContain('width:calc(50mm - 0.4mm);height:calc(30mm - 0.4mm)')
+    expect(html).toContain('rotate(90deg)')
+    // Turning back restores the exact original calibration.
+    expect(rotateLabelCalibration(turned, 0)).toEqual(landscape)
+    // 90 -> 270 keeps the portrait page; 0 -> 180 keeps landscape.
+    expect(rotateLabelCalibration(turned, 270)).toMatchObject({ rotation: 270, widthMm: 30, heightMm: 50 })
+    expect(rotateLabelCalibration(landscape, 180)).toMatchObject({ rotation: 180, widthMm: 50, heightMm: 30, offsetXMm: -1.5, offsetYMm: 1 })
   })
 
   it('clamps wild calibration values and defaults per size', () => {

@@ -151,6 +151,40 @@ export function normalizeLabelCalibration(raw: unknown, labelSize: LabelSizeId):
   }
 }
 
+/**
+ * Rotate the WHOLE label — page, frame, margins and content together.
+ *
+ * Abdullah, 2026-12-23: «مش المفروض لو اختارت ٩٠ تلف كلها». The old
+ * rotation buttons only changed the inner content's CSS rotate() while
+ * the page stayed 50×30, so picking 90° squeezed a portrait 30×50
+ * content box inside the same landscape page instead of turning the
+ * sticker itself. Crossing between landscape (0/180) and portrait
+ * (90/270) must swap the page width/height (and the x/y margins) so
+ * the preview frame, the @page size and the printed sticker all turn
+ * together and the readable content keeps its real 50×30 shape.
+ * Offsets rotate with the label so a nudge stays on the same edge.
+ */
+export function rotateLabelCalibration(cal: LabelCalibration, rotation: LabelCalibration['rotation']): LabelCalibration {
+  const wasSwapped = cal.rotation === 90 || cal.rotation === 270
+  const isSwapped = rotation === 90 || rotation === 270
+  const swap = wasSwapped !== isSwapped
+  const delta = ((rotation - cal.rotation) % 360 + 360) % 360
+  const { offsetXMm: x, offsetYMm: y } = cal
+  const offset = delta === 90 ? { offsetXMm: -y, offsetYMm: x }
+    : delta === 180 ? { offsetXMm: -x, offsetYMm: -y }
+    : delta === 270 ? { offsetXMm: y, offsetYMm: -x }
+    : { offsetXMm: x, offsetYMm: y }
+  return {
+    ...cal,
+    rotation,
+    widthMm: swap ? cal.heightMm : cal.widthMm,
+    heightMm: swap ? cal.widthMm : cal.heightMm,
+    marginXMm: swap ? cal.marginYMm : cal.marginXMm,
+    marginYMm: swap ? cal.marginXMm : cal.marginYMm,
+    ...offset,
+  }
+}
+
 /** Parse the saved per-shop/per-printer profiles JSON from store settings. */
 export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSizeId): LabelCalibrationProfiles {
   let parsed: any = raw

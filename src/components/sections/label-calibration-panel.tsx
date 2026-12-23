@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatEGP } from '@/lib/format'
 import {
-  barcodeBits, labelPrinterPresets, presetForPrinterName,
+  barcodeBits, labelPrinterPresets, presetForPrinterName, rotateLabelCalibration,
   type BarcodeLabelItem, type LabelCalibration, type LabelPrinterPreset, type LabelSizeId,
 } from '@/lib/barcode-labels'
 
@@ -195,7 +195,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
         <div className="flex flex-wrap justify-center gap-2">
           {[0, 90, 180, 270].map(deg => (
             <Button key={deg} type="button" size="sm" variant={cal.rotation === deg ? 'default' : 'outline'}
-              onClick={() => set({ rotation: deg as LabelCalibration['rotation'] })}>
+              onClick={() => onChange(rotateLabelCalibration(cal, deg as LabelCalibration['rotation']))}>
               دوران {deg}°
             </Button>
           ))}
