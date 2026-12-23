@@ -24,6 +24,7 @@
  * and there is no sync endpoint to drain the queue into.
  */
 import type { OfflineSaleInput } from './sale-queue'
+import { roundMoney } from '../money'
 
 export interface CheckoutPayloadItem {
   variantId: string
@@ -80,7 +81,7 @@ export interface CheckoutDeps {
 
 export const CHECKOUT_TIMEOUT_MS = 15_000
 
-const money = (v: unknown) => Math.round((Number(v) || 0) * 100) / 100
+const money = (v: unknown) => roundMoney(Number(v) || 0)
 
 /**
  * Reasons a completed sale must NOT be queued even when the network
@@ -121,7 +122,7 @@ export function checkoutQueueBlocker(
   const net = money(Math.max(0, subtotal - discount))
   const taxRate = Math.max(0, Number(payload.taxRate) || 0)
   const total = payload.taxInclusive || taxRate <= 0 ? net
-    : money(net + Math.round(net * taxRate) / 100)
+    : money(net + roundMoney(net * taxRate / 100))
   if (discount < 0 || discount > subtotal) return 'خصم غير صالح'
   if (context.role === 'cashier' && subtotal > 0 && discount / subtotal > 0.05) {
     // Same 5% rule the server enforces online AND at sync time. Manager

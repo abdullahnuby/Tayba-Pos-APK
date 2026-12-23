@@ -101,6 +101,12 @@ export async function createJsonBackup(
   const cleanTables: BackupTables = {}
   const counts: Record<string, number> = {}
   for (const [table, rows] of Object.entries(tables)) {
+    // "__proto__" as a table name would silently vanish from the JSON
+    // (assignment sets the prototype, not a key) — a backup that loses a
+    // table while reporting success. Refuse it outright.
+    if (['__proto__', 'constructor', 'prototype'].includes(table)) {
+      throw new Error(`Backup table name "${table}" is not allowed`)
+    }
     if (!Array.isArray(rows)) throw new Error(`Backup table "${table}" is not an array`)
     cleanTables[table] = rows.map((row) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
@@ -142,11 +148,42 @@ function structuralCheck(backup: Partial<JsonBackup>): { errors: string[]; warni
   const warnings: string[] = []
   if (backup.format !== BACKUP_FORMAT) errors.push(`unknown format: ${String(backup.format)}`)
   if (backup.version !== BACKUP_VERSION) {
-    errors.push(`unsupported backup version: ${String(backup.version)}`)
+    errors.push(typeof backup.version === 'number' && backup.version > BACKUP_VERSION
+      ? `backup version ${backup.version} is newer than this app supports (${BACKUP_VERSION}) — update the app first`
+      : `unsupported backup version: ${String(backup.version)}`)
+  }
+  if (typeof backup.createdAt !== 'string' || Number.isNaN(Date.parse(backup.createdAt))) {
+    errors.push('missing or invalid createdAt')
+  } else if (Date.parse(backup.createdAt) > Date.now() + 24 * 3600 * 1000) {
+    warnings.push('backup createdAt is in the future — check the device clock')
   }
   if (!backup.tables || typeof backup.tables !== 'object' || Array.isArray(backup.tables)) {
     errors.push('missing tables object')
     return { errors, warnings }
+  }
+  // Partial/empty backups must never verify as "ok": counts are required
+  // and must cover exactly the tables present, and at least one row must
+  // exist. (The checksum is recomputable by anyone, so it cannot vouch
+  // for completeness on its own.)
+  const tableNames = Object.keys(backup.tables)
+  if (!backup.counts || typeof backup.counts !== 'object' || Array.isArray(backup.counts)) {
+    errors.push('missing counts object — partial backup refused')
+  } else {
+    for (const name of Object.keys(backup.counts)) {
+      if (!tableNames.includes(name)) {
+        errors.push(`counts lists table "${name}" that is absent from tables — partial backup refused`)
+      }
+    }
+    for (const name of tableNames) {
+      if (!(name in backup.counts)) {
+        errors.push(`counts is missing table "${name}" — partial backup refused`)
+      }
+    }
+  }
+  for (const name of tableNames) {
+    if (['__proto__', 'constructor', 'prototype'].includes(name)) {
+      errors.push(`table name "${name}" is not allowed`)
+    }
   }
   for (const [table, rows] of Object.entries(backup.tables)) {
     if (!Array.isArray(rows)) {
@@ -162,12 +199,15 @@ function structuralCheck(backup: Partial<JsonBackup>): { errors: string[]; warni
       const id = (row as Record<string, unknown>).id
       if (id != null) {
         const key = String(id)
-        if (seenIds.has(key)) warnings.push(`table "${table}" has duplicate id "${key}"`)
+        // Duplicate ids would collide on restore — an error, not a warning.
+        if (seenIds.has(key)) errors.push(`table "${table}" has duplicate id "${key}"`)
         seenIds.add(key)
       }
       for (const field of Object.keys(row as Record<string, unknown>)) {
         if (SENSITIVE_KEY.test(field)) {
-          warnings.push(`table "${table}" contains sensitive field "${field}"`)
+          // Export strips credential fields; one still present means a
+          // crafted/leaky file (checksum can be recomputed) — refuse it.
+          errors.push(`table "${table}" contains sensitive field "${field}"`)
           break
         }
       }
@@ -177,6 +217,9 @@ function structuralCheck(backup: Partial<JsonBackup>): { errors: string[]; warni
       errors.push(`table "${table}" count mismatch: declared ${declared}, actual ${rows.length}`)
     }
   }
+  const totalRows = Object.values(backup.tables)
+    .reduce((sum, rows) => sum + (Array.isArray(rows) ? rows.length : 0), 0)
+  if (totalRows === 0) errors.push('backup contains no rows — empty backup refused')
   if (!backup.checksum || backup.checksum.algorithm !== 'sha256' || !backup.checksum.value) {
     errors.push('missing sha256 checksum')
   }

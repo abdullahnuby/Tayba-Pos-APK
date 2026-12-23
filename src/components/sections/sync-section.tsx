@@ -57,6 +57,7 @@ export function SyncSection({ user }: { user?: { role: string } }) {
 
   async function restoreFromFile(file: File) {
     if (!isAdmin) { toast.error('الاستعادة للمدير العام فقط'); return }
+    if (file.size > 256 * 1024 * 1024) { toast.error('حجم ملف النسخة أكبر من 256MB — الملف ده مش نسخة كيان صالحة'); return }
     if (!window.confirm(`استعادة «${file.name}» (${(file.size/1024/1024).toFixed(2)} MB) ستستبدل قاعدة البيانات الحالية بالكامل. أكمل؟`)) return
     setRestoreBusy(true)
     try {

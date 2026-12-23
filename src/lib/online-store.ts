@@ -3,6 +3,29 @@
 // storefront, the admin panel and tests all agree; the server re-checks
 // prices/stock from the database and never trusts these numbers.
 
+/** Arabic-Indic (٠١٢) and Persian (۰۱۲) digits are the same digits, and
+ *  a decimal comma («50,5») is a decimal point: phone identity and fee
+ *  settings must read them as meant, not as garbage/zero (scenario3). */
+export function toLatinDigits(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+    .replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+}
+export function parseSettingNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+  if (typeof raw !== 'string') return null
+  const text = toLatinDigits(raw).trim()
+  if (!/^\d+([.,]\d+)?$/.test(text)) return null
+  const n = Number(text.replace(',', '.'))
+  return Number.isFinite(n) ? n : null
+}
+const canonicalPhoneDigits = (raw: unknown) => {
+  let d = toLatinDigits(raw).replace(/\D/g, '')
+  if (d.startsWith('0020')) d = '0' + d.slice(4)
+  else if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2)
+  return d
+}
+
 export type OnlineOrderStatus =
   | 'new' | 'confirmed' | 'preparing' | 'ready' | 'shipped' | 'delivered' | 'cancelled' | 'returned'
 
@@ -71,11 +94,13 @@ export const DEFAULT_ONLINE_STORE_SETTINGS: OnlineStoreSettings = {
 }
 
 const num = (v: unknown) => {
-  const n = Number(v)
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0
+  const n = parseSettingNumber(v)
+  return n !== null && n > 0 ? Math.round(n * 100) / 100 : 0
 }
 const bool = (v: unknown, fallback: boolean) =>
-  v === undefined || v === null || v === '' ? fallback : String(v) === 'true' || v === true
+  v === undefined || v === null || v === ''
+    ? fallback
+    : v === true || String(v).trim().toLowerCase() === 'true'
 
 /** Settings live in the per-org settings table as onlineStore* keys. */
 export function parseOnlineStoreSettings(raw: Record<string, unknown> | null | undefined): OnlineStoreSettings {
@@ -93,7 +118,7 @@ export function parseOnlineStoreSettings(raw: Record<string, unknown> | null | u
     image: String(s.onlineStoreImage ?? s.image ?? '').trim(),
     domain: String(s.onlineStoreDomain ?? s.domain ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0],
     vatEnabled: bool(s.vatEnabled, false),
-    vatRate: (() => { const r = Number(s.vatRate); return Number.isFinite(r) && r > 0 && r <= 100 ? r : 0 })(),
+    vatRate: (() => { const r = parseSettingNumber(s.vatRate); return r !== null && r > 0 && r <= 100 ? r : 0 })(),
     vatInclusive: bool(s.vatInclusive, false),
   }
 }
@@ -155,6 +180,7 @@ export interface CheckoutInput {
   fulfillment: 'delivery' | 'pickup'
   city?: string
   address?: string
+  notes?: string
   pickupBranchKey?: string
   lines: CartLine[]
 }
@@ -166,9 +192,13 @@ export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSett
   if (input.lines.some(l => !l.variantId || !Number.isInteger(l.quantity) || l.quantity <= 0))
     return 'كمية غير صحيحة في السلة'
   if (!input.name.trim()) return 'اكتب اسمك'
-  let digits = input.phone.replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
-  if (digits.startsWith('0020')) digits = '0' + digits.slice(4)
-  else if (digits.startsWith('20') && digits.length === 12) digits = '0' + digits.slice(2)
+  // Mirror the server limits: over-limit text is refused with a message,
+  // never silently truncated (the address tail is the apartment/floor).
+  if (input.name.trim().length > 120) return 'الاسم طويل زيادة — اختصره لـ120 حرف أو أقل'
+  if (String(input.city ?? '').trim().length > 80) return 'المدينة طويل زيادة — اختصرها لـ80 حرف أو أقل'
+  if (String(input.address ?? '').trim().length > 300) return 'العنوان طويل زيادة — اختصره لـ300 حرف أو أقل'
+  if (String(input.notes ?? '').trim().length > 500) return 'الملاحظات طويل زيادة — اختصرها لـ500 حرف أو أقل'
+  const digits = canonicalPhoneDigits(input.phone)
   if (!/^01[0125]\d{8}$/.test(digits)) return 'اكتب رقم موبايل مصري صحيح (01xxxxxxxxx)'
   if (input.fulfillment === 'delivery') {
     if (!settings.deliveryEnabled) return 'التوصيل غير متاح حاليًا، اختر الاستلام من المحل'
@@ -183,7 +213,7 @@ export function validateCheckout(input: CheckoutInput, settings: OnlineStoreSett
 
 /** wa.me link for an Egyptian/international number, or null. */
 export function whatsappLink(raw: string, text?: string): string | null {
-  let d = String(raw || '').replace(/\D/g, '')
+  let d = toLatinDigits(raw).replace(/\D/g, '')
   if (d.startsWith('00')) d = d.slice(2)
   if (d.startsWith('0') && d.length === 11) d = '20' + d.slice(1)
   if (d.length < 10 || d.length > 15) return null
@@ -313,8 +343,10 @@ export function cartFingerprint(
   // fingerprint, fixing a wrong phone/address after a lost response
   // reused the old key and the server returned the uncorrected order.
   const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim()
-  const phone = clean(customer?.phone)
-    .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
+  // Same number in 01 / +20 / 0020 / Arabic-digit form is the same
+  // order: retyping it after a lost response must reuse the key, not
+  // place a duplicate reservation.
+  const phone = canonicalPhoneDigits(customer?.phone)
   const who = customer
     ? [clean(customer.name), phone, clean(customer.city),
        clean(customer.address), clean(customer.notes)].join('\u0001')

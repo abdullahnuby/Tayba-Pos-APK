@@ -18,6 +18,8 @@ import {
   type SessionUser,
 } from './auth.js'
 import { priceSaleReturn } from '../src/lib/return-pricing.js'
+import { roundMoney, isExactCents, allocateCents, toCents } from '../src/lib/money.js'
+import { parseArabicNumber } from '../src/lib/arabic-number.js'
 
 type Json = Record<string, any> | any[] | null
 const json = (body: Json, status = 200, headers: Record<string, string> = {}) =>
@@ -113,7 +115,10 @@ export function clientIp(req: Request): string {
   return forwarded || 'local'
 }
 
-const money = (v: unknown) => Math.round(Number(v || 0) * 100) / 100
+// Half-up decimal rounding (src/lib/money): Math.round(v*100) ate a
+// piastre on exactly-half amounts (1.005 -> 1.00) and rounded negatives
+// toward +infinity, so charges and refunds disagreed.
+export const money = (v: unknown) => roundMoney(Number(v || 0))
 // Strict numeric input for stock/product fields: a negative or fractional
 // quantity is a data-entry error to reject, never silently clamp/truncate
 // (a mistyped -5 stocktake used to zero the shelf). Empty = caller default.
@@ -122,8 +127,13 @@ function strictInt(v: unknown, label: string, opts: { min?: number; fallback?: n
     if (opts.fallback !== undefined) return opts.fallback
     fail(`${label} مطلوب`)
   }
-  const n = Number(v)
-  if (!Number.isFinite(n) || !Number.isInteger(n)) fail(`${label} لازم يكون عددًا صحيحًا`)
+  // Booleans/arrays/objects coerce through Number() (true→1, [2]→2) and
+  // used to move real stock; only a number or numeric string is a count.
+  // Spreadsheet text (١٢٫٥ / 1,200.50) parses at face value; ambiguous
+  // text still fails instead of being guessed.
+  if (typeof v !== 'number' && typeof v !== 'string') fail(`${label} لازم يكون عددًا صحيحًا`)
+  const n = parseArabicNumber(v)
+  if (n === null || !Number.isFinite(n) || !Number.isInteger(n)) fail(`${label} لازم يكون عددًا صحيحًا`)
   if (opts.min !== undefined && n < opts.min) fail(`${label} لا يمكن أن يكون أقل من ${opts.min}`)
   return n
 }
@@ -132,8 +142,9 @@ function strictPrice(v: unknown, label: string, fallback?: number): number {
     if (fallback !== undefined) return fallback
     fail(`${label} مطلوب`)
   }
-  const n = Number(v)
-  if (!Number.isFinite(n) || n < 0) fail(`${label} لازم يكون رقمًا غير سالب`)
+  if (typeof v !== 'number' && typeof v !== 'string') fail(`${label} لازم يكون رقمًا غير سالب`)
+  const n = parseArabicNumber(v)
+  if (n === null || !Number.isFinite(n) || n < 0) fail(`${label} لازم يكون رقمًا غير سالب`)
   return money(n)
 }
 // One product-image rule everywhere (create / edit / image endpoint /
@@ -278,11 +289,32 @@ function aliasRow(row: any): any {
 const aliasRows = (rows: any[]) => rows.map(aliasRow)
 
 
+/** Arabic-Indic (٠١٢) and Persian (۰۱۲) digits are the same digits: every
+ *  phone/fee entry point converts both, or one customer typed on a
+ *  different keyboard becomes a second identity (scenario3). */
+export function toLatinDigits(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+    .replace(/[۰-۹]/g, c => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+}
+const phoneDigits = (raw: unknown) => toLatinDigits(raw).replace(/\D/g, '')
+/** Canonical Egyptian form of a full number in any written format:
+ *  01…, +20…, 0020… and bare 20… are one and the same customer. */
+function canonicalEgyptianDigits(d: string): string {
+  if (d.startsWith('0020')) return '0' + d.slice(4)
+  if (d.startsWith('20') && d.length === 12) return '0' + d.slice(2)
+  return d
+}
+/** Digits to match against phone_normalized when searching by phone:
+ *  a pasted +20/0020/Arabic-digit number finds the local-format record,
+ *  a partial number still matches as a substring. */
+export function phoneSearchDigits(raw: unknown): string {
+  return canonicalEgyptianDigits(phoneDigits(raw))
+}
 export function normalizePhone(raw: unknown): string | null {
-  let d = String(raw || '').replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
+  let d = phoneDigits(raw)
   if (!d) return null
-  if (d.startsWith('0020')) d = '0' + d.slice(4)
-  else if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2)
+  d = canonicalEgyptianDigits(d)
   if (d.length < 7 || d.length > 15) fail('رقم التليفون غير صحيح')
   return d
 }
@@ -290,10 +322,19 @@ export function normalizePhone(raw: unknown): string | null {
  *  01[0125] + 8 digits. Landlines and short/fake numbers never reserve stock
  *  and never enter a WhatsApp queue. */
 export function normalizeEgyptianMobile(raw: unknown): string | null {
-  let d = String(raw || '').replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/\D/g, '')
-  if (d.startsWith('0020')) d = '0' + d.slice(4)
-  else if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2)
+  const d = canonicalEgyptianDigits(phoneDigits(raw))
   return /^01[0125]\d{8}$/.test(d) ? d : null
+}
+/** Strict settings number: Arabic/Persian digits and one decimal comma
+ *  («50,5») count; thousands separators, signs, text and booleans do not.
+ *  Null = not a number the shop meant (callers reject or fall back). */
+export function parseSettingNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+  if (typeof raw !== 'string') return null
+  const text = toLatinDigits(raw).trim()
+  if (!/^\d+([.,]\d+)?$/.test(text)) return null
+  const n = Number(text.replace(',', '.'))
+  return Number.isFinite(n) ? n : null
 }
 const csvCell = (v: unknown) => {
   // Spreadsheet formula injection: neutralize a leading = + - @ (and the
@@ -316,6 +357,7 @@ function normalizeSalePayments(body: any, total: number, isDraft: boolean) {
   if (Array.isArray(body.payments)) {
     for (const payment of body.payments) {
       if (!['cash', 'card', 'transfer'].includes(payment?.method)) fail('طريقة دفع غير صحيحة')
+      if (!isExactCents(payment.amount)) fail('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
       const amount = money(payment.amount)
       if (amount < 0) fail('مبلغ دفع غير صحيح')
       if (amount > 0) byMethod.set(payment.method, money((byMethod.get(payment.method) || 0) + amount))
@@ -335,6 +377,7 @@ function normalizeSalePayments(body: any, total: number, isDraft: boolean) {
     else byMethod.delete('cash')
   } else if (body.paymentMethod !== 'credit') {
     const method = ['cash', 'card', 'transfer'].includes(body.paymentMethod) ? body.paymentMethod : 'cash'
+    if (body.paid != null && !isExactCents(body.paid)) fail('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
     tendered = Math.max(0, money(body.paid))
     // Only cash can overpay (change back). Card/transfer over the bill is
     // not change — recording it invented a cash refund that never happened.
@@ -835,9 +878,15 @@ async function onlineStoreSettings(db: Db, orgId: string) {
        AND (key LIKE 'online%' OR key IN ('vatEnabled','vatRate','vatInclusive'))`, [orgId])
   const raw: Record<string, string> = {}
   for (const r of rows) raw[r.key] = r.value
-  const bool = (v: any, fallback: boolean) => v === undefined || v === '' ? fallback : String(v) === 'true'
-  const num = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? money(n) : 0 }
-  const vatRate = Number(raw.vatRate)
+  const bool = (v: any, fallback: boolean) =>
+    v === undefined || v === '' ? fallback : String(v).trim().toLowerCase() === 'true'
+  // A fee typed with Arabic digits or a decimal comma («٥٠» / «50,5») is
+  // still a fee: reading it as 0 turned it into «calculated on confirm».
+  const num = (v: any) => {
+    const n = parseSettingNumber(v)
+    return n !== null && n > 0 ? money(n) : 0
+  }
+  const vatRate = parseSettingNumber(raw.vatRate) ?? NaN
   return {
     enabled: bool(raw.onlineStoreEnabled, true),
     tagline: String(raw.onlineStoreTagline || '').trim(),
@@ -867,6 +916,22 @@ function ensureOnlineOrderTaxSchema(db: Db): Promise<void> {
       await db.query('ALTER TABLE online_orders ADD COLUMN IF NOT EXISTS tax_inclusive boolean NOT NULL DEFAULT false')
     })().catch((e) => { onlineOrderTaxSchemaReady.delete(db); throw e })
     onlineOrderTaxSchemaReady.set(db, ready)
+  }
+  return ready
+}
+const expenseIdempotencySchemaReady = new WeakMap<Db, Promise<void>>()
+function ensureExpenseIdempotencySchema(db: Db): Promise<void> {
+  // One-time per database, idempotent (migration 0019 mirrors this for
+  // manual runs): expenses carry a client idempotency key so a
+  // double-submit / lost-response retry cannot post the expense twice.
+  let ready = expenseIdempotencySchemaReady.get(db)
+  if (!ready) {
+    ready = (async () => {
+      await db.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS idempotency_key text')
+      await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_expenses_org_idempotency
+        ON expenses(organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL`)
+    })().catch((e) => { expenseIdempotencySchemaReady.delete(db); throw e })
+    expenseIdempotencySchemaReady.set(db, ready)
   }
   return ready
 }
@@ -1860,7 +1925,18 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const orgId = shop.org.id
       const settings = shop.settings
       if (String(body.website || '').trim()) fail('تعذر إرسال الطلب، حاول تاني')
-      const customerName = String(body.customerName || body.name || '').trim().slice(0, 120)
+      // One clean line per identity field: embedded newlines/control or
+      // bidi-override characters forge extra lines in the WhatsApp/admin
+      // order text. Over-limit text is refused, never silently truncated
+      // (the cut tail of an address is the apartment/floor).
+      const cleanField = (raw: unknown, label: string, max: number) => {
+        const text = String(raw ?? '')
+          .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, ' ')
+          .replace(/\s+/g, ' ').trim()
+        if (text.length > max) fail(`${label} طويل زيادة — اختصره لـ${max} حرف أو أقل`)
+        return text || null
+      }
+      const customerName = cleanField(body.customerName || body.name, 'الاسم', 120) || ''
       const phoneNormalized = normalizeEgyptianMobile(body.customerPhone || body.phone)
       const fulfillment = body.fulfillment === 'pickup' ? 'pickup' : 'delivery'
       const pickupBranchId = fulfillment === 'pickup'
@@ -1876,10 +1952,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         .split(',')[0].trim()
       const ipHash = ip
         ? createHash('sha256').update(`${orgId}|${ip}`).digest('hex') : null
-      const city = String(body.city || '').trim().slice(0, 80) || null
-      const address = String(body.address || '').trim().slice(0, 300) || null
-      const notes = String(body.notes || '').trim().slice(0, 500) || null
-      const idempotencyKey = String(body.idempotencyKey || '').trim().slice(0, 128) || null
+      // A pickup order carries no delivery address: the form keeps the
+      // typed address when the buyer switches delivery -> pickup, and
+      // storing it polluted the order and the new customer's address.
+      const city = fulfillment === 'pickup' ? null : cleanField(body.city, 'المدينة', 80)
+      const address = fulfillment === 'pickup' ? null : cleanField(body.address, 'العنوان', 300)
+      const notes = cleanField(body.notes, 'الملاحظات', 500)
+      const idempotencyKey = String(body.idempotencyKey || '').trim() || null
+      if (idempotencyKey && idempotencyKey.length > 128) fail('مفتاح الطلب غير صحيح')
       if (!customerName) fail('اكتب اسمك')
       if (!phoneNormalized) fail('اكتب رقم موبايل مصري صحيح (01xxxxxxxxx)')
       if (fulfillment === 'delivery' && !settings.deliveryEnabled)
@@ -1890,13 +1970,29 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const itemsIn = Array.isArray(body.items) ? body.items : []
       if (!itemsIn.length || itemsIn.length > 50) fail('السلة فاضية أو كبيرة زيادة')
       const merged = new Map<string, number>()
+      // The price the buyer saw in the cart. It never SETS the price
+      // (the database does); it only guards against a silent change
+      // between cart and checkout — see PRICE_CHANGED below.
+      const expectedPrices = new Map<string, number>()
       for (const it of itemsIn) {
         const qty = Math.trunc(Number(it?.quantity))
         if (!isUuid(it?.variantId) || !Number.isInteger(Number(it?.quantity)) || !Number.isFinite(qty) || qty <= 0
           || qty > ONLINE_ORDER_RATE.maxPiecesPerVariant)
           fail('كمية غير صحيحة في السلة')
+        if (it?.expectedUnitPrice !== undefined) {
+          const expected = parseSettingNumber(it.expectedUnitPrice)
+          if (expected === null) fail('سعر غير صحيح في السلة')
+          const prior = expectedPrices.get(it.variantId)
+          if (prior !== undefined && money(prior) !== money(expected))
+            fail('أسعار مختلفة لنفس الصنف في السلة — حدّث الصفحة وحاول تاني', 409)
+          expectedPrices.set(it.variantId, expected)
+        }
         merged.set(it.variantId, (merged.get(it.variantId) ?? 0) + qty)
       }
+      const expectedTotal = body.expectedTotal === undefined
+        ? null : parseSettingNumber(body.expectedTotal)
+      if (body.expectedTotal !== undefined && expectedTotal === null)
+        fail('إجمالي غير صحيح في السلة')
       // The per-variant cap applies AFTER merging: repeating one variant
       // in several lines must not bypass it (20 + 20 of the same piece).
       for (const qty of merged.values())
@@ -1939,7 +2035,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           fail('طلبات كتير في وقت قصير — استنى شوية وحاول تاني، أو كلمنا واتساب', 429)
         if (Number(rate.phone_active) >= ONLINE_ORDER_RATE.activePerPhone)
           fail('عندك طلبات لسه ما اتأكدتش — المحل هيتواصل معاك لتأكيدها الأول', 429)
-        // Reserve stock branch by branch (largest pile first), prices from DB.
+        // Pricing pass first (prices always from DB): the buyer's expected
+        // price/total is checked BEFORE any stock moves, so a price or
+        // delivery-fee change during the cart is a clean refusal with the
+        // current figures — never a silent higher charge, never a
+        // half-reserved order. No coupon/discount field exists or is read.
         let subtotal = 0
         const lines: any[] = []
         for (const [variantId, qty] of [...merged.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -1949,6 +2049,42 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              WHERE v.id = $1 AND v.organization_id = $2 AND pr.online_visible AND v.sell_price > 0`,
             [variantId, orgId]))[0]
           if (!v) fail('صنف غير متاح في المتجر', 404)
+          const unitPrice = money(Number(v.sell_price) / Math.max(1, Math.trunc(Number(v.sale_unit_factor) || 1)))
+          const lineTotal = money(unitPrice * qty)
+          subtotal = money(subtotal + lineTotal)
+          lines.push({
+            variantId, qty, unitPrice, unitCost: money(v.cost_price), total: lineTotal,
+            productName: v.product_name, size: v.size, color: v.color, allocations: [],
+          })
+        }
+        const deliveryFee = fulfillment === 'pickup' || subtotal <= 0
+          || (settings.freeDeliveryAbove > 0 && subtotal >= settings.freeDeliveryAbove)
+          ? 0 : settings.deliveryFee
+        // Store orders follow the shop's VAT rule like POS sales:
+        // exclusive prices get tax added, inclusive prices extract it.
+        // The snapshot rides on the order so delivery records this tax
+        // even if the setting changes in between.
+        const tax = computeTax(subtotal, settings.vatEnabled ? settings.vatRate : 0,
+          settings.vatInclusive)
+        const total = money(tax.total + deliveryFee)
+        const priceMoved = lines.some(l => {
+          const expected = expectedPrices.get(l.variantId)
+          return expected !== undefined && money(expected) !== l.unitPrice
+        }) || (expectedTotal !== null && money(expectedTotal) !== total)
+        if (priceMoved)
+          throw new HttpError(
+            'الأسعار أو رسوم التوصيل اتغيرت وانت بتطلب — راجع الإجمالي الجديد وأكّد الطلب تاني',
+            409, {
+              code: 'PRICE_CHANGED', subtotal, deliveryFee,
+              taxAmount: tax.taxAmount, total,
+              items: lines.map(l => ({
+                variantId: l.variantId, quantity: l.qty,
+                unitPrice: l.unitPrice, total: l.total,
+              })),
+            })
+        // Reserve stock branch by branch (largest pile first).
+        for (const line of lines) {
+          const { variantId, qty } = line
           // Pickup orders reserve ONLY from the pickup branch: reserving
           // elsewhere promised stock at a branch that does not have it.
           const piles = await tx.query(
@@ -1966,14 +2102,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           if (available < qty)
             throw new HttpError(pickupBranchId
               ? (available <= 0
-                  ? `الصنف ${v.product_name} مش متوفر في فرع الاستلام المختار — اختر فرعًا تاني أو التوصيل`
-                  : `المخزون في فرع الاستلام لا يكفي للصنف ${v.product_name} بالكمية دي — قلّل الكمية أو اختر التوصيل`)
+                  ? `الصنف ${line.productName} مش متوفر في فرع الاستلام المختار — اختر فرعًا تاني أو التوصيل`
+                  : `المخزون في فرع الاستلام لا يكفي للصنف ${line.productName} بالكمية دي — قلّل الكمية أو اختر التوصيل`)
               : (available <= 0
-                  ? `الصنف ${v.product_name} نفذت كميته ومش متاح للطلب`
-                  : `المخزون لا يكفي للصنف ${v.product_name} بالكمية دي — قلّل الكمية أو كلمنا واتساب`),
+                  ? `الصنف ${line.productName} نفذت كميته ومش متاح للطلب`
+                  : `المخزون لا يكفي للصنف ${line.productName} بالكمية دي — قلّل الكمية أو كلمنا واتساب`),
               409, { code: 'INSUFFICIENT_STOCK', variantId, requested: qty, available })
           let remaining = qty
-          const allocations: any[] = []
           for (const pile of piles) {
             if (remaining <= 0) break
             const take = Math.min(remaining, Number(pile.quantity))
@@ -1981,28 +2116,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
                WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3 RETURNING quantity`,
               [pile.branch_id, variantId, take])
-            if (!dec.length) fail(`المخزون لا يكفي للصنف ${v.product_name}`, 409)
-            allocations.push({ branchId: pile.branch_id, quantity: take })
+            if (!dec.length) fail(`المخزون لا يكفي للصنف ${line.productName}`, 409)
+            line.allocations.push({ branchId: pile.branch_id, quantity: take })
             remaining -= take
           }
-          const unitPrice = money(Number(v.sell_price) / Math.max(1, Math.trunc(Number(v.sale_unit_factor) || 1)))
-          const lineTotal = money(unitPrice * qty)
-          subtotal = money(subtotal + lineTotal)
-          lines.push({
-            variantId, qty, unitPrice, unitCost: money(v.cost_price), total: lineTotal,
-            productName: v.product_name, size: v.size, color: v.color, allocations,
-          })
         }
-        const deliveryFee = fulfillment === 'pickup' || subtotal <= 0
-          || (settings.freeDeliveryAbove > 0 && subtotal >= settings.freeDeliveryAbove)
-          ? 0 : settings.deliveryFee
-        // Store orders follow the shop's VAT rule like POS sales:
-        // exclusive prices get tax added, inclusive prices extract it.
-        // The snapshot rides on the order so delivery records this tax
-        // even if the setting changes in between.
-        const tax = computeTax(subtotal, settings.vatEnabled ? settings.vatRate : 0,
-          settings.vatInclusive)
-        const total = money(tax.total + deliveryFee)
         // Customer joins the shop's customer base (same phone = same customer).
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [orgId + ':' + phoneNormalized])
         let customer = (await tx.query(
@@ -2214,7 +2332,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     const user: SessionUser = { ...authed, organization_id: orgId } as SessionUser
     const isManager = user.role === 'admin' || user.role === 'manager'
     // Expired trial/subscription: reads and billing stay open, writes stop.
-    if (!tenant.writable && method !== 'GET' &&
+    // Closing an already-open shift is wind-down, not new business: the
+    // drawer must be reconcilable the day the subscription lapses.
+    const shiftClose = (p === '/register-sessions' && method === 'PATCH') ||
+      (method === 'POST' && /^\/register-sessions\/[0-9a-f-]{36}\/close$/i.test(p))
+    if (!tenant.writable && method !== 'GET' && !shiftClose &&
         !['/auth/logout', '/auth/change-credential', '/billing/checkout', '/billing/instapay', '/onboarding', '/client-errors'].includes(p) && !p.startsWith('/admin/subscription-payments'))
       throw new HttpError(
         tenant.org_status !== 'active'
@@ -2274,6 +2396,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         fail('بيانات الدخول الحالية غير صحيحة', 403)
       }
       await clearAttempts(db, credKey)
+      // A manager proving the current password and setting a new PIN also
+      // clears the operational-PIN lock, or the fresh PIN stays unusable.
+      await clearAttempts(db, `pin:${me.id}`)
       const newPin = String(body.newPin || '')
       const pinErr = validateCashierPin(newPin)
       if (pinErr) fail(pinErr)
@@ -2341,6 +2466,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     const branchMatch = p.match(/^\/branches\/([0-9a-f-]{36})$/i)
     if (branchMatch && method === 'PATCH') {
       if (user.role !== 'admin') fail('صلاحية غير كافية', 403)
+      // active:0/null used to slip past the strict ===false guards below
+      // (open shift, last branch) while Boolean() still deactivated.
+      if (body.active !== undefined && typeof body.active !== 'boolean')
+        fail('قيمة active لازم تكون true أو false')
       return await db.tx(async (tx) => {
         // Same advisory lock as create: reactivation counts against the
         // plan exactly like a new branch, and last-branch deactivation
@@ -2593,8 +2722,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     if (p === '/customers/export.csv' && method === 'GET') {
       if (!isManager) fail('تصدير العملاء للمدير فقط', 403)
       const consent = u.searchParams.get('consent') || ''
-      const inactiveDays = Math.max(0, Math.trunc(Number(u.searchParams.get('inactiveDays') || 0)))
-      const minSpend = Math.max(0, Number(u.searchParams.get('minSpend') || 0))
+      if (!['', 'yes', 'no'].includes(consent)) fail('فلتر موافقة العروض غير صحيح')
+      const inactiveRaw = u.searchParams.get('inactiveDays')
+      const minSpendRaw = u.searchParams.get('minSpend')
+      const inactiveDays = inactiveRaw === null || inactiveRaw === '' ? 0 : Number(inactiveRaw)
+      const minSpend = minSpendRaw === null || minSpendRaw === '' ? 0 : Number(minSpendRaw)
+      if (!Number.isFinite(inactiveDays) || inactiveDays < 0
+        || !Number.isFinite(minSpend) || minSpend < 0)
+        fail('فلاتر التصدير غير صحيحة')
       const rows = await db.query(
         `SELECT c.name,c.phone,c.marketing_consent,c.consent_at,c.balance,
            (COUNT(s.id) + COALESCE(MAX(oo.cnt),0))::int AS sales_count,
@@ -2615,7 +2750,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            AND ($3=0 OR ((COUNT(s.id) + COALESCE(MAX(oo.cnt),0)) > 0
                 AND GREATEST(MAX(s.created_at), MAX(oo.last_at))
                     < now()-($3||' days')::interval))
-         ORDER BY last_visit_at DESC NULLS LAST,c.name`, [consent,minSpend,inactiveDays,orgId])
+         ORDER BY last_visit_at DESC NULLS LAST,c.name`, [consent,minSpend,Math.trunc(inactiveDays),orgId])
       const lines=[['الاسم','رقم التليفون','موافقة العروض','تاريخ الموافقة','عدد الفواتير','إجمالي الإنفاق','آخر زيارة','الرصيد'].map(csvCell).join(',')]
       for(const r of rows) lines.push([r.name,r.phone||'',r.marketing_consent?'نعم':'لا',r.consent_at||'',r.sales_count,r.total_purchases,r.last_visit_at||'',r.balance].map(csvCell).join(','))
       return new Response('\uFEFF'+lines.join('\n'),{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="kayan-customers.csv"'}})
@@ -2655,7 +2790,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            WHERE organization_id = $2
              AND (name ILIKE '%' || $1 || '%' ESCAPE '\' OR COALESCE(phone,'') ILIKE '%' || $1 || '%' ESCAPE '\'
                   OR ($3 <> '' AND COALESCE(phone_normalized,'') LIKE '%' || $3 || '%'))
-           ORDER BY name LIMIT 20`, [escapeLike(q), orgId, q.replace(/\D/g, '')])
+           ORDER BY name LIMIT 20`, [escapeLike(q), orgId, phoneSearchDigits(q)])
         return json(rows.map((r: any) => ({
           id: r.id, name: r.name, phone: r.phone || null, balance: Number(r.balance || 0) })))
       }
@@ -2695,11 +2830,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         c.organization_id = $5
         -- A name-only search has no digits: without the <> '' guard the
         -- phone clause became LIKE '%%' and returned every customer.
+        -- $8 is the phone in canonical local digits, so +20 / 0020 /
+        -- Arabic-digit searches find the same customer (scenario3).
         AND ($1 = '' OR c.name ILIKE '%' || $1 || '%' ESCAPE '\\'
              OR COALESCE(c.phone,'') ILIKE '%' || $1 || '%' ESCAPE '\\'
-             OR (regexp_replace($1,'[^0-9]','','g') <> ''
-                 AND COALESCE(c.phone_normalized,'')
-                     LIKE '%' || regexp_replace($1,'[^0-9]','','g') || '%'))
+             OR ($8 <> '' AND COALESCE(c.phone_normalized,'')
+                     LIKE '%' || $8 || '%'))
         AND ($2='' OR c.marketing_consent=($2='yes'))
         AND COALESCE(sa.total,0) + COALESCE(oa.total,0) >= $3
         AND ($4=0 OR (COALESCE(sa.cnt,0) + COALESCE(oa.cnt,0) > 0
@@ -2746,7 +2882,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              WHERE ${suppWhere}
              ORDER BY sp.name, sp.id LIMIT ${pageSize} OFFSET ${cursor ? 0 : offset}`,
         isCust ? [escapeLike(q), consent, minSpend, inactiveDays, orgId,
-                  cursor ? cursor[0] : null, cursor ? cursor[1] : null]
+                  cursor ? cursor[0] : null, cursor ? cursor[1] : null,
+                  phoneSearchDigits(q)]
                : [q, orgId, cursor ? cursor[0] : null, cursor ? cursor[1] : null])
       // Window count rides the page query; only an empty deep page needs a
       // separate count to report the real total.
@@ -2758,7 +2895,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           isCust
             ? `SELECT COUNT(*)::int AS total FROM customers c ${custAgg} WHERE ${custWhere}`
             : `SELECT COUNT(*)::int AS total FROM suppliers sp ${suppAgg} WHERE ${suppWhere}`,
-          isCust ? [escapeLike(q), consent, minSpend, inactiveDays, orgId, null, null]
+          isCust ? [escapeLike(q), consent, minSpend, inactiveDays, orgId, null, null, phoneSearchDigits(q)]
                  : [q, orgId, null, null])
         total = Number(countRow?.total || 0)
       }
@@ -3356,8 +3493,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const items = Array.isArray(body.items) ? body.items : []
       if (!items.length) fail('فاتورة الشراء فارغة')
       const discount = money(body.discount)
+      if (body.paid != null && !isExactCents(body.paid)) fail('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
       const paid = money(body.paid)
-      const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.dueDate || '')) ? String(body.dueDate) : null
+      // A regex-only due date ('2026-02-31') reached Postgres and 500'd.
+      const dueDate = body.dueDate ? parseDateInput(body.dueDate, null, 'تاريخ استحقاق فاتورة الشراء') : null
       const supplierInvoiceNo = String(body.supplierInvoiceNo || '').trim().slice(0, 64) || null
       const taxRateInput = body.taxRate == null || body.taxRate === '' ? null : Number(body.taxRate)
       if (taxRateInput != null && (!Number.isFinite(taxRateInput) || taxRateInput < 0 || taxRateInput > 100))
@@ -3365,15 +3504,24 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey
         ? body.idempotencyKey.slice(0, 128) : null
       return await db.tx(async (tx) => {
-        const sup = await tx.query(
-          'SELECT 1 FROM suppliers WHERE id = $1 AND organization_id = $2', [body.supplierId, orgId])
-        if (!sup.length) fail('المورد غير موجود في متجرك', 404)
-        if (idempotencyKey) {
+        const prevPurchase = async () => {
+          if (!idempotencyKey) return null
           const prev = await tx.query(
             'SELECT * FROM purchases WHERE branch_id = $1 AND idempotency_key = $2',
             [branchId, idempotencyKey])
-          if (prev.length) return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
+          return prev.length ? json({ ...aliasRow(prev[0]), duplicate: true, items: [] }) : null
         }
+        const dup = await prevPurchase()
+        if (dup) return dup
+        // Lock the supplier row (its balance moves at the end anyway),
+        // then re-check: a same-key twin that passed the first check
+        // while this tx waited on the lock answers duplicate here
+        // instead of dying on the unique index.
+        const sup = await tx.query(
+          'SELECT 1 FROM suppliers WHERE id = $1 AND organization_id = $2 FOR UPDATE', [body.supplierId, orgId])
+        if (!sup.length) fail('المورد غير موجود في متجرك', 404)
+        const dupAfterLock = await prevPurchase()
+        if (dupAfterLock) return dupAfterLock
         let subtotal = 0
         const lines: any[] = []
         for (const it of items) {
@@ -3406,16 +3554,20 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         // The invoice discount is allocated across lines by value so the
         // effective unit cost (what weighted-average cost and profit use)
         // is net of discount, not the gross entered cost.
-        const discountFactor = subtotal > 0 ? (subtotal - discount) / subtotal : 1
-        for (const l of lines) {
+        // Largest-remainder shares sum exactly to the invoice discount;
+        // per-line rounding allocated 0.03 of a 0.02 discount.
+        const discountShares = allocateCents(toCents(discount), lines.map((l: any) => toCents(l.total)))
+        lines.forEach((l: any, idx: number) => {
           l.grossUnitCost = l.unitCost
-          l.discountAmount = money(l.total * (1 - discountFactor))
+          l.discountAmount = discountShares[idx] / 100
           l.unitCost = money((l.total - l.discountAmount) / l.qty)
-        }
+        })
         if (paid < 0 || paid > total) fail('مبلغ مدفوع غير صالح')
         const paymentMethod = ['cash','card','transfer'].includes(body.paymentMethod) ? body.paymentMethod : 'cash'
+        // FOR UPDATE serializes with shift close: the cash payment either
+        // lands inside the expected-cash math or finds the shift closed.
         const session = paid > 0 && paymentMethod === 'cash'
-          ? (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open'`, [user.id, branchId]))[0]
+          ? (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open' FOR UPDATE`, [user.id, branchId]))[0]
           : null
         if (paid > 0 && paymentMethod === 'cash' && !session) fail('افتح وردية أولًا قبل الدفع النقدي للمورد', 409)
         const branch = (await tx.query('SELECT code FROM branches WHERE id = $1 AND organization_id = $2', [branchId, orgId]))[0]
@@ -3445,11 +3597,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           // purchase cost — blending the full line value over the smaller
           // post-negative remainder inflated cost above the invoice price.
           await tx.query(
+            // Explicit casts: without them PG can infer $2 as bigint from
+            // $2 * $3 and reject a fractional unit cost ('0.01') with a 500.
             `UPDATE product_variants SET cost_price = CASE
-               WHEN (SELECT COALESCE(SUM(bi.quantity),0) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4) - $3 > 0
-               THEN ROUND(((cost_price * ((SELECT COALESCE(SUM(bi.quantity),0) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4) - $3))
-                     + $2 * $3) / (SELECT SUM(bi.quantity) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4), 2)
-               ELSE $2 END, updated_at = now() WHERE id = $1 AND organization_id = $4`,
+               WHEN (SELECT COALESCE(SUM(bi.quantity),0) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4) - $3::int > 0
+               THEN ROUND(((cost_price * ((SELECT COALESCE(SUM(bi.quantity),0) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4) - $3::int))
+                     + $2::numeric * $3::int) / (SELECT SUM(bi.quantity) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4), 2)
+               ELSE $2::numeric END, updated_at = now() WHERE id = $1 AND organization_id = $4`,
             [l.variantId, l.unitCost, l.qty, orgId])
         }
         if (paid > 0) {
@@ -3539,19 +3693,26 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }
       }
       return await db.tx(async (tx) => {
-        if (idempotencyKey) {
+        const prevReturn = async () => {
+          if (!idempotencyKey) return null
           const prev = await tx.query(
             'SELECT * FROM sale_returns WHERE branch_id = $1 AND idempotency_key = $2',
             [branchId, idempotencyKey])
-          if (prev.length) {
-            if (!isManager && prev[0].user_id !== user.id) fail('صلاحية غير كافية', 403)
-            const portions = await tx.query(
-              'SELECT method, amount FROM sale_return_refunds WHERE sale_return_id = $1 ORDER BY amount DESC', [prev[0].id])
-            return json({ ...aliasRow(prev[0]), duplicate: true, items: [],
-              portions: portions.map((r: any) => ({ method: r.method, amount: money(r.amount) })) })
-          }
+          if (!prev.length) return null
+          if (!isManager && prev[0].user_id !== user.id) fail('صلاحية غير كافية', 403)
+          const portions = await tx.query(
+            'SELECT method, amount FROM sale_return_refunds WHERE sale_return_id = $1 ORDER BY amount DESC', [prev[0].id])
+          return json({ ...aliasRow(prev[0]), duplicate: true, items: [],
+            portions: portions.map((r: any) => ({ method: r.method, amount: money(r.amount) })) })
         }
+        const dup = await prevReturn()
+        if (dup) return dup
         const sale = (await tx.query('SELECT * FROM sales WHERE id = $1 AND organization_id = $2 FOR UPDATE', [body.saleId, orgId]))[0]
+        // Re-check under the sale lock: a same-key twin that passed the
+        // first check while this tx waited on the lock has committed by
+        // now — answer duplicate instead of hitting the unique index.
+        const dupAfterLock = await prevReturn()
+        if (dupAfterLock) return dupAfterLock
         if (!sale || sale.branch_id !== branchId) fail('الفاتورة غير موجودة في هذا الفرع', 404)
         if (sale.online_order_id) fail(ONLINE_SALE_GUARD, 409)
         if (!isManager && sale.user_id !== user.id)
@@ -3691,6 +3852,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if (!isCustomer && !isManager) fail('دفع الموردين للمدير فقط', 403)
       const partyId = isCustomer ? body.customerId : body.supplierId
       if (!isUuid(partyId)) fail(isCustomer ? 'العميل مطلوب' : 'المورد مطلوب')
+      if (!isExactCents(body.amount)) fail('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
       const amount = money(body.amount)
       if (amount <= 0) fail('مبلغ غير صالح')
       const methodPay = ['cash', 'card', 'transfer'].includes(body.method) ? body.method : 'cash'
@@ -3700,12 +3862,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const payTable = isCustomer ? 'customer_payments' : 'supplier_payments'
       const fk = isCustomer ? 'customer_id' : 'supplier_id'
       return await db.tx(async (tx) => {
-        if (idempotencyKey) {
+        const prevPayment = async () => {
+          if (!idempotencyKey) return null
           const prev = await tx.query(
             `SELECT * FROM ${payTable} WHERE organization_id = $1 AND idempotency_key = $2`, [orgId, idempotencyKey])
-          if (prev.length) return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
+          return prev.length ? json({ ...aliasRow(prev[0]), duplicate: true, items: [] }) : null
         }
+        const dup = await prevPayment()
+        if (dup) return dup
         const party = (await tx.query(`SELECT * FROM ${table} WHERE id = $1 AND organization_id = $2 FOR UPDATE`, [partyId, orgId]))[0]
+        // Re-check under the party lock (same-key twin committed while
+        // this tx waited): duplicate, not a unique-violation 409.
+        const dupAfterLock = await prevPayment()
+        if (dupAfterLock) return dupAfterLock
         if (!party) fail('غير موجود في متجرك', 404)
         if (amount > Number(party.balance)) fail('المبلغ أكبر من الرصيد المستحق')
         // FOR UPDATE serializes with shift close: a payment racing the
@@ -3795,19 +3964,49 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const paymentMethod = ['cash','card','transfer'].includes(body.paymentMethod) ? body.paymentMethod : 'cash'
       if (!category || amount <= 0) fail('تصنيف ومبلغ موجب مطلوبان')
       if (date > cairoDate()) fail('تاريخ المصروف لا يمكن أن يكون في المستقبل')
-      const session = expenseType === 'shift' ? (await db.query(
-        `SELECT id FROM register_sessions WHERE user_id = $1 AND branch_id=$2 AND status='open'`, [user.id, branchId]))[0] : null
-      if (expenseType === 'shift' && !session) fail('مصروف الوردية يحتاج وردية مفتوحة')
+      const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey
+        ? body.idempotencyKey.slice(0, 128) : null
+      await ensureExpenseIdempotencySchema(db)
       return await db.tx(async (tx) => {
+        const prevExpense = async () => {
+          if (!idempotencyKey) return null
+          const prev = await tx.query(
+            'SELECT * FROM expenses WHERE organization_id = $1 AND idempotency_key = $2',
+            [orgId, idempotencyKey])
+          return prev.length
+            ? json({ ...aliasRow(prev[0]), date: String(prev[0].legacy_date || date).slice(0, 10),
+                amount: money(prev[0].amount), duplicate: true })
+            : null
+        }
+        // Duplicate first: a retry after the drawer drained (or the
+        // shift closed) must still answer duplicate, not a refusal.
+        const dup = await prevExpense()
+        if (dup) return dup
+        // Resolve the shift INSIDE the tx under its row lock: resolving
+        // it before the tx let a shift expense post into a drawer that
+        // closed (expected_cash frozen) while the request was in flight.
+        const session = expenseType === 'shift' ? (await tx.query(
+          `SELECT rs.id FROM register_sessions rs
+           WHERE rs.user_id = $1 AND rs.branch_id = $2 AND rs.status = 'open' FOR UPDATE`,
+          [user.id, branchId]))[0] : null
+        if (expenseType === 'shift' && !session) fail('مصروف الوردية يحتاج وردية مفتوحة', 409)
         const cashGuard = paymentMethod === 'cash'
           ? await assertCashAvailable(tx, { orgId, branchId: branchId!,
               sessionId: expenseType === 'shift' ? session?.id : null,
               amount, confirmOverdraft: body.confirmOverdraft })
           : { available: 0, overdraft: 0 }
         const rows = await tx.query(
-          `INSERT INTO expenses(organization_id, branch_id, category, amount, note, user_id, register_session_id, legacy_date, expense_type, period_month, payment_method, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,($8::text::date + time '12:00') AT TIME ZONE 'Africa/Cairo') RETURNING *`,
-          [orgId, branchId, category, amount, body.note || null, user.id, session?.id || null, date, expenseType, date.slice(0,7), paymentMethod])
+          `INSERT INTO expenses(organization_id, branch_id, category, amount, note, user_id, register_session_id, legacy_date, expense_type, period_month, payment_method, created_at, idempotency_key)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,($8::text::date + time '12:00') AT TIME ZONE 'Africa/Cairo',$12)
+           ON CONFLICT (organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+           RETURNING *`,
+          [orgId, branchId, category, amount, body.note || null, user.id, session?.id || null, date, expenseType, date.slice(0,7), paymentMethod, idempotencyKey])
+        if (!rows.length) {
+          // Same-key twin won the insert race; its row is the expense.
+          const winner = await prevExpense()
+          if (winner) return winner
+          fail('قيمة مكررة', 409)
+        }
         // Cash expenses move real cash: from the drawer for shift expenses,
         // from the treasury for general/fixed ones. Card/transfer do not
         // touch cash.
@@ -4117,6 +4316,43 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           if (String(v).trim() && !rawValue)
             fail('الدومين غير صحيح، اكتبه زي tayba-store.vercel.app من غير https')
         }
+        // Store money/toggles are validated and canonicalized at save:
+        // a fee typed «٥٠» or «50,5» used to read back as 0 (unknown fee),
+        // a negative/absurd fee or VAT rate silently changed what buyers
+        // pay, and a toggle saved as «TRUE»/«yes» closed the store.
+        const numericSetting: Record<string, { label: string, max: number }> = {
+          onlineDeliveryFee: { label: 'رسوم التوصيل', max: 100000 },
+          onlineFreeDeliveryAbove: { label: 'حد التوصيل المجاني', max: 100000 },
+          vatRate: { label: 'نسبة ضريبة القيمة المضافة', max: 100 },
+        }
+        if (numericSetting[k]) {
+          const { label, max } = numericSetting[k]
+          if (v === '' || v === null) rawValue = ''
+          else {
+            const n = parseSettingNumber(v)
+            if (n === null || n > max)
+              fail(`${label} لازم تكون رقمًا من 0 لـ${max}`)
+            rawValue = String(money(n))
+          }
+        }
+        if (['onlineStoreEnabled', 'onlineDeliveryEnabled', 'onlinePickupEnabled',
+          'vatEnabled', 'vatInclusive'].includes(k)) {
+          const text = typeof v === 'boolean' ? String(v) : String(v ?? '').trim().toLowerCase()
+          if (text !== 'true' && text !== 'false')
+            fail('قيمة التشغيل/الإيقاف غير صحيحة')
+          rawValue = text
+        }
+        if (k === 'onlineWhatsapp') {
+          const text = String(v ?? '').trim()
+          if (!text) rawValue = ''
+          else {
+            const mobile = normalizeEgyptianMobile(text)
+            const digits = phoneSearchDigits(text).replace(/^00/, '')
+            if (!mobile && (digits.length < 10 || digits.length > 15))
+              fail('رقم واتساب المحل غير صحيح')
+            rawValue = mobile || digits
+          }
+        }
         entries.set(k, typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'boolean'
           ? String(rawValue) : JSON.stringify(rawValue))
       }
@@ -4320,15 +4556,26 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
 
     if (p === '/stock-adjustments' && method === 'POST') {
       if (!isManager) fail('صلاحية غير كافية', 403)
-      const items = Array.isArray(body.items) ? body.items : []
-      if (!items.length) fail('لا توجد بنود جرد')
+      const bad = needBranch(); if (bad) return bad
+      const rawItems = Array.isArray(body.items) ? body.items : []
+      if (!rawItems.length) fail('لا توجد بنود جرد')
       // One line per variant, finite quantities only: a duplicated or broken
       // line must stop the whole batch instead of half-applying a count.
+      // UUIDs are case-insensitive in Postgres, so normalize before the
+      // duplicate check or the same variant slips in twice under two cases.
       const seenVariants = new Set<string>()
-      for (const it of items) {
+      const items = rawItems.map((raw: any) => {
+        const it = raw && typeof raw === 'object' ? raw : {}
         if (!isUuid(it.variantId)) fail('صنف غير صالح')
-        if (seenVariants.has(it.variantId)) fail('صنف مكرر في بنود الجرد — راجع العدّ قبل الاعتماد', 409)
-        seenVariants.add(it.variantId)
+        const variantId = String(it.variantId).toLowerCase()
+        if (seenVariants.has(variantId)) fail('صنف مكرر في بنود الجرد — راجع العدّ قبل الاعتماد', 409)
+        seenVariants.add(variantId)
+        return { ...it, variantId }
+      })
+      // Deterministic lock order: a stocktake racing a transfer/sale on
+      // the same rows must queue, not deadlock on opposite row order.
+      items.sort((a: any, b: any) => a.variantId.localeCompare(b.variantId))
+      for (const it of items) {
         // Negative/fractional counts are entry errors: reject the whole
         // batch instead of clamping to zero / truncating (a mistyped -5
         // used to wipe the shelf quantity).
@@ -4427,12 +4674,20 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         if (!product) fail('المنتج غير موجود',404)
         const [refs]=await tx.query(
           `SELECT
-             (SELECT COALESCE(SUM(quantity),0)::int FROM branch_inventory bi JOIN product_variants v ON v.id=bi.variant_id WHERE v.product_id=$1) AS stock,
+             (SELECT COALESCE(SUM(ABS(quantity)),0)::int FROM branch_inventory bi JOIN product_variants v ON v.id=bi.variant_id WHERE v.product_id=$1) AS stock,
              (SELECT COUNT(*)::int FROM sale_items si JOIN product_variants v ON v.id=si.variant_id WHERE v.product_id=$1) AS sales,
-             (SELECT COUNT(*)::int FROM purchase_items pi JOIN product_variants v ON v.id=pi.variant_id WHERE v.product_id=$1) AS purchases`,
+             (SELECT COUNT(*)::int FROM purchase_items pi JOIN product_variants v ON v.id=pi.variant_id WHERE v.product_id=$1) AS purchases,
+             (SELECT COUNT(*)::int FROM stock_transfer_items ti JOIN product_variants v ON v.id=ti.variant_id WHERE v.product_id=$1) AS transfers,
+             (SELECT COUNT(*)::int FROM online_order_items oi JOIN product_variants v ON v.id=oi.variant_id WHERE v.product_id=$1) AS online_orders,
+             (SELECT COUNT(*)::int FROM sale_return_items sri JOIN product_variants v ON v.id=sri.variant_id WHERE v.product_id=$1)
+             + (SELECT COUNT(*)::int FROM purchase_return_items pri JOIN product_variants v ON v.id=pri.variant_id WHERE v.product_id=$1) AS returns`,
           [productMatch[1]])
+        // ABS: positive stock in one branch must not hide behind a
+        // negative (offline-override) balance in another.
         if (Number(refs.stock)>0) fail('لا يمكن حذف منتج له مخزون. صفّر المخزون بالجرد أولًا أو أبقِ المنتج.',409)
-        if (Number(refs.sales)>0 || Number(refs.purchases)>0) fail('لا يمكن حذف منتج له فواتير بيع/شراء حتى لا تضيع السجلات.',409)
+        if (Number(refs.sales)>0 || Number(refs.purchases)>0 || Number(refs.transfers)>0
+          || Number(refs.online_orders)>0 || Number(refs.returns)>0)
+          fail('لا يمكن حذف منتج له سجلات (فواتير/تحويلات بين الفروع/طلبات متجر/مرتجعات) حتى لا تضيع السجلات.',409)
         await tx.query(`DELETE FROM branch_inventory WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1)`,[productMatch[1]])
         await tx.query(`DELETE FROM stock_movements WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1)`,[productMatch[1]])
         await tx.query('DELETE FROM products WHERE id=$1 AND organization_id=$2',[productMatch[1],orgId])
@@ -4471,11 +4726,17 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           for (const old of existing) {
             if (keepIds.has(old.id)) continue
             const [refs]=await tx.query(
-              `SELECT COALESCE((SELECT SUM(quantity) FROM branch_inventory WHERE variant_id=$1),0)::int AS stock,
+              `SELECT COALESCE((SELECT SUM(ABS(quantity)) FROM branch_inventory WHERE variant_id=$1),0)::int AS stock,
                  (SELECT COUNT(*)::int FROM sale_items WHERE variant_id=$1) AS sales,
-                 (SELECT COUNT(*)::int FROM purchase_items WHERE variant_id=$1) AS purchases`,[old.id])
+                 (SELECT COUNT(*)::int FROM purchase_items WHERE variant_id=$1) AS purchases,
+                 (SELECT COUNT(*)::int FROM stock_transfer_items WHERE variant_id=$1) AS transfers,
+                 (SELECT COUNT(*)::int FROM online_order_items WHERE variant_id=$1) AS online_orders,
+                 (SELECT COUNT(*)::int FROM sale_return_items WHERE variant_id=$1)
+                 + (SELECT COUNT(*)::int FROM purchase_return_items WHERE variant_id=$1) AS returns`,[old.id])
             if (Number(refs.stock)>0) fail('لا يمكن حذف مقاس/لون له مخزون. صفّر مخزونه بالجرد أولًا.',409)
-            if (Number(refs.sales)>0 || Number(refs.purchases)>0) fail('لا يمكن حذف مقاس/لون له فواتير حتى لا تضيع السجلات.',409)
+            if (Number(refs.sales)>0 || Number(refs.purchases)>0 || Number(refs.transfers)>0
+              || Number(refs.online_orders)>0 || Number(refs.returns)>0)
+              fail('لا يمكن حذف مقاس/لون له سجلات (فواتير/تحويلات/طلبات متجر/مرتجعات) حتى لا تضيع السجلات.',409)
             await tx.query('DELETE FROM branch_inventory WHERE variant_id=$1',[old.id])
             await tx.query('DELETE FROM stock_movements WHERE variant_id=$1',[old.id])
             await tx.query('DELETE FROM product_variants WHERE id=$1',[old.id])
@@ -4592,7 +4853,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           .reduce((sum: number, r: any) => sum + Number(r.allocated_amount || 0), 0))
         const openSession = cashRefund > 0
           ? (await tx.query(
-              `SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open'`,
+              `SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open' FOR UPDATE`,
               [user.id, pu.branch_id]))[0]
           : null
         const voidNote = String(body.voidReason || 'إلغاء فاتورة شراء')
@@ -4648,15 +4909,23 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey
         ? body.idempotencyKey.slice(0, 128) : null
       return await db.tx(async (tx) => {
-        if (idempotencyKey) {
+        const prevReturn = async () => {
+          if (!idempotencyKey) return null
           const prev = await tx.query(
             'SELECT * FROM purchase_returns WHERE organization_id=$1 AND idempotency_key=$2',
             [orgId, idempotencyKey])
-          if (prev.length) return json({ ...aliasRow(prev[0]), total: money(prev[0].total), duplicate: true })
+          return prev.length
+            ? json({ ...aliasRow(prev[0]), total: money(prev[0].total), duplicate: true }) : null
         }
+        const dup = await prevReturn()
+        if (dup) return dup
         const pu = (await tx.query(
           'SELECT * FROM purchases WHERE id=$1 AND organization_id=$2 FOR UPDATE',
           [body.purchaseId, orgId]))[0]
+        // Re-check under the purchase lock (same-key twin committed
+        // while this tx waited): duplicate, not a unique-violation 409.
+        const dupAfterLock = await prevReturn()
+        if (dupAfterLock) return dupAfterLock
         if (!pu) fail('فاتورة الشراء غير موجودة', 404)
         if (pu.status !== 'completed') fail('لا يمكن إرجاع فاتورة ملغاة', 409)
         if (pu.branch_id !== branchId) {
@@ -4708,9 +4977,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }
         const branch = (await tx.query('SELECT code FROM branches WHERE id=$1', [pu.branch_id]))[0]
         const returnNo = await nextInvoiceNo(tx, pu.branch_id, branch?.code || 'MAIN', 'purchase_return', 'PR')
+        // FOR UPDATE serializes with shift close: a cash refund racing
+        // the close either lands inside the expected-cash math or finds
+        // no open drawer and falls back to treasury, never into a
+        // drawer whose expected_cash was already frozen.
         const openSession = refundMethod === 'cash'
           ? (await tx.query(
-              `SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open'`,
+              `SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open' FOR UPDATE`,
               [user.id, pu.branch_id]))[0]
           : null
         const stillOwedEarly = money(Math.max(0,
@@ -4816,7 +5089,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             for (const pay of allocated) addRefund(pay.method, money(pay.allocated_amount))
             const voidCash = refundByMethod.cash || 0
             if (voidCash > 0) {
-              const open = (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open'`, [user.id, sale.branch_id]))[0]
+              const open = (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open' FOR UPDATE`, [user.id, sale.branch_id]))[0]
               if (!open) fail('افتح وردية أولًا لتسجيل رد النقد للعميل من الدرج الحالي', 409)
               await tx.query(
                 `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_out, note, account)
@@ -4864,6 +5137,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           let subtotal = 0; const lines:any[] = []
           const mergedQty = new Map<string, number>()
           for (const raw of rawItems) mergedQty.set(raw.variantId, (mergedQty.get(raw.variantId)||0) + Math.trunc(Number(raw.quantity)||0))
+          // An unchanged line keeps its stored exact total and unit: a
+          // dozen at 100 stores unit_price 8.33, and recomputing
+          // 8.33 x 12 turned a no-change edit into 99.96, dozen unit lost.
+          const unmatchedOld = [...oldItems]
           for (const raw of rawItems) {
             if (!Number.isInteger(Number(raw.quantity))) fail('كمية التعديل لازم تكون عددًا صحيحًا')
             const qty = Math.trunc(Number(raw.quantity) || 0)
@@ -4873,8 +5150,16 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             if (!v) fail('صنف غير موجود في متجرك', 404)
             const oldQty = oldItems.filter((i:any)=>i.variant_id===raw.variantId).reduce((a:number,i:any)=>a+Number(i.quantity),0)
             if (Number(v.stock) + oldQty < (mergedQty.get(raw.variantId)||0)) fail(`المخزون لا يكفي للصنف ${v.sku}`, 409)
-            const total = money(price * qty); subtotal = money(subtotal + total)
-            lines.push({ variantId: raw.variantId, qty, price, cost: money(v.cost_price), total })
+            const matchIdx = unmatchedOld.findIndex((i:any) =>
+              i.variant_id === raw.variantId && Number(i.quantity) === qty &&
+              toCents(i.unit_price) === toCents(price))
+            const matched = matchIdx >= 0 ? unmatchedOld.splice(matchIdx, 1)[0] : null
+            const total = matched ? money(matched.total) : money(price * qty)
+            subtotal = money(subtotal + total)
+            lines.push({ variantId: raw.variantId, qty, price,
+              cost: matched ? money(matched.unit_cost) : money(v.cost_price), total,
+              unit: matched ? (matched.unit || 'piece') : 'piece',
+              factor: matched ? Math.max(1, Math.trunc(Number(matched.unit_factor) || 1)) : 1 })
           }
           const discount = money(body.discount ?? sale.discount)
           if (discount < 0 || discount > subtotal) fail('خصم غير صالح')
@@ -4933,14 +5218,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           const newCash = allocations.find(a => a.method === 'cash')?.amount || 0
           const cashDelta = money(newCash - oldCash)
           if (cashDelta !== 0) {
-            const open = (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open'`, [user.id, sale.branch_id]))[0]
+            const open = (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open' FOR UPDATE`, [user.id, sale.branch_id]))[0]
             if (!open) fail('افتح وردية أولًا لتسجيل فرق النقد بعد التعديل', 409)
             await tx.query(`INSERT INTO cash_ledger(organization_id,branch_id,register_session_id,user_id,entry_type,reference_type,reference_id,amount_in,amount_out,note) VALUES ($1,$2,$3,$4,'SALE','sale_edit',$5,$6,$7,'فرق نقد تعديل فاتورة')`,
               [orgId, sale.branch_id, open.id, user.id, sale.id, cashDelta > 0 ? cashDelta : 0, cashDelta < 0 ? -cashDelta : 0])
           }
           await tx.query('DELETE FROM sale_items WHERE sale_id=$1', [sale.id])
           for (const l of lines) {
-            await tx.query(`INSERT INTO sale_items(sale_id,variant_id,quantity,unit_price,unit_cost,total) VALUES ($1,$2,$3,$4,$5,$6)`, [sale.id, l.variantId, l.qty, l.price, l.cost, l.total])
+            await tx.query(`INSERT INTO sale_items(sale_id,variant_id,quantity,unit_price,unit_cost,total,unit,unit_factor) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [sale.id, l.variantId, l.qty, l.price, l.cost, l.total, l.unit, l.factor])
             const dec = await tx.query(`UPDATE branch_inventory SET quantity=quantity-$3, updated_at=now() WHERE branch_id=$1 AND variant_id=$2 AND quantity>=$3 RETURNING quantity`, [sale.branch_id, l.variantId, l.qty])
             if (!dec.length) fail('المخزون لا يكفي بعد التعديل', 409)
             await tx.query(`INSERT INTO stock_movements(organization_id,branch_id,variant_id,type,quantity,reference_type,reference_id,user_id) VALUES ($1,$2,$3,'SALE',$4,'sale_edit',$5,$6)`, [orgId, sale.branch_id, l.variantId, -l.qty, sale.id, user.id])
@@ -5291,6 +5576,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            AND (active OR $3)`, [body.branchId, orgId, body.grant === false])
       if (!branch.length) fail('الفرع غير موجود أو معطّل في متجرك', 404)
       if (body.grant === false) {
+        // Revoking mid-shift strands the drawer: the cashier can neither
+        // sell nor see the shift to close it. Close first, then revoke.
+        const openShift = await db.query(
+          `SELECT 1 FROM register_sessions
+            WHERE user_id = $1 AND branch_id = $2 AND status = 'open' LIMIT 1`,
+          [userBranchesMatch[1], body.branchId])
+        if (openShift.length)
+          fail('المستخدم عنده وردية مفتوحة في الفرع ده؛ اقفلها أولًا قبل سحب الصلاحية', 409)
         await db.query('DELETE FROM user_branches WHERE user_id = $1 AND branch_id = $2',
           [userBranchesMatch[1], body.branchId])
       } else {
@@ -5316,11 +5609,31 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         fail('حساب أدمن المنصة لا يُعدَّل من إدارة المحل', 403)
       if (method === 'DELETE') {
         if (userMatch[1] === user.id) fail('لا يمكنك حذف حسابك الحالي', 409)
+        const openShift = await db.query(
+          `SELECT 1 FROM register_sessions WHERE user_id = $1 AND status = 'open' LIMIT 1`,
+          [userMatch[1]])
+        if (openShift.length)
+          fail('المستخدم عنده وردية مفتوحة؛ اقفلها أولًا قبل تعطيله', 409)
         await db.query('UPDATE users SET active=false WHERE id=$1 AND organization_id=$2', [userMatch[1], orgId])
         await db.query('DELETE FROM sessions WHERE user_id=$1', [userMatch[1]])
         await auditEvent(db, orgId, user.id, user.branch_id, 'user_deactivated', userMatch[1],
           { username: targetUser.username })
         return json({ ok: true })
+      }
+      // Non-boolean active ("false"/0/null) bypassed the strict guards
+      // below while Boolean() applied the opposite of what was sent —
+      // including reactivating past the plan limit. Invalid role killed
+      // the target's sessions without changing anything. Refuse both.
+      if (body.active !== undefined && typeof body.active !== 'boolean')
+        fail('قيمة active لازم تكون true أو false')
+      if (body.role !== undefined && !['admin', 'manager', 'cashier'].includes(body.role))
+        fail('دور غير صالح')
+      if (body.active === false) {
+        const openShift = await db.query(
+          `SELECT 1 FROM register_sessions WHERE user_id = $1 AND status = 'open' LIMIT 1`,
+          [userMatch[1]])
+        if (openShift.length)
+          fail('المستخدم عنده وردية مفتوحة؛ اقفلها أولًا قبل تعطيله', 409)
       }
       return await db.tx(async (tx) => {
         if (body.active === true) {
@@ -5363,6 +5676,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       }
       if (body.pin !== undefined || body.password !== undefined || body.role !== undefined)
         sets.push('credential_version=credential_version+1')
+      if (body.pin !== undefined || body.password !== undefined) {
+        // An admin reset is the recovery path for a locked-out account:
+        // without clearing the locks the fresh credential stays unusable
+        // (login locked_until + operational-PIN attempt counter).
+        sets.push('failed_logins=0', 'lock_count=0', 'locked_until=NULL')
+      }
       if (body.branchId !== undefined) {
         if (!isUuid(body.branchId)) fail('الفرع غير صالح')
         const branch = await tx.query(
@@ -5381,6 +5700,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if (!rows.length) fail('المستخدم غير موجود', 404)
       if (body.pin !== undefined || body.password !== undefined || body.role !== undefined || body.active === false)
         await tx.query('DELETE FROM sessions WHERE user_id=$1', [userMatch[1]])
+      if (body.pin !== undefined || body.password !== undefined) {
+        for (const key of [`pin:${userMatch[1]}`, `cred:${userMatch[1]}`])
+          await tx.query('DELETE FROM login_attempts WHERE attempt_key = $1',
+            [createHash('sha256').update(key).digest('hex')])
+      }
       await auditEvent(tx, orgId, user.id, user.branch_id, 'user_updated', userMatch[1], {
         username: targetUser.username,
         ...(body.role !== undefined ? { roleFrom: targetUser.role, roleTo: body.role } : {}),
@@ -5599,6 +5923,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         // like assertPlanLimit('products') counts product rows.
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
           [orgId + ':plan-limit:products'])
+        const seenImportSkus = new Set<string>()
         let productCount = tenant.max_products === null ? 0
           : Number((await tx.query(
               'SELECT COUNT(*)::int AS n FROM products WHERE organization_id=$1', [orgId]))[0].n)
@@ -5629,6 +5954,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             continue
           }
           const rawSku=String(raw.sku||'').trim()
+          // Same SKU twice in one file: the second row must be reported,
+          // never silently overwrite the first row's size/price/stock.
+          if (rawSku && seenImportSkus.has(rawSku.toLowerCase())) {
+            skipped++; importErrors.push({ row: rowIndex + 1, sku: rawSku,
+              error: `SKU ${rawSku} مكرر داخل الملف نفسه — الصف اترفض والأول فضل زي ما هو` })
+            continue
+          }
+          if (rawSku) seenImportSkus.add(rawSku.toLowerCase())
           const sku=rawSku||`TAYBA-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,7).toUpperCase()}`
           const rawBarcode=canonicalBarcode(raw.barcode)
           if (rawBarcode) await lockBarcode(tx, orgId, rawBarcode)
@@ -5829,8 +6162,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          WHERE o.organization_id = $1
            AND ($2 = '' OR o.status = $2)
            AND ($3 = '' OR o.order_no ILIKE '%' || $3 || '%' OR o.customer_name ILIKE '%' || $3 || '%'
-                OR o.customer_phone LIKE '%' || $3 || '%')`,
-        [orgId, status, search])
+                OR o.customer_phone LIKE '%' || $3 || '%'
+                OR ($4 <> '' AND COALESCE(o.customer_phone_normalized,'') LIKE '%' || $4 || '%'))`,
+        [orgId, status, search, phoneSearchDigits(search)])
       const rows = await db.query(
         `SELECT o.*, b.name AS branch_name, pb.name AS pickup_branch_name,
            s.invoice_no AS sale_invoice_no,
@@ -5854,9 +6188,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          WHERE o.organization_id = $1
            AND ($2 = '' OR o.status = $2)
            AND ($3 = '' OR o.order_no ILIKE '%' || $3 || '%' OR o.customer_name ILIKE '%' || $3 || '%'
-                OR o.customer_phone LIKE '%' || $3 || '%')
+                OR o.customer_phone LIKE '%' || $3 || '%'
+                OR ($6 <> '' AND COALESCE(o.customer_phone_normalized,'') LIKE '%' || $6 || '%'))
          ORDER BY o.created_at DESC LIMIT $4 OFFSET $5`,
-        [orgId, status, search, pageSize, offset])
+        [orgId, status, search, pageSize, offset, phoneSearchDigits(search)])
       return json({
         ...pageMeta(Number(ordersCount.total || 0), page, pageSize),
         items: rows.map((r: any) => onlineOrderJson(r, (r.items || []).map((i: any) => ({
@@ -5879,12 +6214,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           [onlineOrderMatch[1], orgId]))[0]
         if (!order) fail('الطلب غير موجود', 404)
         // Delivery fee can still be set/corrected after confirmation, until
-        // the order is executed — total follows immediately.
+        // the order is executed — total follows immediately. But never in
+        // the same request that cancels/returns it: the fee used to land
+        // on the cancelled order's total first (scenario3).
+        if (body.deliveryFee !== undefined && ['cancelled', 'returned'].includes(next))
+          fail('رسوم التوصيل ما تتعدلش مع إلغاء أو مرتجع الطلب', 409)
         if (feeOnly || body.deliveryFee !== undefined) {
           if (['delivered', 'cancelled', 'returned'].includes(order.status))
             fail('رسوم التوصيل ما تتعدلش بعد تنفيذ الطلب أو إلغائه', 409)
-          const fee = money(body.deliveryFee)
-          if (!Number.isFinite(fee) || fee < 0 || fee > 100000) fail('رسوم توصيل غير صحيحة')
+          // null used to clear the fee and true charged 1: only a real
+          // number (Arabic digits / decimal comma included) counts.
+          const parsedFee = parseSettingNumber(body.deliveryFee)
+          if (parsedFee === null || parsedFee > 100000) fail('رسوم توصيل غير صحيحة')
+          const fee = money(parsedFee)
           // Pickup is collected at the shop: a delivery fee on it is a
           // charge for a trip that never happens.
           if (order.fulfillment === 'pickup' && fee > 0)
@@ -6249,27 +6591,35 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     if (p === '/stock-transfers' && method === 'POST') {
       if (!isManager) fail('التحويل بين الفروع للمدير فقط', 403)
       assertFeature(tenant, 'transfers', 'التحويل بين الفروع')
-      const fromBranchId = body.fromBranchId, toBranchId = body.toBranchId
-      if (!isUuid(fromBranchId) || !isUuid(toBranchId) || fromBranchId === toBranchId)
+      // Postgres UUIDs are case-insensitive: normalize before comparing,
+      // or the same branch/variant slips past under a different case.
+      const fromBranchId = isUuid(body.fromBranchId) ? String(body.fromBranchId).toLowerCase() : null
+      const toBranchId = isUuid(body.toBranchId) ? String(body.toBranchId).toLowerCase() : null
+      if (!fromBranchId || !toBranchId || fromBranchId === toBranchId)
         fail('اختر فرعين مختلفين للتحويل')
+      if (body.notes != null && typeof body.notes !== 'string') fail('ملاحظات التحويل غير صالحة')
       const items = Array.isArray(body.items) ? body.items : []
       if (!items.length) fail('لا توجد أصناف للتحويل')
       const merged = new Map<string, number>()
-      for (const it of items) {
+      for (const raw of items) {
+        const it = raw && typeof raw === 'object' ? raw : {}
         if (!isUuid(it.variantId)) fail('صنف غير صالح')
-        if (!Number.isInteger(Number(it.quantity)))
-          fail('كمية التحويل لازم تكون عددًا صحيحًا من القطع')
-        const qty = Number(it.quantity)
-        if (!Number.isFinite(qty) || qty <= 0) fail('كمية تحويل غير صالحة')
-        merged.set(it.variantId, (merged.get(it.variantId) || 0) + qty)
+        const variantId = String(it.variantId).toLowerCase()
+        const qty = strictInt(it.quantity, 'كمية التحويل', { min: 1 })
+        merged.set(variantId, (merged.get(variantId) || 0) + qty)
       }
       const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey
         ? body.idempotencyKey.slice(0, 128) : null
       return await db.tx(async (tx) => {
         for (const bid of [fromBranchId, toBranchId]) {
           const branch = (await tx.query(
-            'SELECT id FROM branches WHERE id = $1 AND organization_id = $2 AND active', [bid, orgId]))[0]
+            'SELECT id, active FROM branches WHERE id = $1 AND organization_id = $2', [bid, orgId]))[0]
           if (!branch) fail('فرع غير موجود في متجرك', 404)
+          // Into a disabled branch: never. Out of one: yes — that is the
+          // escape hatch, otherwise deactivating a branch strands its
+          // stock forever (no sale, no stocktake, no transfer).
+          if (bid === toBranchId && !branch.active)
+            fail('الفرع المستقبِل معطّل — فعّله أولًا أو اختر فرعًا آخر', 409)
           if (user.role !== 'admin' && bid !== user.branch_id) {
             const access = await tx.query(
               'SELECT 1 FROM user_branches WHERE user_id = $1 AND branch_id = $2', [user.id, bid])
@@ -6281,23 +6631,59 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           const prev = await tx.query(
             'SELECT * FROM stock_transfers WHERE organization_id = $1 AND idempotency_key = $2',
             [orgId, idempotencyKey])
-          if (prev.length) return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
+          if (prev.length) {
+            // Same key must mean same transfer. A different payload under
+            // a reused key used to return the old transfer as success
+            // while the new pieces never moved.
+            const prevItems = await tx.query(
+              'SELECT variant_id, quantity FROM stock_transfer_items WHERE transfer_id = $1', [prev[0].id])
+            const prevMerged = new Map(prevItems.map((r: any) =>
+              [String(r.variant_id).toLowerCase(), Number(r.quantity)]))
+            const samePayload = String(prev[0].from_branch_id).toLowerCase() === fromBranchId
+              && String(prev[0].to_branch_id).toLowerCase() === toBranchId
+              && prevMerged.size === merged.size
+              && [...merged.entries()].every(([vid, qty]) => prevMerged.get(vid) === qty)
+            if (!samePayload)
+              throw new HttpError('مفتاح التحويل ده مستخدم لتحويل مختلف — حدّث الصفحة ونفّذ التحويل من جديد',
+                409, { code: 'IDEMPOTENCY_KEY_REUSED' })
+            return json({ ...aliasRow(prev[0]), duplicate: true, items: [] })
+          }
         }
-        // Validate every line before moving anything: no partial transfers.
-        const lines: any[] = []
-        for (const [variantId, qty] of [...merged.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const sortedLines = [...merged.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+        const skuByVariant = new Map<string, string>()
+        for (const [variantId] of sortedLines) {
           const v = (await tx.query(
             'SELECT id, sku FROM product_variants WHERE id = $1 AND organization_id = $2',
             [variantId, orgId]))[0]
           if (!v) fail('صنف غير موجود في متجرك', 404)
-          const inv = (await tx.query(
-            'SELECT quantity FROM branch_inventory WHERE branch_id = $1 AND variant_id = $2 FOR UPDATE',
-            [fromBranchId, variantId]))[0]
-          const available = Number(inv?.quantity || 0)
+          skuByVariant.set(variantId, v.sku)
+        }
+        // Lock BOTH branches' inventory rows in one deterministic
+        // (branch_id, variant_id) order: opposite transfers (A→B and B→A)
+        // used to lock source-then-destination in opposite order and
+        // deadlock. Placeholder rows make destination rows lockable; a
+        // failed transfer rolls them back.
+        for (const bid of [fromBranchId, toBranchId])
+          for (const [variantId] of sortedLines)
+            await tx.query(
+              `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,0)
+               ON CONFLICT (branch_id, variant_id) DO NOTHING`, [bid, variantId])
+        const locked = await tx.query(
+          `SELECT branch_id, variant_id, quantity FROM branch_inventory
+           WHERE branch_id = ANY($1::uuid[]) AND variant_id = ANY($2::uuid[])
+           ORDER BY branch_id, variant_id FOR UPDATE`,
+          [[fromBranchId, toBranchId], sortedLines.map(([vid]) => vid)])
+        const lockedQty = new Map(locked.map((r: any) =>
+          [`${String(r.branch_id).toLowerCase()}:${String(r.variant_id).toLowerCase()}`, Number(r.quantity)]))
+        // Validate every line before moving anything: no partial transfers.
+        const lines: any[] = []
+        for (const [variantId, qty] of sortedLines) {
+          const sku = skuByVariant.get(variantId)
+          const available = lockedQty.get(`${fromBranchId}:${variantId}`) || 0
           if (available < qty)
-            throw new HttpError(`المخزون لا يكفي للتحويل: ${v.sku} متاح ${available} والمطلوب ${qty}`,
+            throw new HttpError(`المخزون لا يكفي للتحويل: ${sku} متاح ${available} والمطلوب ${qty}`,
               409, { code: 'INSUFFICIENT_STOCK', variantId, requested: qty, available })
-          lines.push({ variantId, qty, sku: v.sku })
+          lines.push({ variantId, qty, sku })
         }
         const transfer = (await tx.query(
           `INSERT INTO stock_transfers(organization_id, from_branch_id, to_branch_id, status, notes, idempotency_key, created_by, completed_at)
@@ -6310,9 +6696,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             [fromBranchId, l.variantId, l.qty])
           if (!dec.length) fail(`المخزون لا يكفي للتحويل: ${l.sku}`, 409)
           await tx.query(
-            `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
+            `INSERT INTO branch_inventory(branch_id, variant_id, quantity, first_stocked_at)
+             VALUES ($1,$2,$3,now())
              ON CONFLICT (branch_id, variant_id)
-             DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity, updated_at = now()`,
+             DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity,
+               first_stocked_at = COALESCE(branch_inventory.first_stocked_at, now()),
+               updated_at = now()`,
             [toBranchId, l.variantId, l.qty])
           await tx.query(
             'INSERT INTO stock_transfer_items(transfer_id, variant_id, quantity) VALUES ($1,$2,$3)',
@@ -6876,7 +7265,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               'SELECT id, code FROM branches WHERE id = $1 AND organization_id = $2 AND active',
               [targetBranchId, orgId]))[0]
             if (!branch) return rejected('الفرع غير موجود في متجرك')
-            if (user.role !== 'admin' && targetBranchId !== user.branch_id) {
+            // Same rule as online checkout (resolveBranch): a cashier's
+            // primary branch is not an implicit grant — revoking it must
+            // also stop offline sync into that branch.
+            if (user.role === 'cashier') {
               const access = await tx.query(
                 'SELECT 1 FROM user_branches WHERE user_id = $1 AND branch_id = $2', [user.id, targetBranchId])
               if (!access.length) return rejected('ليس لديك صلاحية على فرع الفاتورة')

@@ -532,16 +532,33 @@ function validateValue(table: BackupTable, col: ColumnSpec, value: any): void {
     case 'boolean': if (typeof value !== 'boolean') bad(); break
     case 'integer':
       if (!Number.isInteger(value) || Math.abs(value) > 2_147_483_647) bad(); break
-    case 'numeric':
-      if (typeof value === 'number') { if (!Number.isFinite(value)) bad() }
-      else if (typeof value !== 'string' || !/^-?\d+(\.\d+)?$/.test(value)) bad()
+    case 'numeric': {
+      // Bounded magnitude: a 100-digit balance is crafted/corrupt, and
+      // would only fail later as a generic DB constraint error.
+      const text = typeof value === 'number'
+        ? (Number.isFinite(value) ? String(value) : '')
+        : (typeof value === 'string' ? value : '')
+      if (!/^-?\d{1,15}(\.\d{1,6})?$/.test(text)) bad()
       break
-    case 'date':
-      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)
-        || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) bad()
+    }
+    case 'date': {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) bad()
+      // Date.parse rolls 2026-02-31 over to Mar 3 — verify the calendar
+      // date round-trips instead of trusting the parser.
+      const parsed = new Date(`${value}T00:00:00Z`)
+      if (Number.isNaN(parsed.getTime())
+        || parsed.toISOString().slice(0, 10) !== value) bad()
       break
-    case 'timestamptz':
-      if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) bad(); break
+    }
+    case 'timestamptz': {
+      if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) bad()
+      const day = value.slice(0, 10)
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        const parsed = new Date(`${day}T00:00:00Z`)
+        if (parsed.toISOString().slice(0, 10) !== day) bad()
+      }
+      break
+    }
     default: bad()
   }
 }
@@ -635,14 +652,20 @@ export interface VerifiedBackup {
 export function verifyShopBackup(
   backup: any, organizationId: string, opts: RestoreOptions = {},
 ): VerifiedBackup {
-  if (!isPlainObject(backup) || backup.format !== 'kayan-shop-backup'
-    || ![1, 2].includes(backup.version))
+  if (!isPlainObject(backup) || backup.format !== 'kayan-shop-backup')
     throw new RestoreError('صيغة النسخة غير مدعومة')
+  if (![1, 2].includes(backup.version)) {
+    throw new RestoreError(typeof backup.version === 'number' && backup.version > 2
+      ? `النسخة دي من إصدار أحدث من البرنامج (نسخة v${backup.version}) — حدّث البرنامج الأول وبعدين استعيدها`
+      : 'صيغة النسخة غير مدعومة')
+  }
   if (!isPlainObject(backup.organization) || backup.organization.id !== organizationId)
     throw new RestoreError('النسخة دي لمحل تاني — الاستعادة مرفوضة')
   if (!isPlainObject(backup.tables)) throw new RestoreError('النسخة من غير جداول')
   if (typeof backup.exportedAt !== 'string' || Number.isNaN(Date.parse(backup.exportedAt)))
     throw new RestoreError('تاريخ النسخة غير صالح — النسخة مرفوضة')
+  if (Date.parse(backup.exportedAt) > Date.now() + 24 * 3600 * 1000)
+    throw new RestoreError('تاريخ النسخة في المستقبل — الملف متعدل أو ساعة الجهاز غلط، والاستعادة مرفوضة')
   const limits = backupLimits()
   const tableNames = Object.keys(backup.tables)
   for (const name of tableNames) {
@@ -699,6 +722,12 @@ export function verifyShopBackup(
   for (const table of BACKUP_TABLES) {
     if (backup.counts[table] !== tables[table].length)
       throw new RestoreError(`عدد صفوف ${table} في النسخة لا يطابق المسجل — النسخة مرفوضة`)
+  }
+  for (const name of Object.keys(backup.counts)) {
+    // Legacy v1 counts may also list the forbidden tables that get
+    // stripped; a signed v2 backup must list exactly the backup tables.
+    if (!BACKUP_TABLE_SET.has(name) && (signed || !FORBIDDEN_TABLES.has(name)))
+      throw new RestoreError(`عدّادات النسخة فيها جدول غير معروف (${name.slice(0, 40)}) — النسخة مرفوضة`)
   }
   const { totalRows, idsByTable } = validateBackupTables(tables, organizationId,
     { exactColumns: signed })
@@ -970,7 +999,10 @@ export async function restoreShopBackup(
       const cleanRow = (table: BackupTable, row: any) => {
         const out: Record<string, any> = {}
         for (const col of COLUMNS.get(table)!) {
-          if (!(col.name in row)) continue
+          if (!(col.name in row)) {
+            if (col.name === 'organization_id') out[col.name] = organizationId
+            continue
+          }
           let value = row[col.name]
           if (col.name === 'organization_id') value = organizationId
           const fkParent = (FOREIGN_KEYS[table] ?? []).find(([c]) => c === col.name)?.[1]

@@ -8,12 +8,12 @@ import { mapEntity } from '../sync/mapper'
 import { addCustomerDebit, addCustomerCredit, addCash } from '../accounting'
 import { checkLocalSalePrice } from '../pricing'
 import { resolveTargetSession } from './registerSessionResolver'
+import { toCents, fromCents, roundMoney, isExactCents } from '../money'
 
 export interface SalePaymentInput { method:'cash'|'card'|'transfer'; amount:number }
 export interface CompleteSaleInput { userId:string; registerSessionId:string; customerId?:string|null; cart:Array<CartLine & {lineTotal?:number; lineTotalCents?:number; unit?:string; factor?:number}>; discount:number; paid:number; paymentMethod:PaymentMethod; payments?:SalePaymentInput[]; notes?:string; managerApproved?:boolean; role?:'admin'|'manager'|'cashier'; status?:'completed'|'draft'; date?:string; idempotencyKey?:string; resumeDraftId?:string }
 export interface CompletedSale { id:string; invoiceNo:string; total:number; taxAmount?:number; taxRate?:number; change:number; status:'completed'|'draft'; paid:number; paymentMethod:PaymentMethod; payments:SalePaymentInput[] }
 
-function roundMoney(value:number){ return Math.round((Number(value)||0)*100 + Number.EPSILON) / 100 }
 
 function saleAllocations(db:Database,sale:any):SalePaymentInput[]{
   const rows=query<any>(db,'SELECT method,amount FROM sale_payments WHERE sale_id=? ORDER BY amount DESC',[sale.id])
@@ -27,7 +27,8 @@ function nextDocumentNo(db:Database,type:'SALE'){const d=new Date();const key=`$
 
 export async function completeSale(input:CompleteSaleInput):Promise<CompletedSale>{
  if(!input.cart.length)throw new Error('الفاتورة فارغة')
- if(input.discount<0)throw new Error('الخصم غير صحيح')
+ if(!Number.isFinite(input.discount)||input.discount<0)throw new Error('الخصم غير صحيح')
+ if(input.paid!=null&&!Number.isFinite(input.paid))throw new Error('المدفوع غير صحيح')
  if(input.paymentMethod==='credit'&&!input.customerId&&input.status!=='draft')throw new Error('البيع الآجل يحتاج عميل')
  return withTransaction(db=>{
   const status=input.status??'completed'
@@ -42,18 +43,18 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
     if(!Number.isInteger(line.quantity)||line.quantity<=0)throw new Error('كمية غير صحيحة')
     const lineTotalCents = Number.isFinite(Number(line.lineTotalCents))
       ? Math.max(0, Math.round(Number(line.lineTotalCents)))
-      : Math.max(0, Math.round((Number(line.lineTotal)||Number(line.price)*line.quantity||0)*100))
+      : Math.max(0, toCents(Number(line.lineTotal)||Number(line.price)*line.quantity||0))
     // A half-dozen and a dozen can have the same per-piece price. They are
     // still different sale units and must remain separate lines. Include the
     // unit/factor and the exact line total in the identity to prevent an
     // accidental merge from changing stock or invoice math.
-    const priceKey=Math.round((Number(line.price)||0)*100)
+    const priceKey=toCents(line.price)
     const unitKey=String(line.unit||'piece')
     const factorKey=Math.max(1,Number(line.factor)||1)
     const key=`${line.variantId}:${unitKey}:${factorKey}:${priceKey}:${lineTotalCents}`
     const prev=merged.get(key)
     if(prev){
-      const previousTotalCents=Number.isFinite(Number(prev.lineTotalCents)) ? Number(prev.lineTotalCents) : Math.round((Number(prev.lineTotal)||Number(prev.price)*prev.quantity||0)*100)
+      const previousTotalCents=Number.isFinite(Number(prev.lineTotalCents)) ? Number(prev.lineTotalCents) : toCents(Number(prev.lineTotal)||Number(prev.price)*prev.quantity||0)
       merged.set(key,{...prev,quantity:prev.quantity+line.quantity,lineTotalCents:previousTotalCents+lineTotalCents,lineTotal:roundMoney((previousTotalCents+lineTotalCents)/100)})
     }else{
       merged.set(key,{...line,lineTotalCents,lineTotal:roundMoney(lineTotalCents/100)})
@@ -62,8 +63,8 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
   let subtotalCents=0; const variantCache=new Map<string,{quantity:number;cost_price:number;sell_price:number;name:string;sku:string}>()
   const piecesByVariant=new Map<string,number>()
   for(const line of merged.values()) piecesByVariant.set(line.variantId,(piecesByVariant.get(line.variantId)||0)+line.quantity)
-  for(const line of merged.values()){const row=query<any>(db,'SELECT pv.quantity,pv.cost_price,pv.sell_price,p.name,pv.sku FROM product_variants pv JOIN products p ON p.id=pv.product_id WHERE pv.id=?',[line.variantId])[0];if(!row)throw new Error(`الصنف غير موجود: ${line.sku}`);variantCache.set(line.variantId,row); if(status==='completed'&&row.quantity<(piecesByVariant.get(line.variantId)||0))throw new Error(`المخزون غير كافٍ لـ ${row.name} (${row.sku}): المطلوب ${piecesByVariant.get(line.variantId)} قطعة بكل الوحدات والمتاح ${row.quantity}`); if(status==='completed'){const effectiveUnitPrice=(Number.isFinite(Number(line.lineTotalCents))?Number(line.lineTotalCents)/100:(line.lineTotal!=null?Number(line.lineTotal):line.price*line.quantity))/line.quantity;const priceCheck=checkLocalSalePrice(db,line.variantId,effectiveUnitPrice,input.role??'cashier',!!input.managerApproved);if(!priceCheck.ok)throw new Error(priceCheck.error||'السعر غير مسموح')} subtotalCents += Number.isFinite(Number(line.lineTotalCents)) ? Math.max(0, Math.round(Number(line.lineTotalCents))) : (line.lineTotal != null ? Math.round((Number(line.lineTotal)||0)*100) : Math.round((Number(line.price)||0)*100)*line.quantity)}
-  const discountCents=Math.max(0,Math.round((Number(input.discount)||0)*100));
+  for(const line of merged.values()){const row=query<any>(db,'SELECT pv.quantity,pv.cost_price,pv.sell_price,p.name,pv.sku FROM product_variants pv JOIN products p ON p.id=pv.product_id WHERE pv.id=?',[line.variantId])[0];if(!row)throw new Error(`الصنف غير موجود: ${line.sku}`);variantCache.set(line.variantId,row); if(status==='completed'&&row.quantity<(piecesByVariant.get(line.variantId)||0))throw new Error(`المخزون غير كافٍ لـ ${row.name} (${row.sku}): المطلوب ${piecesByVariant.get(line.variantId)} قطعة بكل الوحدات والمتاح ${row.quantity}`); if(status==='completed'){const effectiveUnitPrice=(Number.isFinite(Number(line.lineTotalCents))?Number(line.lineTotalCents)/100:(line.lineTotal!=null?Number(line.lineTotal):line.price*line.quantity))/line.quantity;const priceCheck=checkLocalSalePrice(db,line.variantId,effectiveUnitPrice,input.role??'cashier',!!input.managerApproved);if(!priceCheck.ok)throw new Error(priceCheck.error||'السعر غير مسموح')} subtotalCents += Number.isFinite(Number(line.lineTotalCents)) ? Math.max(0, Math.round(Number(line.lineTotalCents))) : (line.lineTotal != null ? toCents(line.lineTotal) : toCents(line.price)*line.quantity)}
+  const discountCents=Math.max(0,toCents(input.discount));
   if(status==='completed' && input.role==='cashier' && !input.managerApproved && discountCents>Math.round(subtotalCents*0.05)) throw new Error('خصم الكاشير يتجاوز 5% ويحتاج موافقة المدير')
   if(discountCents>subtotalCents)throw new Error('الخصم أكبر من الإجمالي')
   const netCents=Math.max(0,subtotalCents-discountCents);
@@ -71,7 +72,7 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
   const taxRaw:Record<string,string>={}; for(const r of taxSettingsRows) taxRaw[r.key]=r.value;
   const taxRate=String(taxRaw.vatEnabled)==='true'?Math.max(0,Math.min(100,Number(taxRaw.vatRate)||0)):0;
   const taxInclusive=String(taxRaw.vatInclusive)==='true';
-  const taxCents=taxRate>0?(taxInclusive?netCents-Math.round(netCents/(1+taxRate/100)):Math.round(netCents*taxRate/100)):0;
+  const taxCents=taxRate>0?(taxInclusive?netCents-toCents((netCents/100)/(1+taxRate/100)):toCents((netCents/100)*(taxRate/100))):0;
   const totalCents=taxInclusive?netCents:netCents+taxCents;
   // Allocations are the truth; paymentMethod/paid are legacy summaries.
   // Legacy callers send one method + tendered amount (cash may overpay).
@@ -80,7 +81,8 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
   if(Array.isArray(input.payments)){
     for(const payment of input.payments){
       if(!['cash','card','transfer'].includes(payment.method))throw new Error('طريقة دفع غير صحيحة')
-      const amountCents=Math.round((Number(payment.amount)||0)*100)
+      if(!isExactCents(payment.amount))throw new Error('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
+      const amountCents=toCents(payment.amount)
       if(amountCents<0)throw new Error('مبلغ دفع غير صحيح')
       if(amountCents>0)allocationCents.set(payment.method,(allocationCents.get(payment.method)||0)+amountCents)
     }
@@ -93,7 +95,8 @@ export async function completeSale(input:CompleteSaleInput):Promise<CompletedSal
     const cashKeptCents=Math.max(0,Math.min(allocationCents.get('cash')||0,totalCents-nonCashTenderedCents))
     if(cashKeptCents>0)allocationCents.set('cash',cashKeptCents); else allocationCents.delete('cash')
   }else if(input.paymentMethod!=='credit'){
-    tenderedCents=Math.max(0,Math.round((Number(input.paid)||0)*100))
+    if(!isExactCents(input.paid))throw new Error('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
+    tenderedCents=Math.max(0,toCents(input.paid))
     if(input.paymentMethod!=='cash'&&tenderedCents>totalCents)throw new Error('البطاقة/التحويل أكبر من إجمالي الفاتورة — الزيادة لا تُسجل باقيًا وهميًا')
     const keptCents=Math.min(tenderedCents,totalCents)
     if(keptCents>0)allocationCents.set(input.paymentMethod,keptCents)
@@ -139,7 +142,7 @@ export async function voidSale(input:{userId:string;saleId:string;reason:string}
   if(query(db,'SELECT 1 FROM sale_returns WHERE sale_id=? AND status=\'completed\' LIMIT 1',[input.saleId]).length) throw new Error('لا يمكن إلغاء فاتورة لها مرتجعات مسجلة')
   const items=query<any>(db,'SELECT * FROM sale_items WHERE sale_id=?',[input.saleId])
   for(const item of items) applyStockDelta(db,{variantId:item.variant_id,quantityChange:item.quantity,type:'SALE_RETURN',referenceType:'sale_void',referenceId:input.saleId})
-  if(sale.customer_id){ const receivable=Math.max(0,Number(sale.total)-Number(sale.paid)); if(receivable){run(db,"UPDATE customers SET balance=MAX(0,balance-?),updated_at=datetime('now') WHERE id=?",[receivable,sale.customer_id]); addCustomerCredit(db,sale.customer_id,receivable,'sale_void',input.saleId,'عكس مديونية فاتورة ملغاة')} }
+  if(sale.customer_id){ const receivable=fromCents(Math.max(0,toCents(sale.total)-toCents(sale.paid))); if(receivable){run(db,"UPDATE customers SET balance=MAX(0,balance-?),updated_at=datetime('now') WHERE id=?",[receivable,sale.customer_id]); addCustomerCredit(db,sale.customer_id,receivable,'sale_void',input.saleId,'عكس مديونية فاتورة ملغاة')} }
   const voidCash=cashAllocation(db,sale)
   if(voidCash>0){ const session=resolveTargetSession(db,sale.register_session_id); if(!session) throw new Error('لا توجد وردية مفتوحة لتسجيل عكس النقد لهذه الفاتورة'); addCash(db,{sessionId:session.id,userId:input.userId,type:'SALE_VOID',referenceType:'sale',referenceId:input.saleId,amountOut:voidCash,note:'عكس تحصيل بيع ملغى'}) }
   run(db,"UPDATE sales SET status='voided',void_reason=? WHERE id=?",[input.reason||'إلغاء',input.saleId])
@@ -179,7 +182,7 @@ export async function editSale(input:EditSaleInput) {
 
     // 2) Reverse original customer receivable, if any.
     if (sale.customer_id) {
-      const receivable = Math.max(0, Number(sale.total) - Number(sale.paid))
+      const receivable = fromCents(Math.max(0, toCents(sale.total) - toCents(sale.paid)))
       if (receivable) { run(db, "UPDATE customers SET balance=MAX(0,balance-?),updated_at=datetime('now') WHERE id=?", [receivable, sale.customer_id]); addCustomerCredit(db, sale.customer_id, receivable, 'sale_edit', input.saleId, 'عكس مديونية فاتورة قبل التعديل') }
     }
 
@@ -198,27 +201,57 @@ export async function editSale(input:EditSaleInput) {
     if (!rawItems.length) throw new Error('الفاتورة يجب أن تحتوي على صنف واحد على الأقل')
 
     let subtotalCents = 0
-    const lineRows: Array<{variantId:string; quantity:number; price:number; costPrice:number; lineTotalCents:number}> = []
+    const lineRows: Array<{variantId:string; quantity:number; price:number; costPrice:number; lineTotalCents:number; unit:string; factor:number}> = []
+    // An unchanged line (same variant, quantity and per-piece price the
+    // edit dialog round-tripped) keeps its stored exact line total and
+    // unit: a dozen at 100 stores unit_price 8.33, and recomputing
+    // 8.33 x 12 silently turned a no-change edit into 99.96 and dropped
+    // the dozen unit. Changed lines price from the entered price.
+    const unmatchedOld = [...oldItems]
     for (const raw of rawItems) {
+      if (!Number.isInteger(Number(raw.quantity))) throw new Error('كمية غير صحيحة')
       const quantity = Math.trunc(Number(raw.quantity) || 0)
       if (quantity <= 0) throw new Error('كمية غير صحيحة')
+      const price = Number(raw.price)
+      if (!Number.isFinite(price) || price < 0) throw new Error('سعر بند التعديل غير صحيح')
       const row = query<any>(db, 'SELECT pv.quantity,pv.cost_price,p.name,pv.sku FROM product_variants pv JOIN products p ON p.id=pv.product_id WHERE pv.id=?', [raw.variantId])[0]
       if (!row) throw new Error('صنف غير موجود')
       if (Number(row.quantity) < quantity) throw new Error(`المخزون غير كافٍ لـ ${row.name} (${row.sku})`)
-      const price = Number(raw.price) || 0
-      const lineTotalCents = Math.round(price * 100) * quantity
+      const matchIdx = unmatchedOld.findIndex((i:any) =>
+        i.variant_id === raw.variantId && Number(i.quantity) === quantity &&
+        toCents(i.unit_price) === toCents(price))
+      const matched = matchIdx >= 0 ? unmatchedOld.splice(matchIdx, 1)[0] : null
+      const lineTotalCents = matched ? toCents(matched.total) : toCents(price * quantity)
       subtotalCents += lineTotalCents
-      lineRows.push({ variantId: raw.variantId, quantity, price, costPrice: Number(row.cost_price) || 0, lineTotalCents })
+      lineRows.push({
+        variantId: raw.variantId, quantity, price,
+        costPrice: matched ? Number(matched.unit_cost) || 0 : Number(row.cost_price) || 0,
+        lineTotalCents,
+        unit: matched ? String(matched.unit || 'piece') : 'piece',
+        factor: matched ? Math.max(1, Math.trunc(Number(matched.unit_factor) || 1)) : 1,
+      })
     }
 
-    const discountCents = Math.max(0, Math.round((Number(input.discount ?? sale.discount) || 0) * 100))
+    if (input.discount != null && (!Number.isFinite(input.discount) || input.discount < 0))
+      throw new Error('الخصم غير صحيح')
+    const discountCents = Math.max(0, toCents(input.discount ?? sale.discount))
     if (discountCents > subtotalCents) throw new Error('الخصم أكبر من الإجمالي')
-    const totalCents = Math.max(0, subtotalCents - discountCents)
+    // Keep the invoice's own VAT terms (server edit already did): dropping
+    // tax from the total while tax_amount stayed stale broke every
+    // total = subtotal - discount + tax reconciliation downstream.
+    const netCents = Math.max(0, subtotalCents - discountCents)
+    const taxRate = Math.max(0, Math.min(100, Number(sale.tax_rate) || 0))
+    const taxInclusive = Boolean(sale.tax_inclusive)
+    const taxCents = taxRate > 0
+      ? (taxInclusive ? netCents - toCents((netCents / 100) / (1 + taxRate / 100))
+                      : toCents((netCents / 100) * (taxRate / 100)))
+      : 0
+    const totalCents = taxInclusive ? netCents : netCents + taxCents
     const customerId = input.customerId !== undefined ? input.customerId : sale.customer_id
     const subtotal = roundMoney(subtotalCents / 100), discount = roundMoney(discountCents / 100), total = roundMoney(totalCents / 100)
     // Keep the money already collected, preserving split allocations,
     // unless the edit explicitly switches the whole payment method.
-    const oldPaidCents = Math.round(Number(sale.paid) * 100)
+    const oldPaidCents = toCents(sale.paid)
     let allocations: SalePaymentInput[] = []
     if (input.paymentMethod && input.paymentMethod !== sale.payment_method) {
       if (input.paymentMethod !== 'credit' && oldPaidCents > 0) {
@@ -228,13 +261,13 @@ export async function editSale(input:EditSaleInput) {
       let remainingCents = totalCents
       // Trim non-cash first so the drawer reversal stays exact.
       for (const allocation of [...oldAllocations].sort((a, b) => (a.method === 'cash' ? 1 : -1) - (b.method === 'cash' ? 1 : -1))) {
-        const keptCents = Math.min(Math.round(allocation.amount * 100), remainingCents)
+        const keptCents = Math.min(toCents(allocation.amount), remainingCents)
         if (keptCents > 0) allocations.push({ method: allocation.method, amount: roundMoney(keptCents / 100) })
         remainingCents -= keptCents
       }
     }
     allocations.sort((a, b) => b.amount - a.amount)
-    const paidCents = allocations.reduce((sum, p) => sum + Math.round(p.amount * 100), 0)
+    const paidCents = allocations.reduce((sum, p) => sum + toCents(p.amount), 0)
     const paymentMethod: PaymentMethod = allocations[0]?.method ?? 'credit'
     if (paidCents < totalCents && !customerId) throw new Error('المتبقي بعد التعديل يحتاج عميلًا يتسجل عليه')
     const paid = roundMoney(paidCents / 100)
@@ -244,11 +277,11 @@ export async function editSale(input:EditSaleInput) {
 
     run(db, 'DELETE FROM sale_items WHERE sale_id=?', [input.saleId])
     for (const line of lineRows) {
-      run(db, 'INSERT INTO sale_items(id,sale_id,variant_id,quantity,unit_price,unit_cost,total) VALUES(?,?,?,?,?,?,?)', [uuid(), input.saleId, line.variantId, line.quantity, line.price, line.costPrice, roundMoney(line.lineTotalCents / 100)])
+      run(db, 'INSERT INTO sale_items(id,sale_id,variant_id,quantity,unit_price,unit_cost,total,unit,unit_factor) VALUES(?,?,?,?,?,?,?,?,?)', [uuid(), input.saleId, line.variantId, line.quantity, line.price, line.costPrice, fromCents(line.lineTotalCents), line.unit, line.factor])
       applyStockDelta(db, { variantId: line.variantId, quantityChange: -line.quantity, type: 'SALE', referenceType: 'sale_edit', referenceId: input.saleId })
     }
 
-    run(db, "UPDATE sales SET date=?,customer_id=?,subtotal=?,discount=?,total=?,paid=?,change=?,payment_method=? WHERE id=?", [date, customerId, subtotal, discount, total, paid, change, paymentMethod, input.saleId])
+    run(db, "UPDATE sales SET date=?,customer_id=?,subtotal=?,discount=?,tax_amount=?,total=?,paid=?,change=?,payment_method=? WHERE id=?", [date, customerId, subtotal, discount, fromCents(taxCents), total, paid, change, paymentMethod, input.saleId])
     run(db, 'DELETE FROM sale_payments WHERE sale_id=?', [input.saleId])
     for (const allocation of allocations) run(db, 'INSERT INTO sale_payments(id,sale_id,method,amount) VALUES(?,?,?,?)', [uuid(), input.saleId, allocation.method, allocation.amount])
 
@@ -281,7 +314,7 @@ export async function resumeSale(input:{userId:string;saleId:string;managerAppro
    if(!stock||Number(stock.quantity)<Number(item.quantity))throw new Error('المخزون الحالي غير كافٍ لاستئناف الفاتورة')
   }
   for(const item of items) applyStockDelta(db,{variantId:item.variant_id,quantityChange:-item.quantity,type:'SALE',referenceType:'sale',referenceId:input.saleId})
-  const receivable=Math.max(0,Number(sale.total)-Number(sale.paid))
+  const receivable=fromCents(Math.max(0,toCents(sale.total)-toCents(sale.paid)))
   if(receivable>0&&sale.customer_id){run(db,"UPDATE customers SET balance=balance+?,updated_at=datetime('now') WHERE id=?",[receivable,sale.customer_id]);addCustomerDebit(db,sale.customer_id,receivable,'sale',input.saleId,'استحقاق فاتورة مستأنفة')}
   const resumeCash=cashAllocation(db,sale)
   if(resumeCash>0)addCash(db,{sessionId:session.id,userId:input.userId,type:'SALE',referenceType:'sale',referenceId:input.saleId,amountIn:resumeCash,note:'تحصيل فاتورة مستأنفة'})

@@ -57,17 +57,41 @@ function verify(backup) {
   const warnings = []
   if (!backup || typeof backup !== 'object') return { ok: false, errors: ['not an object'], warnings, counts: {}, checksumValid: false }
   if (backup.format !== FORMAT) errors.push(`unknown format: ${backup.format}`)
-  if (backup.version !== VERSION) errors.push(`unsupported backup version: ${backup.version}`)
+  if (backup.version !== VERSION) {
+    errors.push(typeof backup.version === 'number' && backup.version > VERSION
+      ? `backup version ${backup.version} is newer than this tool supports (${VERSION}) — update first`
+      : `unsupported backup version: ${backup.version}`)
+  }
+  if (typeof backup.createdAt !== 'string' || Number.isNaN(Date.parse(backup.createdAt))) {
+    errors.push('missing or invalid createdAt')
+  }
   const counts = {}
   if (!backup.tables || typeof backup.tables !== 'object' || Array.isArray(backup.tables)) {
     errors.push('missing tables object')
   } else {
+    // Partial/empty backups never verify as ok (mirror of backup.ts).
+    const tableNames = Object.keys(backup.tables)
+    if (!backup.counts || typeof backup.counts !== 'object' || Array.isArray(backup.counts)) {
+      errors.push('missing counts object — partial backup refused')
+    } else {
+      for (const name of Object.keys(backup.counts)) {
+        if (!tableNames.includes(name)) errors.push(`counts lists absent table "${name}" — partial backup refused`)
+      }
+      for (const name of tableNames) {
+        if (!(name in backup.counts)) errors.push(`counts is missing table "${name}" — partial backup refused`)
+      }
+    }
+    for (const name of tableNames) {
+      if (['__proto__', 'constructor', 'prototype'].includes(name)) errors.push(`table name "${name}" is not allowed`)
+    }
+    let totalRows = 0
     for (const [table, rows] of Object.entries(backup.tables)) {
       if (!Array.isArray(rows)) {
         errors.push(`table "${table}" is not an array`)
         continue
       }
       counts[table] = rows.length
+      totalRows += rows.length
       const seen = new Set()
       for (const row of rows) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) {
@@ -75,14 +99,21 @@ function verify(backup) {
           break
         }
         if (row.id != null) {
-          if (seen.has(String(row.id))) warnings.push(`table "${table}" has duplicate id "${row.id}"`)
+          if (seen.has(String(row.id))) errors.push(`table "${table}" has duplicate id "${row.id}"`)
           seen.add(String(row.id))
+        }
+        for (const field of Object.keys(row)) {
+          if (SENSITIVE_KEY.test(field)) {
+            errors.push(`table "${table}" contains sensitive field "${field}"`)
+            break
+          }
         }
       }
       if (backup.counts?.[table] != null && backup.counts[table] !== rows.length) {
         errors.push(`table "${table}" count mismatch: declared ${backup.counts[table]}, actual ${rows.length}`)
       }
     }
+    if (totalRows === 0) errors.push('backup contains no rows — empty backup refused')
   }
   let checksumValid = false
   if (backup.checksum?.algorithm === 'sha256' && backup.checksum?.value && backup.tables) {
@@ -111,6 +142,10 @@ if (command === 'create') {
   const clean = {}
   const counts = {}
   for (const [table, rows] of Object.entries(tables)) {
+    if (['__proto__', 'constructor', 'prototype'].includes(table)) {
+      console.error(`table name "${table}" is not allowed`)
+      process.exit(1)
+    }
     if (!Array.isArray(rows)) {
       console.error(`table "${table}" is not an array`)
       process.exit(1)

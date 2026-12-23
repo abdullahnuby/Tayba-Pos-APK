@@ -329,10 +329,20 @@ export async function getDb(): Promise<SqlDatabase> {
 }
 
 
+// A shop SQLite backup is a few MB; anything past this is not a KAYAN
+// backup and must be refused before it is read into memory whole.
+export const MAX_SQLITE_BACKUP_BYTES = 256 * 1024 * 1024
+export function assertSqliteBackupSize(byteLength: number): void {
+  if (!Number.isFinite(byteLength) || byteLength > MAX_SQLITE_BACKUP_BYTES) {
+    throw new Error('حجم ملف النسخة الاحتياطية أكبر من الحد المسموح (256MB) — الملف ده مش نسخة كيان صالحة')
+  }
+}
+
 export async function replaceDatabaseBytes(bytes: Uint8Array): Promise<void> {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 100) {
     throw new Error('ملف النسخة الاحتياطية فارغ أو غير صالح')
   }
+  assertSqliteBackupSize(bytes.byteLength)
 
   const headerBytes = bytes.subarray(0, 16)
   const header = new TextDecoder().decode(headerBytes)
@@ -380,8 +390,39 @@ export async function replaceDatabaseBytes(bytes: Uint8Array): Promise<void> {
     )[0]
 
     const version = Number(versionRow?.value ?? 0)
-    if (!Number.isFinite(version) || version < 1) {
+    if (!Number.isInteger(version) || version < 1) {
       throw new Error('النسخة الاحتياطية لا تحتوي على إصدار قاعدة بيانات معروف')
+    }
+    // A backup from a NEWER app version may carry a schema this build
+    // cannot read; migrations only run forwards, so accepting it would
+    // silently run on an unknown schema. Refuse and say to update first.
+    if (version > SCHEMA_VERSION) {
+      throw new Error(
+        `النسخة دي من إصدار أحدث من البرنامج (قاعدة بيانات v${version} والبرنامج الحالي v${SCHEMA_VERSION}) — حدّث البرنامج الأول وبعدين استعيدها`,
+      )
+    }
+
+    // integrity_check does not verify foreign keys: a partial backup
+    // (headers without items, items pointing nowhere) passes it while
+    // being unrestorable in practice. Check references explicitly.
+    const fkViolations = query<{ table: string }>(
+      replacement,
+      'PRAGMA foreign_key_check',
+    )
+    if (fkViolations.length) {
+      throw new Error(
+        `النسخة جزئية أو تالفة: ${fkViolations.length} مرجع مكسور بين الجداول (أولها في ${fkViolations[0].table}) — الاستعادة اتوقفت والبيانات الحالية زي ما هي`,
+      )
+    }
+
+    // Restoring a database with no active admin/manager locks the shop
+    // out of its own program. Refuse before replacing anything.
+    const managers = query<{ n: number }>(
+      replacement,
+      "SELECT COUNT(*) n FROM users WHERE active=1 AND role IN ('admin','manager')",
+    )[0]?.n ?? 0
+    if (!managers) {
+      throw new Error('النسخة دي مفيهاش مستخدم مدير نشط — استعادتها هتقفل البرنامج على المحل، فاترفضت')
     }
 
     // Persist the validated database as a clean SQLite export so restore never

@@ -229,6 +229,9 @@ function CatalogBuilder({ products, categories }: { products: any[]; categories:
       const j = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(j.error || 'فشل الاستيراد')
       toast.success(`اتستورد الكتالوج: ${j.created ?? 0} جديد، ${j.updated ?? 0} تحديث، ${j.skipped ?? 0} متخطى`)
+      if (Array.isArray(j.errors) && j.errors.length) {
+        toast.error(`${j.errors.length} صف اترفض: ${j.errors.slice(0, 3).map((e: any) => `صف ${e.row}: ${e.error}`).join(' · ')}`, { duration: 12000 })
+      }
       setRows([])
       for (const key of ['products', 'products-for-purchases', 'print-products', 'categories', 'dashboard-stats']) {
         qc.invalidateQueries({ queryKey: [key] })

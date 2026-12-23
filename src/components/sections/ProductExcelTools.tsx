@@ -5,14 +5,11 @@ import * as XLSX from 'xlsx'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
-const HEADERS = [
-  'اسم المنتج','التصنيف','الماركة','SKU','الباركود','المقاس','اللون','الخامة','سعر التكلفة','سعر البيع','الكمية','حد التنبيه','إعادة الطلب','الوحدة الأساسية','وحدة الشراء','معامل الشراء','وحدة البيع','معامل البيع','سعر ربع الدستة','سعر نصف الدستة','سعر الدستة'
-]
-const KEYS = ['productName','categoryName','brandName','sku','barcode','size','color','material','costPrice','sellPrice','quantity','minQuantity','reorderQty','baseUnit','purchaseUnit','purchaseUnitFactor','saleUnit','saleUnitFactor','quarterDozenPrice','halfDozenPrice','dozenPrice'] as const
-
-type Row = Record<typeof KEYS[number], any>
-
-const emptyRow = (): Row => ({ productName:'',categoryName:'',brandName:'',sku:'',barcode:'',size:'',color:'',material:'',costPrice:0,sellPrice:0,quantity:0,minQuantity:5,reorderQty:10,baseUnit:'piece',purchaseUnit:'piece',purchaseUnitFactor:1,saleUnit:'piece',saleUnitFactor:1,quarterDozenPrice:null,halfDozenPrice:null,dozenPrice:null })
+import {
+  PRODUCT_EXCEL_HEADERS as HEADERS, PRODUCT_EXCEL_KEYS as KEYS,
+  emptyProductExcelRow as emptyRow, parseProductExcelRows,
+  type ProductExcelRow as Row,
+} from '@/lib/product-excel-import'
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000)
@@ -58,25 +55,7 @@ export function ProductExcelTools() {
       const raw=XLSX.utils.sheet_to_json<Record<string,any>>(ws,{defval:''});
       if(!raw.length) throw new Error('لا توجد بيانات في أول ورقة')
       if(raw.length>2000) throw new Error(`الملف فيه ${raw.length} صف والحد الأقصى 2000 صف في المرة الواحدة — قسّم الملف`)
-      const aliases: Record<string,string> = Object.fromEntries(HEADERS.map((h,i)=>[h,KEYS[i]]))
-      const unitAliases: Record<string,string> = {'قطعة':'piece','ربع دستة':'quarter-dozen','نصف دستة':'half-dozen','نص دستة':'half-dozen','دستة':'dozen','زوج':'pair','باك':'pack','كرتونة':'box','متر':'meter','كيلو':'kg','لتر':'liter'}
-      const numericKeys = new Set(['costPrice','sellPrice','quantity','minQuantity','reorderQty','purchaseUnitFactor','saleUnitFactor','quarterDozenPrice','halfDozenPrice','dozenPrice'])
-      const normalize = (key:string, value:any) => {
-        if (['baseUnit','purchaseUnit','saleUnit'].includes(key)) return unitAliases[String(value||'').trim()] || String(value||'piece').trim() || 'piece'
-        if (numericKeys.has(key)) {
-          if (value === '' || value == null) return key.includes('DozenPrice') ? null : 0
-          const text = String(value).replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/,/g,'').replace(/[^0-9.\-]/g,'')
-          const n = Number(text); return Number.isFinite(n) ? n : NaN
-        }
-        return typeof value === 'string' ? value.trim() : value
-      }
-      const parsed: Row[] = raw
-        .filter((r:any)=>Object.values(r).some(v=>String(v??'').trim()!==''))
-        .map((r:any)=>{ const out:any=emptyRow(); for(const [header,key] of Object.entries(aliases)) if(header in r) out[key]=normalize(key,r[header]); for(const key of KEYS) if(key in r) out[key]=normalize(key,r[key]); out.sku=String(out.sku||'').trim(); out.barcode=String(out.barcode||'').trim(); return out })
-      const errs:string[]=[]; parsed.forEach((r,i)=>{ if(!String(r.productName||'').trim()) errs.push(`صف ${i+2}: اسم المنتج مطلوب`); if(!String(r.categoryName||'').trim()) errs.push(`صف ${i+2}: التصنيف مطلوب`); if(Number(r.costPrice)<0||Number(r.sellPrice)<0) errs.push(`صف ${i+2}: السعر لا يمكن أن يكون سالبًا`); if(Number(r.quantity)<0) errs.push(`صف ${i+2}: الكمية لا يمكن أن تكون سالبة`); for(const k of ['costPrice','sellPrice','quantity'] as const) if(!Number.isFinite(Number(r[k]))) errs.push(`صف ${i+2}: قيمة رقمية غير صالحة في ${k}`); if(!['piece','quarter-dozen','half-dozen','dozen','pair','pack','box','meter','kg','liter'].includes(String(r.baseUnit))) errs.push(`صف ${i+2}: وحدة أساسية غير معروفة: ${r.baseUnit}`) })
-      // A factory barcode may repeat across sizes/colors of the SAME
-      // product; only the same code on a different product is an error.
-      const seenSku=new Set<string>(), seenBarcode=new Map<string,string>(); parsed.forEach((r,i)=>{const sku=String(r.sku||'').trim(), bc=String(r.barcode||'').trim(), product=String(r.productName||'').trim().toLowerCase(); if(sku&&seenSku.has(sku))errs.push(`صف ${i+2}: SKU مكرر داخل الملف`); if(bc&&seenBarcode.has(bc)&&seenBarcode.get(bc)!==product)errs.push(`صف ${i+2}: الباركود مستخدم لمنتج مختلف داخل الملف`); if(sku)seenSku.add(sku); if(bc&&!seenBarcode.has(bc))seenBarcode.set(bc,product)})
+      const { rows: parsed, errors: errs } = parseProductExcelRows(raw)
       setRows(parsed); setErrors(errs); setOpen(true)
     } catch(e){ toast.error(e instanceof Error?e.message:'تعذر قراءة ملف Excel') }
     finally{ setBusy(false); if(inputRef.current) inputRef.current.value='' }
@@ -89,6 +68,10 @@ export function ProductExcelTools() {
       const r=await fetch('/api/products/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,updateQuantities,rows:validRows})})
       const data=await r.json(); if(!r.ok) throw new Error(data.error||'فشل الاستيراد')
       toast.success(`تم الاستيراد: ${data.created} جديد، ${data.updated} تحديث، ${data.skipped} متروك`)
+      // Partial import: per-row rejections must be visible, not buried.
+      if (Array.isArray(data.errors) && data.errors.length) {
+        toast.error(`${data.errors.length} صف اترفض: ${data.errors.slice(0, 3).map((e: any) => `صف ${e.row}: ${e.error}`).join(' · ')}`, { duration: 12000 })
+      }
       setOpen(false); setRows([]); setErrors([]); window.dispatchEvent(new CustomEvent('tayba-products-imported'))
     } catch(e){ toast.error(e instanceof Error?e.message:'فشل الاستيراد') }
     finally{ setBusy(false) }

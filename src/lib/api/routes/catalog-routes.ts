@@ -4,12 +4,28 @@ import { getDb, query, run, withTransaction } from '../../db/client'
 import { generateSku, generateAutoBarcode } from '../../identifiers'
 import { adjustStock } from '../../repositories/inventory'
 import { jsonResponse, body, rowToVariant, mapProduct, listProductsResponse, type RouteCtx } from '../shared'
+import { parseArabicNumber } from '../../arabic-number'
+import { PRODUCT_UNITS } from '../../product-excel-import'
 
 
 function sizeOrNull(v:any){const s=String(v??'').trim();return s||null}
-function intVal(v:any,d:number){const n=Math.floor(Number(v));return Number.isFinite(n)?Math.max(0,n):d}
-function nonNegative(v:any){const n=Number(v);return Number.isFinite(n)?Math.max(0,n):0}
-function nullableNumber(v:any){if(v===null||v===undefined||String(v).trim()==='')return null;const n=Number(v);return Number.isFinite(n)&&n>=0?n:null}
+// Strict import numbers (mirror of the cloud strictPrice/strictInt):
+// Arabic text numbers parse at face value; negative/fractional/invalid
+// values reject the file with a clear error — never silently clamp to 0,
+// floor a quantity, or invent a price for a missing column.
+function strictNum(v:any,label:string,opts:{int?:boolean,min?:number,fallback?:number,required?:boolean}={}):number{
+  if(v===null||v===undefined||String(v).trim()===''){
+    if(opts.fallback!==undefined)return opts.fallback
+    throw new Error(`${label} مطلوب في كل صف`)
+  }
+  const n=parseArabicNumber(v)
+  if(n===null||!Number.isFinite(n))throw new Error(`${label} قيمة رقمية غير صالحة: ${String(v).slice(0,30)}`)
+  if(opts.int&&!Number.isInteger(n))throw new Error(`${label} لازم يكون عددًا صحيحًا`)
+  if(n<(opts.min??0))throw new Error(`${label} لا يمكن أن يكون أقل من ${opts.min??0}`)
+  return n
+}
+function nullableNumber(v:any,label:string){if(v===null||v===undefined||String(v).trim()==='')return null;return strictNum(v,label)}
+function strictUnit(v:any,label:string){const u=String(v||'piece').trim()||'piece';if(!PRODUCT_UNITS.includes(u))throw new Error(`${label} وحدة غير معروفة: ${u}`);return u}
 
 export async function handleCatalogRoutes(ctx: RouteCtx): Promise<Response | null> {
   const { req, u, p, method, user } = ctx
@@ -26,6 +42,32 @@ export async function handleCatalogRoutes(ctx: RouteCtx): Promise<Response | nul
     if(!['admin','manager'].includes(user!.role)) return jsonResponse({error:'صلاحية غير كافية'},403)
     const b=await body(req); const rows=Array.isArray(b.rows)?b.rows:[]; const mode=b.mode==='skip'?'skip':'update'; const updateQuantities=b.updateQuantities===true
     if(!rows.length) return jsonResponse({error:'لا توجد صفوف للاستيراد'},400)
+    if(rows.length>2000) return jsonResponse({error:'الحد الأقصى 2000 صف في المرة الواحدة — قسّم الملف'},400)
+    // Validate the whole file first: one bad row rejects the import with
+    // the row number, instead of clamping prices/quantities silently or
+    // letting a duplicate SKU overwrite the row before it.
+    const seenSkus=new Set<string>()
+    try{
+      rows.forEach((raw:any,i:number)=>{
+        const at=`صف ${i+1}: `
+        try{
+          if(!String(raw?.productName||'').trim()||!String(raw?.categoryName||'').trim())throw new Error('اسم المنتج والتصنيف مطلوبان')
+          strictNum(raw.costPrice,'سعر التكلفة'); strictNum(raw.sellPrice,'سعر البيع')
+          strictNum(raw.quantity,'الكمية',{int:true})
+          strictNum(raw.minQuantity,'حد التنبيه',{int:true,fallback:5})
+          strictNum(raw.reorderQty,'كمية إعادة الطلب',{int:true,fallback:10})
+          strictNum(raw.purchaseUnitFactor,'معامل الشراء',{int:true,min:1,fallback:1})
+          strictNum(raw.saleUnitFactor,'معامل البيع',{int:true,min:1,fallback:1})
+          nullableNumber(raw.quarterDozenPrice,'سعر ربع الدستة')
+          nullableNumber(raw.halfDozenPrice,'سعر نصف الدستة')
+          nullableNumber(raw.dozenPrice,'سعر الدستة')
+          strictUnit(raw.baseUnit,'الوحدة الأساسية'); strictUnit(raw.purchaseUnit,'وحدة الشراء'); strictUnit(raw.saleUnit,'وحدة البيع')
+          const sku=String(raw.sku||'').trim().toLowerCase()
+          if(sku&&seenSkus.has(sku))throw new Error(`SKU مكرر داخل الملف: ${raw.sku}`)
+          if(sku)seenSkus.add(sku)
+        }catch(e){throw new Error(at+(e instanceof Error?e.message:'قيم غير صالحة'))}
+      })
+    }catch(e){return jsonResponse({error:e instanceof Error?e.message:'قيم غير صالحة في ملف الاستيراد'},400)}
     const db=await getDb(); let created=0,updated=0,skipped=0
     await withTransaction(db=>{
       for(const raw of rows){
@@ -46,21 +88,21 @@ export async function handleCatalogRoutes(ctx: RouteCtx): Promise<Response | nul
         const existing=bySku||byBarcode
         if(existing){
           if(mode==='skip'){skipped++;continue}
-          const quantity=updateQuantities?Math.max(0,Math.floor(Number(raw.quantity)||0)):Number(existing.quantity||0); const delta=quantity-Number(existing.quantity||0)
-          run(db,`UPDATE product_variants SET product_id=?,sku=?,barcode=?,size=?,color=?,material=?,cost_price=?,sell_price=?,quantity=?,min_quantity=?,reorder_qty=?,base_unit=?,purchase_unit=?,purchase_unit_factor=?,sale_unit=?,sale_unit_factor=?,quarter_dozen_price=?,half_dozen_price=?,dozen_price=?,updated_at=datetime('now') WHERE id=?`,[product.id,sku||existing.sku,barcode||existing.barcode,sizeOrNull(raw.size),sizeOrNull(raw.color),sizeOrNull(raw.material),nonNegative(raw.costPrice),nonNegative(raw.sellPrice),quantity,intVal(raw.minQuantity,5),intVal(raw.reorderQty,10),String(raw.baseUnit||'piece'),String(raw.purchaseUnit||'piece'),Math.max(1,intVal(raw.purchaseUnitFactor,1)),String(raw.saleUnit||'piece'),Math.max(1,intVal(raw.saleUnitFactor,1)),nullableNumber(raw.quarterDozenPrice),nullableNumber(raw.halfDozenPrice),nullableNumber(raw.dozenPrice),existing.id])
+          const quantity=updateQuantities?strictNum(raw.quantity,'الكمية',{int:true}):Number(existing.quantity||0); const delta=quantity-Number(existing.quantity||0)
+          run(db,`UPDATE product_variants SET product_id=?,sku=?,barcode=?,size=?,color=?,material=?,cost_price=?,sell_price=?,quantity=?,min_quantity=?,reorder_qty=?,base_unit=?,purchase_unit=?,purchase_unit_factor=?,sale_unit=?,sale_unit_factor=?,quarter_dozen_price=?,half_dozen_price=?,dozen_price=?,updated_at=datetime('now') WHERE id=?`,[product.id,sku||existing.sku,barcode||existing.barcode,sizeOrNull(raw.size),sizeOrNull(raw.color),sizeOrNull(raw.material),strictNum(raw.costPrice,'سعر التكلفة'),strictNum(raw.sellPrice,'سعر البيع'),quantity,strictNum(raw.minQuantity,'حد التنبيه',{int:true,fallback:5}),strictNum(raw.reorderQty,'كمية إعادة الطلب',{int:true,fallback:10}),strictUnit(raw.baseUnit,'الوحدة الأساسية'),strictUnit(raw.purchaseUnit,'وحدة الشراء'),strictNum(raw.purchaseUnitFactor,'معامل الشراء',{int:true,min:1,fallback:1}),strictUnit(raw.saleUnit,'وحدة البيع'),strictNum(raw.saleUnitFactor,'معامل البيع',{int:true,min:1,fallback:1}),nullableNumber(raw.quarterDozenPrice,'سعر ربع الدستة'),nullableNumber(raw.halfDozenPrice,'سعر نصف الدستة'),nullableNumber(raw.dozenPrice,'سعر الدستة'),existing.id])
           if(delta) run(db,`INSERT INTO stock_movements(id,variant_id,type,quantity,reference_type,reference_id) VALUES(?,?,'ADJUSTMENT',?,'excel_import',?)`,[uuid(),existing.id,delta,existing.id])
           updated++
         } else {
           const id=uuid(); const finalSku=sku||generateSku(db,id); const finalBarcode=barcode||generateAutoBarcode(db).barcode
           if(query<any>(db,'SELECT 1 FROM product_variants WHERE sku=? OR barcode=?',[finalSku,finalBarcode]).length) throw new Error(`SKU/باركود مكرر: ${finalSku}`)
-          const quantity=Math.max(0,Math.floor(Number(raw.quantity)||0))
-          run(db,`INSERT INTO product_variants(id,product_id,sku,barcode,size,color,material,cost_price,sell_price,quantity,min_quantity,reorder_qty,base_unit,purchase_unit,purchase_unit_factor,sale_unit,sale_unit_factor,quarter_dozen_price,half_dozen_price,dozen_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[id,product.id,finalSku,finalBarcode,sizeOrNull(raw.size),sizeOrNull(raw.color),sizeOrNull(raw.material),nonNegative(raw.costPrice),nonNegative(raw.sellPrice),quantity,intVal(raw.minQuantity,5),intVal(raw.reorderQty,10),String(raw.baseUnit||'piece'),String(raw.purchaseUnit||'piece'),Math.max(1,intVal(raw.purchaseUnitFactor,1)),String(raw.saleUnit||'piece'),Math.max(1,intVal(raw.saleUnitFactor,1)),nullableNumber(raw.quarterDozenPrice),nullableNumber(raw.halfDozenPrice),nullableNumber(raw.dozenPrice)])
+          const quantity=strictNum(raw.quantity,'الكمية',{int:true})
+          run(db,`INSERT INTO product_variants(id,product_id,sku,barcode,size,color,material,cost_price,sell_price,quantity,min_quantity,reorder_qty,base_unit,purchase_unit,purchase_unit_factor,sale_unit,sale_unit_factor,quarter_dozen_price,half_dozen_price,dozen_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[id,product.id,finalSku,finalBarcode,sizeOrNull(raw.size),sizeOrNull(raw.color),sizeOrNull(raw.material),strictNum(raw.costPrice,'سعر التكلفة'),strictNum(raw.sellPrice,'سعر البيع'),quantity,strictNum(raw.minQuantity,'حد التنبيه',{int:true,fallback:5}),strictNum(raw.reorderQty,'كمية إعادة الطلب',{int:true,fallback:10}),strictUnit(raw.baseUnit,'الوحدة الأساسية'),strictUnit(raw.purchaseUnit,'وحدة الشراء'),strictNum(raw.purchaseUnitFactor,'معامل الشراء',{int:true,min:1,fallback:1}),strictUnit(raw.saleUnit,'وحدة البيع'),strictNum(raw.saleUnitFactor,'معامل البيع',{int:true,min:1,fallback:1}),nullableNumber(raw.quarterDozenPrice,'سعر ربع الدستة'),nullableNumber(raw.halfDozenPrice,'سعر نصف الدستة'),nullableNumber(raw.dozenPrice,'سعر الدستة')])
           if(quantity) run(db,`INSERT INTO stock_movements(id,variant_id,type,quantity,reference_type,reference_id) VALUES(?,?,'OPENING_STOCK',?,'excel_import',?)`,[uuid(),id,quantity,id])
           created++
         }
       }
     })
-    return jsonResponse({ok:true,created,updated,skipped,total:rows.length})
+    return jsonResponse({ok:true,created,updated,skipped,total:rows.length,errors:[]})
   }
 
   const pm2=p.match(/^\/products\/([^/]+)$/); if(pm2){ const id=pm2[1]; const db=await getDb(); if(method==='GET'){ const row=mapProduct(db,id,['admin','manager'].includes(user!.role)); return row?jsonResponse(row):jsonResponse({error:'غير موجود'},404)} if(method==='DELETE'){

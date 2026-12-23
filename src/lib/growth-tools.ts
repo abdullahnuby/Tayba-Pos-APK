@@ -8,27 +8,43 @@
 // write after an explicit owner confirmation.
 
 import { normalizeEgyptianMobile, normalizePhone } from './phone'
+import { roundMoney } from './money'
+import { normalizeArabicDigits, parseArabicNumber } from './arabic-number'
+import { csvCell } from './csv'
 
-export const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100
+export const round2 = (n: number) => roundMoney(n)
 
-/** Arabic-Indic digits → Western, strip thousands separators. */
+/** Arabic-Indic digits → Western. */
 export function normalizeDigits(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+  return normalizeArabicDigits(raw)
 }
 
+/**
+ * Numbers as spreadsheet text: ١٢٫٥ = 12.5 (never 125), 1,200.50,
+ * 12 جنيه, (50) = -50. Ambiguous text (1/2, 12-15) returns null so the
+ * row is flagged instead of importing a guessed price.
+ */
 export function parseNumber(raw: unknown): number | null {
-  if (raw === null || raw === undefined || raw === '') return null
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
-  const text = normalizeDigits(raw).replace(/,/g, '').replace(/[^\d.\-]/g, '')
-  if (!text || text === '-' || text === '.') return null
-  const n = Number(text)
-  return Number.isFinite(n) ? n : null
+  return parseArabicNumber(raw)
 }
 
 const normKey = (s: unknown) =>
-  normalizeDigits(s).trim().toLowerCase().replace(/[\s_\-()]+/g, '')
+  normalizeDigits(s).trim().toLowerCase()
+    .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/[\s_\-()]+/g, '')
+
+/** Resolve a sheet header to a field: exact alias, then the same header
+ *  without a parenthetical/currency suffix ("سعر البيع (جنيه)"), then a
+ *  SheetJS duplicate-column suffix ("سعر البيع_1" for the 2nd such column). */
+function headerField(header: string): keyof CatalogDraftRow | undefined {
+  const direct = HEADER_ALIASES[normKey(header)]
+  if (direct) return direct
+  const stripped = String(header)
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/_\d+\s*$/, '')
+    .replace(/\s*(جنيه|ج\.م\.?|EGP)\s*$/i, '')
+  return HEADER_ALIASES[normKey(stripped)]
+}
 
 // ---------------------------------------------------------------------------
 // 1) Catalog builder — Excel rows / invoice-photo text → preview → import
@@ -90,8 +106,13 @@ export function catalogRowsFromSheet(sheetRows: Array<Record<string, unknown>>):
     if (!raw || !Object.values(raw).some(v => String(v ?? '').trim() !== '')) continue
     const row = emptyDraft(Object.entries(raw).map(([k, v]) => `${k}: ${v}`).join(' · '))
     for (const [header, value] of Object.entries(raw)) {
-      const field = HEADER_ALIASES[normKey(header)]
+      const field = headerField(header)
       if (!field) continue
+      // Duplicate/alias columns: the first FILLED value wins. An empty
+      // second column (or an empty English twin of a filled Arabic one)
+      // must never wipe the value already read.
+      const current = (row as any)[field]
+      if (current !== null && current !== '' && current !== undefined) continue
       if (field === 'costPrice' || field === 'sellPrice' || field === 'quantity') {
         ;(row as any)[field] = parseNumber(value)
       } else {
@@ -222,6 +243,7 @@ export function previewCatalog(
   const existingKeys = new Set(existing.map(e =>
     `${normKey(e.productName)}|${normKey(e.size || '')}|${normKey(e.color || '')}`))
   const seenInFile = new Map<string, number>()
+  const seenSkuInFile = new Set<string>()
   const barcodeProductInFile = new Map<string, string>()
 
   return rows.map(row => {
@@ -233,10 +255,15 @@ export function previewCatalog(
     if (!row.categoryName.trim()) block('التصنيف ناقص — اختر تصنيفًا افتراضيًا أو اكتبه')
     if (row.quantity == null) block('الكمية مش واضحة')
     else if (row.quantity < 0) block('كمية سالبة')
+    else if (!Number.isInteger(row.quantity)) block('الكمية لازم تكون عددًا صحيحًا — مش هنقرّبها من عندنا')
+    else if (row.quantity > 2_147_483_647) block('الكمية أكبر من الحد المسموح')
     else if (row.quantity === 0) issues.push('الكمية صفر — هيتضاف من غير مخزون')
     if (row.costPrice == null) block('سعر التكلفة مش واضح — مش هنخمّنه')
     else if (row.costPrice < 0) block('تكلفة سالبة')
-    if (row.sellPrice == null) issues.push('سعر البيع ناقص — اقترح بهامش أو اكتبه')
+    // A missing sell price must never import as 0 (a free product on the
+    // shelf): block until the owner writes it or applies the margin.
+    if (row.sellPrice == null) block('سعر البيع ناقص — اقترح بهامش أو اكتبه')
+    else if (row.sellPrice <= 0) block('سعر البيع لازم يكون أكبر من صفر')
     else if (row.costPrice != null && row.sellPrice < row.costPrice) {
       issues.push('سعر البيع أقل من التكلفة')
     }
@@ -260,6 +287,11 @@ export function previewCatalog(
     const seen = seenInFile.get(key) || 0
     if (row.productName.trim() && seen > 0) block('مكرر داخل الملف نفسه')
     seenInFile.set(key, seen + 1)
+    // Same SKU twice (even on another size) would make the import update
+    // the first row with the second row's data — block the repeat.
+    const skuKey = row.sku.trim().toLowerCase()
+    if (skuKey && seenSkuInFile.has(skuKey)) block('SKU مكرر داخل الملف نفسه')
+    if (skuKey) seenSkuInFile.add(skuKey)
     if (row.barcode.trim()) {
       // Same code on sizes/colors of the same product is the shared
       // factory barcode case; on a different product it is a conflict.
@@ -550,25 +582,10 @@ export interface MorningBrief {
   headline: string
 }
 
-export function cairoDateString(date = new Date()): string {
-  return date.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })
-}
-
-export function addDaysISO(isoDate: string, days: number): string {
-  const d = new Date(`${isoDate}T12:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + days)
-  return d.toISOString().slice(0, 10)
-}
-
-/** Cairo calendar day of a timestamp — never slice a UTC ISO string, that
- *  shifts late-evening Cairo sales into the wrong day. Plain YYYY-MM-DD
- *  (legacy dates) pass through unchanged. */
-export function cairoDayOf(raw: unknown): string {
-  const text = String(raw || '')
-  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
-  const d = new Date(text)
-  return Number.isNaN(d.getTime()) ? '' : cairoDateString(d)
-}
+// Cairo day helpers live in cairo-date.ts (shared with local reports so
+// online/offline bucketing cannot drift); re-exported for existing callers.
+export { cairoDateString, addDaysISO, cairoDayOf } from './cairo-date'
+import { cairoDateString, addDaysISO, cairoDayOf } from './cairo-date'
 
 export function buildMorningBrief(input: {
   sales: any[]
@@ -692,10 +709,9 @@ export function renderWhatsappTemplate(template: string, customer: SegmentCustom
 }
 
 export function whatsappQueueCsv(rows: Array<{ customer: SegmentCustomer; message: string }>): string {
-  const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`
-  const lines = [['الاسم', 'رقم التليفون', 'الرسالة', 'الحالة'].map(esc).join(',')]
+  const lines = [['الاسم', 'رقم التليفون', 'الرسالة', 'الحالة'].map(csvCell).join(',')]
   for (const r of rows) {
-    lines.push([r.customer.name, r.customer.phone, r.message, 'مسودة — لم تُرسل'].map(esc).join(','))
+    lines.push([r.customer.name, r.customer.phone, r.message, 'مسودة — لم تُرسل'].map(csvCell).join(','))
   }
   return '\uFEFF' + lines.join('\n')
 }

@@ -4,6 +4,7 @@
 import { getDb, query } from '../db/client'
 import type { Database } from 'sql.js'
 import { fullReports } from '../repositories/reports'
+import { csvCell, makeCsv as makeCsvImpl } from '../csv'
 
 // A user record as returned by currentUser(); null when not logged in.
 // role/active are kept loose (not a literal union) because callers pass user!.role
@@ -131,5 +132,7 @@ export async function dashboard(from?:string|null,to?:string|null){
 export function mapCustomer(r:any){ return { id:r.id,name:r.name,phone:r.phone,address:r.address,notes:r.notes,balance:Number(r.balance||0),loyaltyPoints:Number(r.loyalty_points||0),marketingConsent:Boolean(r.marketing_consent),consentAt:r.consent_at||null,createdAt:r.created_at,updatedAt:r.updated_at } }
 export function mapSupplier(r:any){ return { id:r.id,name:r.name,phone:r.phone,address:r.address,notes:r.notes,balance:Number(r.balance||0),createdAt:r.created_at,updatedAt:r.updated_at } }
 export function mapProduct(db:any,id:string,includeCost=true){ const p=query<any>(db,'SELECT p.*,c.id category_id,c.name category_name,b.id brand_id,b.name brand_name FROM products p JOIN categories c ON c.id=p.category_id LEFT JOIN brands b ON b.id=p.brand_id WHERE p.id=?',[id])[0]; if(!p)return null; return {...p,category:{id:p.category_id,name:p.category_name},brand:p.brand_id?{id:p.brand_id,name:p.brand_name}:null,variants:query<any>(db,'SELECT * FROM product_variants WHERE product_id=? ORDER BY sku',[id]).map((r:any)=>rowToVariant(r,includeCost))} }
-export function csvEscape(v:any){ const s=String(v??''); return `"${s.replace(/"/g,'""')}"` }
-export function makeCsv(rows:any[]){ if(!rows.length)return '\ufeffno_data\n'; const headers=Object.keys(rows[0]); return '\ufeff'+[headers.join(','),...rows.map(r=>headers.map(h=>csvEscape(r[h])).join(','))].join('\n') }
+// Formula-injection-safe CSV (see lib/csv.ts): a customer named
+// "=SUM(...)" must never execute when the export opens in Excel.
+export function csvEscape(v:any){ return csvCell(v) }
+export function makeCsv(rows:any[]){ return makeCsvImpl(rows) }

@@ -204,7 +204,7 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
       : {}),
     total: roundMoney(Math.max(0, subtotal - discount)
       + (input.taxRate && !input.taxInclusive
-        ? Math.round(Math.max(0, subtotal - discount) * input.taxRate) / 100 : 0)),
+        ? roundMoney(Math.max(0, subtotal - discount) * input.taxRate / 100) : 0)),
     note: input.note ?? null,
   }
 }
@@ -574,7 +574,7 @@ export class SaleQueue {
           const discount = Math.min(sale.payload.discount, subtotal)
           const net = roundMoney(subtotal - discount)
           const total = sale.payload.taxRate && !sale.payload.taxInclusive
-            ? roundMoney(net + Math.round(net * sale.payload.taxRate) / 100) : net
+            ? roundMoney(net + roundMoney(net * sale.payload.taxRate / 100)) : net
           // Cap payments at the new total (excess was refunded at the
           // counter): non-cash first, cash takes the remainder.
           let payments = sale.payload.payments

@@ -37,7 +37,9 @@ export interface PricedSaleReturn {
   refundMethod: RefundMethod
 }
 
-const cents = (value: unknown) => Math.round((Number(value) || 0) * 100)
+import { toCents } from './money'
+
+const cents = (value: unknown) => toCents(Number(value) || 0)
 
 /**
  * Price a sale return from the invoice itself.

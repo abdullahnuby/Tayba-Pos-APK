@@ -6,7 +6,7 @@ import { enqueueSync } from '../sync/queue'
 import { mapEntity } from '../sync/mapper'
 import { addSupplierCredit, addSupplierDebit, addCash, reverseAverageCost } from '../accounting'
 import type { PaymentMethod } from '../types'
-import { toCents, fromCents } from '../money'
+import { toCents, fromCents, isExactCents, allocateCents } from '../money'
 
 export interface PurchaseLine { variantId:string; quantity:number; unitCost:number; enteredQuantity?:number; unit?:string; unitFactor?:number }
 export interface CompletePurchaseInput { userId:string; registerSessionId?:string|null; supplierId:string; lines:PurchaseLine[]; discount?:number; taxRate?:number; paid:number; paymentMethod?:PaymentMethod; notes?:string; idempotencyKey?:string; dueDate?:string|null; supplierInvoiceNo?:string|null }
@@ -15,7 +15,10 @@ function nextDocumentNo(db:Database,type:'PURCHASE'){const d=new Date();const ke
 
 export async function completePurchase(input:CompletePurchaseInput){
   if(!input.lines.length)throw new Error('فاتورة الشراء فارغة')
-  if(input.paid<0)throw new Error('المدفوع غير صحيح')
+  if(!Number.isFinite(input.paid)||input.paid<0)throw new Error('المدفوع غير صحيح')
+  if(!isExactCents(input.paid))throw new Error('مبلغ دفع بكسور قرش غير مسموح — الدفع بقرش كامل')
+  if(input.discount!=null&&(!Number.isFinite(input.discount)||input.discount<0))throw new Error('الخصم غير صحيح')
+  if(input.taxRate!=null&&(!Number.isFinite(input.taxRate)||input.taxRate<0||input.taxRate>100))throw new Error('نسبة ضريبة غير صالحة')
   const paymentMethod=input.paymentMethod??'cash'
   if(!['cash','card','transfer','credit'].includes(paymentMethod))throw new Error('طريقة الدفع غير صحيحة')
   if(paymentMethod==='credit' && input.paid>0)throw new Error('الشراء الآجل لا يسجل دفعة مقدمة')
@@ -49,11 +52,11 @@ export async function completePurchase(input:CompletePurchaseInput){
       subtotalCents += toCents(enteredQuantity * Number(l.unitCost))
     }
     const roundedSubtotal=fromCents(subtotalCents)
-    const discountCents=Math.max(0,toCents(input.discount??0)); if(discountCents>subtotalCents) throw new Error('الخصم أكبر من إجمالي الفاتورة')
+    const discountCents=toCents(input.discount??0); if(discountCents>subtotalCents) throw new Error('الخصم أكبر من إجمالي الفاتورة')
     const discount=fromCents(discountCents)
-    const taxRate=Math.max(0,input.taxRate??0)
+    const taxRate=input.taxRate??0
     const taxableCents=Math.max(0,subtotalCents-discountCents)
-    const taxAmountCents=Math.round(taxableCents*(taxRate/100))
+    const taxAmountCents=toCents((taxableCents/100)*(taxRate/100))
     const taxAmount=fromCents(taxAmountCents)
     const totalCents=taxableCents+taxAmountCents
     const total=fromCents(totalCents)
@@ -61,13 +64,17 @@ export async function completePurchase(input:CompletePurchaseInput){
     if(paidCents>totalCents)throw new Error('المدفوع أكبر من الإجمالي')
     const id=uuid(), invoiceNo=nextDocumentNo(db,'PURCHASE')
     run(db,`INSERT INTO purchases(id,invoice_no,supplier_id,register_session_id,subtotal,discount,tax_rate,tax_amount,total,paid,status,notes,idempotency_key,due_date,supplier_invoice_no) VALUES(?,?,?,?,?,?,?,?,?,?,'completed',?,?,?,?)`,[id,invoiceNo,input.supplierId,input.registerSessionId??null,roundedSubtotal,discount,taxRate,taxAmount,total,fromCents(paidCents),input.notes??null,input.idempotencyKey??null,input.dueDate??null,input.supplierInvoiceNo??null])
-    for(const l of normalized.values()){
+    // Invoice discount allocated by line value (largest remainder) so the
+    // shares sum exactly to the invoice discount; per-line rounding
+    // allocated 0.03 of a 0.02 discount across three 0.01 lines.
+    const normalizedLines=[...normalized.values()]
+    const discountShares=allocateCents(discountCents, normalizedLines.map(l=>toCents((l.quantity/Math.max(1,Number(l.unitFactor)||1)) * Number(l.unitCost))))
+    for(const [lineIndex,l] of normalizedLines.entries()){
       const factor = Math.max(1, Number(l.unitFactor)||1)
       const enteredQuantity = Number(l.enteredQuantity ?? (l.quantity/factor))
       const itemTotal = fromCents(toCents(enteredQuantity * Number(l.unitCost)))
       const grossUnitCost = fromCents(toCents(Number(l.unitCost)/factor))
-      // Invoice discount allocated by line value: effective cost is net.
-      const discountAmount = subtotalCents > 0 ? fromCents(Math.round(toCents(itemTotal) * discountCents / subtotalCents)) : 0
+      const discountAmount = fromCents(discountShares[lineIndex])
       const baseUnitCost = fromCents(toCents((itemTotal - discountAmount) / l.quantity))
       run(db,`INSERT INTO purchase_items(id,purchase_id,variant_id,quantity,unit_cost,gross_unit_cost,discount_amount,total,entered_quantity,unit,unit_factor) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,[uuid(),id,l.variantId,l.quantity,baseUnitCost,grossUnitCost,discountAmount,itemTotal,enteredQuantity,l.unit??'piece',factor])
       applyStockDelta(db,{variantId:l.variantId,quantityChange:l.quantity,type:'PURCHASE',referenceType:'purchase',referenceId:id})

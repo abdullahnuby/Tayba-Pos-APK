@@ -100,4 +100,4 @@ export function newId(prefix = 'id'): string {
   return `${prefix}_${uuid}`
 }
 
-export const roundMoney = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100
+export { roundMoney } from '../money'

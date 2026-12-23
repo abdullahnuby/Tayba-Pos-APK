@@ -1,4 +1,5 @@
 import { getDb, query } from './db/client'
+import { csvCell, makeCsv as makeCsvImpl } from './csv'
 import type { Database } from 'sql.js'
 
 export type Json = Record<string, any> | any[] | string | number | boolean | null
@@ -169,19 +170,9 @@ export function mapProduct(db: Database, id: string) {
   }
 }
 
-export function csvEscape(value: any) {
-  const s = String(value ?? '')
-  return `"${s.replace(/"/g, '""')}"`
-}
+export function csvEscape(value: any) { return csvCell(value) }
 
-export function makeCsv(rows: any[]) {
-  if (!rows.length) return '\ufeffno_data\n'
-  const headers = Object.keys(rows[0])
-  return '\ufeff' + [
-    headers.join(','),
-    ...rows.map(row => headers.map(h => csvEscape(row[h])).join(',')),
-  ].join('\n')
-}
+export function makeCsv(rows: any[]) { return makeCsvImpl(rows) }
 
 // Intentionally kept as a small dependency helper so future API modules can
 // request a DB without importing the entire local API router.

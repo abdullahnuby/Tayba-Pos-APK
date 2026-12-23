@@ -268,7 +268,11 @@ export function OnlineStorefront({ slug }: { slug: string }) {
           pickupBranchKey: fulfillment === 'pickup' ? pickupBranchKey || undefined : undefined,
           website: form.website,
           city: form.city, address: form.address, notes: form.notes,
-          items: lines.map(({ variantId, quantity }) => ({ variantId, quantity })),
+          // The prices/total the buyer just saw: the server refuses with
+          // PRICE_CHANGED if they moved, instead of silently charging more.
+          items: lines.map(({ variantId, quantity, unitPrice }) =>
+            ({ variantId, quantity, expectedUnitPrice: unitPrice })),
+          expectedTotal: totals.total,
           idempotencyKey: resolveOrderKey(orderKey,
             cartFingerprint(lines, fulfillment, pickupBranchKey, form),
             () => orderKey.key).key,
@@ -294,6 +298,12 @@ export function OnlineStorefront({ slug }: { slug: string }) {
         stockCorrected = true
         throw new Error(j?.error || 'المخزون لا يكفي')
       }
+      if (!r.ok && j?.code === 'PRICE_CHANGED') {
+        // Refresh below pulls the new prices/fees into the cart; the
+        // buyer reviews the new total and confirms again explicitly.
+        setNotice('الأسعار أو رسوم التوصيل اتغيرت وانت بتطلب — حدّثنا سلتك بالإجمالي الجديد، راجعه وأكّد الطلب تاني.')
+        throw new Error(j?.error || 'الأسعار اتغيرت — راجع الإجمالي الجديد')
+      }
       if (!r.ok || j?.status === 'cancelled' || j?.status === 'returned') {
         // Cancelled order under the same key: rotate so the next submit
         // is a genuinely new order, never a phantom success.
@@ -307,10 +317,18 @@ export function OnlineStorefront({ slug }: { slug: string }) {
           orderNo: j.orderNo, total: Number(j.total),
           customerName: form.name, customerPhone: form.phone, fulfillment,
           city: form.city, address: form.address, notes: form.notes, deliveryFeeUnknown,
-          lines: cartLines.map(l => ({
-            name: l.product.name, variant: variantLabel(l.variant),
-            quantity: l.quantity, unitPrice: l.variant.price,
-          })),
+          // Server-confirmed lines, not the cart snapshot: their prices
+          // always add up to the server total in the WhatsApp message.
+          lines: Array.isArray(j.items) && j.items.length
+            ? j.items.map((i: any) => ({
+                name: i.productName,
+                variant: [i.size, i.color].filter(Boolean).join(' · ') || undefined,
+                quantity: i.quantity, unitPrice: i.unitPrice,
+              }))
+            : cartLines.map(l => ({
+                name: l.product.name, variant: variantLabel(l.variant),
+                quantity: l.quantity, unitPrice: l.variant.price,
+              })),
         }),
       })
       setCart({}); setCartOpen(false); setNotice('')
@@ -618,7 +636,7 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                     tabIndex={-1} autoComplete="off" aria-hidden="true"
                     className="absolute -left-[9999px] h-px w-px opacity-0" />
                   <label className="grid gap-1 text-[12px] font-black text-[#374151]">اسمك *
-                    <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="مثال: أم مازن" autoComplete="name" required
+                    <input value={form.name} maxLength={120} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="مثال: أم مازن" autoComplete="name" required
                       className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                   </label>
                   <label className="grid gap-1 text-[12px] font-black text-[#374151]">رقم التليفون (واتساب) *
@@ -628,17 +646,17 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                   {fulfillment === 'delivery' && (
                     <>
                       <label className="grid gap-1 text-[12px] font-black text-[#374151]">المدينة / المنطقة
-                    <input value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} placeholder="مثال: الأقصر — الكرنك" autoComplete="address-level2"
+                    <input value={form.city} maxLength={80} onChange={e => setForm({ ...form, city: e.target.value })} placeholder="مثال: الأقصر — الكرنك" autoComplete="address-level2"
                       className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                   </label>
                       <label className="grid gap-1 text-[12px] font-black text-[#374151]">العنوان بالتفصيل *
-                    <input value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="الشارع ورقم العمارة والشقة" autoComplete="street-address" required
+                    <input value={form.address} maxLength={300} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="الشارع ورقم العمارة والشقة" autoComplete="street-address" required
                       className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                   </label>
                     </>
                   )}
                   <label className="grid gap-1 text-[12px] font-black text-[#374151]">ملاحظات (اختياري)
-                    <input value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="أي تفاصيل تساعدنا في التوصيل"
+                    <input value={form.notes} maxLength={500} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="أي تفاصيل تساعدنا في التوصيل"
                       className="box-border h-12 w-full min-w-0 rounded-xl border border-[#e5e0d8] bg-white px-4 text-sm font-bold outline-none focus:border-[#111827]" />
                   </label>
                 </div>
