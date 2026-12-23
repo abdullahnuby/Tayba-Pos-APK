@@ -6,7 +6,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardHeader, CardDescription } from '@/components/ui/card'
 import { Loader2, Lock, Store, User, KeyRound, ShieldCheck } from 'lucide-react'
-import { openNumericPad } from '@/components/numeric-pad'
 import { motion } from 'framer-motion'
 import { toast } from 'sonner'
 import { KayanBrand } from '@/components/kayan-brand'
@@ -32,7 +31,36 @@ function saveRemembered(v: RememberedLogin | null) {
   } catch { /* ignore */ }
 }
 const strongPassword = (p: string) => p.length >= 10 && /[A-Za-z\u0600-\u06FF]/.test(p) && /\d/.test(p)
-const cashierPin = (p: string) => /^\d{6}$/.test(p) && !/^(.)\1{5}$/.test(p)
+const pinError = (p: string) => !/^\d{6}$/.test(p)
+  ? `PIN لازم يكون 6 أرقام بالضبط — أدخلت ${p.length} من 6`
+  : (/^(.)\1{5}$/.test(p) || '0123456789'.includes(p) || '9876543210'.includes(p))
+    ? 'PIN سهل التخمين، اختر 6 أرقام مختلفة'
+    : ''
+const cashierPin = (p: string) => !pinError(p)
+const passwordError = (p: string) => p.length < 10
+  ? `كلمة المرور لازم تكون 10 حروف على الأقل — أدخلت ${p.length}`
+  : (!/[A-Za-z\u0600-\u06FF]/.test(p) || !/\d/.test(p))
+    ? 'كلمة المرور لازم فيها حروف وأرقام'
+    : ''
+
+function PinInput({ id, value, onChange, error }: {
+  id: string; value: string; onChange: (v: string) => void; error?: string
+}) {
+  return <>
+    <div className="relative">
+      <Lock className="pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" />
+      <Input id={id} type="password" inputMode="numeric" pattern="[0-9]*" maxLength={6}
+        value={value} onChange={e => onChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
+        placeholder="••••••" dir="ltr" autoComplete="new-password" aria-invalid={!!error}
+        aria-describedby={`${id}-hint`}
+        className={`h-14 bg-white pr-11 text-center text-2xl font-black tracking-[0.45em] ${error ? 'border-destructive focus-visible:ring-destructive/30' : ''}`} />
+      <span dir="ltr" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-muted-foreground">{value.length}/6</span>
+    </div>
+    <p id={`${id}-hint`} className={`text-xs font-semibold ${error ? 'text-destructive' : 'text-muted-foreground'}`}>
+      {error || 'دوس على الحقل واكتب 6 أرقام من لوحة أرقام الموبايل'}
+    </p>
+  </>
+}
 
 /**
  * Store-bound login: store code + username + secret. Admins/managers use a
@@ -137,12 +165,8 @@ export function LoginSection({ onLogin }: LoginProps) {
 
   const pinField = (
     <div className="space-y-2">
-      <Label>PIN تشغيلي — 6 أرقام (للوردية وموافقة المدير)</Label>
-      <button type="button" onClick={() => openNumericPad({ value: pin, title: 'PIN تشغيلي — 6 أرقام', decimal: false, maxLength: 6, password: true, onCommit: setPin })}
-        className="flex h-14 w-full items-center justify-center rounded-2xl border bg-background px-3 text-lg font-black tracking-[0.5em]"
-        style={{ touchAction: 'manipulation' }} aria-label="إدخال PIN تشغيلي من 6 أرقام">
-        <Lock className="me-2 size-5 text-muted-foreground" />{pin ? '•'.repeat(pin.length) : 'أدخل PIN من 6 أرقام'}
-      </button>
+      <Label htmlFor="signup-pin">PIN تشغيلي — 6 أرقام (للوردية وموافقة المدير)</Label>
+      <PinInput id="signup-pin" value={pin} onChange={setPin} error={pin ? pinError(pin) : ''} />
     </div>
   )
 
@@ -215,10 +239,17 @@ export function ChangeCredentialSection({ user, onDone }: {
   const [confirm, setConfirm] = useState('')
   const [pin, setPin] = useState('')
   const [loading, setLoading] = useState(false)
+  const [tried, setTried] = useState(false)
+  const [formError, setFormError] = useState('')
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!isCashier && newPassword !== confirm) { toast.error('كلمة المرور الجديدة مش متطابقة'); return }
+    setTried(true)
+    setFormError('')
+    if (!current || (!isCashier && (passwordError(newPassword) || newPassword !== confirm)) || pinError(pin)) {
+      toast.error('راجع الحقول المعلّمة بالأحمر تحت كل حقل')
+      return
+    }
     setLoading(true)
     try {
       const res = await fetch('/api/auth/change-credential', {
@@ -227,14 +258,22 @@ export function ChangeCredentialSection({ user, onDone }: {
         body: JSON.stringify({ currentSecret: current, newPassword, newPin: pin }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) { toast.error(data.error || 'فشل تحديث بيانات الدخول'); return }
+      if (!res.ok) {
+        const msg = data.error || 'فشل تحديث بيانات الدخول'
+        setFormError(msg)
+        toast.error(msg)
+        return
+      }
       toast.success('اتحدثت بيانات الدخول، أهلاً بيك!')
       onDone()
-    } catch { toast.error('تعذر الاتصال') }
+    } catch { setFormError('تعذر الاتصال — اللي كتبته محفوظ، جرّب تاني'); toast.error('تعذر الاتصال') }
     finally { setLoading(false) }
   }
 
-  const valid = current && cashierPin(pin) && (isCashier || strongPassword(newPassword))
+  const currentError = tried && !current ? 'أدخل PIN الحالي قبل التحديث' : ''
+  const newPasswordError = (tried || newPassword) ? passwordError(newPassword) : ''
+  const confirmError = (tried || confirm) && newPassword !== confirm ? 'كلمة المرور الجديدة مش متطابقة — اكتبها زي ما هي بالضبط' : ''
+  const newPinError = (tried || pin) ? pinError(pin) : ''
   return <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#eef3fb] via-background to-[#fff1d6] p-4">
     <div className="w-full max-w-md">
       <Card className="shadow-2xl border-border/50">
@@ -249,30 +288,33 @@ export function ChangeCredentialSection({ user, onDone }: {
           <form onSubmit={submit} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="cc-current">{isCashier ? 'PIN الحالي' : 'PIN الحالي (قبل التحديث)'}</Label>
-              <Input id="cc-current" type="password" value={current} onChange={e => setCurrent(e.target.value)}
-                className="h-12" autoComplete="current-password" />
+              <Input id="cc-current" type="password" inputMode="numeric" value={current} onChange={e => setCurrent(e.target.value)}
+                aria-invalid={!!currentError} className={`h-12 ${currentError ? 'border-destructive' : ''}`} autoComplete="current-password" />
+              {currentError && <p className="text-xs font-semibold text-destructive">{currentError}</p>}
             </div>
             {!isCashier && <>
               <div className="space-y-2">
                 <Label htmlFor="cc-password">كلمة مرور جديدة قوية *</Label>
                 <Input id="cc-password" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)}
-                  placeholder="10 حروف على الأقل، حروف وأرقام" className="h-12" autoComplete="new-password" />
+                  placeholder="10 حروف على الأقل، حروف وأرقام" aria-invalid={!!newPasswordError}
+                  className={`h-12 ${newPasswordError ? 'border-destructive' : ''}`} autoComplete="new-password" />
+                {newPasswordError
+                  ? <p className="text-xs font-semibold text-destructive">{newPasswordError}</p>
+                  : <p className="text-xs text-muted-foreground">10 حروف على الأقل، وفيها حروف وأرقام</p>}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="cc-confirm">تأكيد كلمة المرور *</Label>
                 <Input id="cc-confirm" type="password" value={confirm} onChange={e => setConfirm(e.target.value)}
-                  className="h-12" autoComplete="new-password" />
+                  aria-invalid={!!confirmError} className={`h-12 ${confirmError ? 'border-destructive' : ''}`} autoComplete="new-password" />
+                {confirmError && <p className="text-xs font-semibold text-destructive">{confirmError}</p>}
               </div>
             </>}
             <div className="space-y-2">
-              <Label>{isCashier ? 'PIN جديد — 6 أرقام *' : 'PIN تشغيلي جديد — 6 أرقام (للوردية والموافقات) *'}</Label>
-              <button type="button" onClick={() => openNumericPad({ value: pin, title: 'PIN جديد — 6 أرقام', decimal: false, maxLength: 6, password: true, onCommit: setPin })}
-                className="flex h-14 w-full items-center justify-center rounded-2xl border bg-background px-3 text-lg font-black tracking-[0.5em]"
-                style={{ touchAction: 'manipulation' }} aria-label="إدخال PIN جديد من 6 أرقام">
-                <Lock className="me-2 size-5 text-muted-foreground" />{pin ? '•'.repeat(pin.length) : 'أدخل PIN من 6 أرقام'}
-              </button>
+              <Label htmlFor="cc-pin">{isCashier ? 'PIN جديد — 6 أرقام *' : 'PIN تشغيلي جديد — 6 أرقام (للوردية والموافقات) *'}</Label>
+              <PinInput id="cc-pin" value={pin} onChange={setPin} error={newPinError} />
             </div>
-            <Button type="submit" className="w-full h-14 text-base font-bold rounded-2xl" disabled={loading || !valid}>
+            {formError && <p role="alert" className="rounded-2xl border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm font-bold text-destructive">{formError}</p>}
+            <Button type="submit" className="w-full h-14 text-base font-bold rounded-2xl" disabled={loading}>
               {loading ? <><Loader2 className="size-5 animate-spin" /> جارٍ الحفظ...</> : 'حفظ والدخول'}
             </Button>
           </form>

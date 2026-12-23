@@ -64,6 +64,8 @@ function Input({ className, type, inputMode, onChange, onClick, value, defaultVa
       inputMode={inputMode}
       style={{ touchAction: 'auto', WebkitUserSelect: 'text', WebkitTapHighlightColor: 'transparent', ...(props.style || {}) }}
       placeholder={placeholder}
+      maxLength={maxLength}
+      disabled={disabled}
       value={value as React.InputHTMLAttributes<HTMLInputElement>["value"]}
       defaultValue={defaultValue}
       data-slot="input"
