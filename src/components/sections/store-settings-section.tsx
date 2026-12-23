@@ -83,11 +83,6 @@ export function StoreSettingsSection() {
 
   return (
     <div className="space-y-4 pb-20 lg:pb-16">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight">إعدادات المحل</h2>
-        <p className="text-sm text-muted-foreground">معلومات المحل، الضريبة، الفواتير، نقاط الولاء</p>
-      </div>
-
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">

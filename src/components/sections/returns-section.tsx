@@ -128,7 +128,7 @@ export function ReturnsSection() {
   return (
     <div className="space-y-4 sm:space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div><h2 className="text-2xl font-bold tracking-tight">المرتجعات</h2><p className="text-sm text-muted-foreground">إرجاع الأصناف للمخزون ومراجعة المرتجعات السابقة</p></div>
+        
         <Button className="min-h-11 w-full sm:w-auto" onClick={() => setNewDialogOpen(true)}><RotateCcw className="size-4" /> مرتجع جديد</Button>
       </div>
 

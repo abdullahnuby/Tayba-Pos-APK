@@ -21,12 +21,12 @@ export type SectionKey =
   | 'suppliers'
   | 'accounting'
   | 'reports'
+  | 'print-center'
   | 'settings'
   // Legacy keys kept only so old links/shortcuts resolve to the new home.
   | 'sync'
   | 'audit'
   | 'users'
-  | 'print-center'
   | 'devices'
   | 'launch'
 
@@ -44,7 +44,7 @@ export const SETTINGS_TABS: Array<{ key: SettingsTabKey; label: string; hint: st
   { key: 'shop', label: 'المحل والفروع', hint: 'بيانات المحل والفروع وقوالب البداية' },
   { key: 'users', label: 'المستخدمون والصلاحيات', hint: 'حسابات الأدمن والكاشير وصلاحياتهم', adminOnly: true },
   { key: 'store', label: 'المتجر الإلكتروني', hint: 'رابط المتجر والدومين والمنتجات الظاهرة' },
-  { key: 'devices', label: 'الأجهزة والطباعة', hint: 'الطابعات والدرج وقارئ الباركود ومركز الطباعة' },
+  { key: 'devices', label: 'الأجهزة', hint: 'تعريف الطابعات والدرج وقارئ الباركود' },
   { key: 'backup', label: 'النسخ والبيانات', hint: 'درايف محلك والنسخ اليومي والأوفلاين والاستعادة' },
   { key: 'subscription', label: 'الاشتراك', hint: 'كود المحل والخطة والدفع بإنستا باي' },
   { key: 'growth', label: 'أدوات النمو', hint: 'كتالوج وفحوص وأسعار وواتساب' },
@@ -82,6 +82,7 @@ export const NAV_ENTRIES: NavEntry[] = [
   { key: 'suppliers', label: 'الموردون', roles: STAFF, group: 'people' },
   { key: 'accounting', label: 'المحاسبة', roles: STAFF, group: 'people' },
   { key: 'reports', label: 'التقارير', roles: STAFF, group: 'people' },
+  { key: 'print-center', label: 'مركز الطباعة', roles: STAFF, group: 'shop' },
   { key: 'settings', label: 'الإعدادات', roles: STAFF, group: 'admin' },
 ]
 
@@ -92,7 +93,6 @@ const LEGACY_SECTION_TAB: Partial<Record<SectionKey, SettingsTabKey>> = {
   sync: 'backup',
   audit: 'system',
   users: 'users',
-  'print-center': 'devices',
   devices: 'devices',
 }
 

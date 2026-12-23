@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
-import { Wallet, Plus, Trash2, RefreshCw, Building2, Users, Receipt, TrendingDown, TrendingUp, Target, HandCoins, ArrowDownCircle, ArrowUpCircle, Printer, FileText, Search } from 'lucide-react'
+import { Plus, Trash2, RefreshCw, Building2, Users, Receipt, TrendingDown, TrendingUp, Target, HandCoins, ArrowDownCircle, ArrowUpCircle, Printer, FileText, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatDate, formatEGP, todayISO, daysAgoISO } from '@/lib/format'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
@@ -73,7 +73,7 @@ export function AccountingSection() {
 
   const d=pnlQ.data
   return <div className="space-y-3 pb-24 lg:space-y-5">
-    <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="flex items-center gap-2 text-2xl font-black"><Wallet className="size-6 text-primary"/> المحاسبة</h2><p className="mt-1 text-sm text-muted-foreground">مركز مالي موحّد: قائمة الدخل، المصروفات، الميزانيات، رأس المال، والمعاينة قبل الطباعة.</p></div><div className="flex gap-2"><Button variant="outline" onClick={openPnlPreview} disabled={!d}><Printer className="me-2 size-4"/>معاينة قائمة الدخل</Button><Button variant="outline" onClick={()=>void pnlQ.refetch()}><RefreshCw className="me-2 size-4"/>تحديث</Button></div></div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex gap-2"><Button variant="outline" onClick={openPnlPreview} disabled={!d}><Printer className="me-2 size-4"/>معاينة قائمة الدخل</Button><Button variant="outline" onClick={()=>void pnlQ.refetch()}><RefreshCw className="me-2 size-4"/>تحديث</Button></div></div>
 
     <Card><CardContent className="grid grid-cols-2 items-end gap-1.5 p-2.5 sm:flex sm:flex-wrap sm:p-3"><div><label className="text-xs">من</label><Input type="date" value={from} onChange={e=>setFrom(e.target.value)} className="mt-1 h-10 w-full"/></div><div><label className="text-xs">إلى</label><Input type="date" value={to} onChange={e=>setTo(e.target.value)} className="mt-1 h-10 w-full"/></div><Button className="h-11" onClick={apply} disabled={pnlQ.isFetching}>تطبيق الفترة</Button><Button variant="outline" className="h-11" onClick={monthCurrent}>الشهر الحالي</Button><Badge variant="outline" className="col-span-2 hidden h-9 justify-center rounded-xl px-3 text-[11px] sm:inline-flex">{applied.from} → {applied.to}</Badge></CardContent></Card>
 

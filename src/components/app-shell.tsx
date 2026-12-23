@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal } from 'lucide-react'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -20,6 +20,7 @@ import { ReturnsSection } from '@/components/sections/returns-section'
 import { RegisterSection } from '@/components/sections/register-section'
 import { StockAdjustmentsSection } from '@/components/sections/stock-adjustments-section'
 import { SettingsSection } from '@/components/settings-section'
+import { PrintCenterSection } from '@/components/sections/print-center-section'
 import { OnlineStorePanel } from '@/components/sellable/OnlineStorePanel'
 import { NAV_ENTRIES, NAV_GROUP_LABELS, MOBILE_NAV_KEYS } from '@/lib/navigation'
 import { BranchSwitcher } from '@/components/sellable/BranchSwitcher'
@@ -60,6 +61,7 @@ const NAV_ICONS: Partial<Record<SectionKey, NavItem['icon']>> = {
   suppliers: Users,
   accounting: Wallet,
   reports: BarChart3,
+  'print-center': Printer,
   settings: Settings,
 }
 
@@ -138,7 +140,8 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
     case 'stock-adjustments': return <StockAdjustmentsSection />
     case 'reports': return <ReportsSection />
     case 'accounting': return <AccountingSection />
-    case 'store-orders': return <div className="space-y-4 pb-24"><div><h2 className="text-2xl font-black tracking-tight">طلبات المتجر</h2><p className="mt-1 text-sm leading-6 text-muted-foreground">شغل يومي: أكد الطلب وجهزه ونفذه، والمنفذ يفضل ظاهر مكتوب عليه «تم التنفيذ».</p></div><OnlineStorePanel mode="orders" /></div>
+    case 'store-orders': return <div className="pb-24"><OnlineStorePanel mode="orders" /></div>
+    case 'print-center': return <PrintCenterSection />
     case 'settings': return <SettingsSection user={user} />
     default: return <DashboardSection />
   }

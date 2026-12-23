@@ -46,11 +46,6 @@ export function AuditLogSection() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight">سجل العمليات</h2>
-        <p className="text-sm text-muted-foreground">كل العمليات الحساسة في النظام موثقة</p>
-      </div>
-
       <Card>
         <CardHeader>
           <CardTitle className="text-base">آخر {logs.length} عملية</CardTitle>

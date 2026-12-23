@@ -130,10 +130,6 @@ export function SuppliersSection() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">الموردين</h2>
-          <p className="text-sm text-muted-foreground">إدارة الموردين والمستحقات المالية</p>
-        </div>
         <Button onClick={() => { setEditing(null); setForm(empty); setDialogOpen(true) }}>
           <Plus className="size-4" /> مورد جديد
         </Button>

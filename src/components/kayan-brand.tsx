@@ -27,14 +27,13 @@ export function KayanPageHeader({
   actions?: ReactNode
   className?: string
 }) {
+  // Abdullah (2026-12-23): no page title/description under the top bar —
+  // the header stays, only the page's action buttons remain here.
+  void eyebrow; void title; void description
+  if (!actions) return null
   return (
-    <div className={cn('kayan-page-header', className)}>
-      <div className="min-w-0">
-        {eyebrow && <div className="kayan-eyebrow">{eyebrow}</div>}
-        <h2 className="kayan-page-title">{title}</h2>
-        {description && <p className="kayan-page-description">{description}</p>}
-      </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+    <div className={cn('flex flex-wrap items-center justify-end gap-2', className)}>
+      {actions}
     </div>
   )
 }

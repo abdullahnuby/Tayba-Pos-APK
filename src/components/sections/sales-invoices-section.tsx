@@ -176,11 +176,6 @@ export function SalesInvoicesSection() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-2xl font-black">فواتير المبيعات</h2>
-        <p className="text-sm text-muted-foreground">عرض وتعديل وحذف فواتير البيع — تعديل التاريخ متاح أيضًا.</p>
-      </div>
-
       <Card>
         <CardContent className="flex flex-wrap items-end gap-2 p-4">
           <div className="flex gap-1 rounded-xl bg-muted p-1">

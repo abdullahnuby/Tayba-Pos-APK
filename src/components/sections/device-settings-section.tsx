@@ -68,7 +68,6 @@ export function DeviceSettingsSection() {
   }
 
   return <div className="space-y-6 pb-24">
-    <div><h2 className="text-2xl font-black">تعريف الأجهزة والاتصال</h2><p className="text-sm text-muted-foreground">اربط طابعات الإيصالات وA4 والدرج وقارئ الباركود بنقطة البيع على Windows.</p></div>
 
     <Card>
       <CardHeader><CardTitle className="flex items-center gap-2"><Printer className="size-5" /> الطابعات</CardTitle><CardDescription>يتم اكتشاف طابعات Windows المثبتة على الجهاز الحالي.</CardDescription></CardHeader>

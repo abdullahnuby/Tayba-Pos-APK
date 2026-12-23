@@ -195,10 +195,6 @@ export function StockAdjustmentsSection() {
 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center gap-2">
-      <div>
-        <h2 className="text-2xl font-black">الجرد والمخزون</h2>
-        <p className="text-sm text-muted-foreground">جرد كل الأصناف في كشف واحد بدل تعديل كل صنف منفردًا.</p>
-      </div>
       <div className="ms-auto flex gap-2">
         <Button variant={mode === 'stocktake' ? 'default' : 'outline'} onClick={() => setMode('stocktake')}><ClipboardCheck/> جرد جديد</Button>
         <Button variant={mode === 'opening' ? 'default' : 'outline'} onClick={() => setMode('opening')}>رصيد افتتاحي</Button>

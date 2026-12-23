@@ -38,7 +38,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { UserPlus, Trash2, Users as UsersIcon, Hash } from 'lucide-react'
+import { UserPlus, Trash2, Hash } from 'lucide-react'
 import { toast } from 'sonner'
 import { openNumericPad } from '@/components/numeric-pad'
 
@@ -210,16 +210,6 @@ export function UsersSection() {
 
       {/* ================= Header ================= */}
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-            <UsersIcon className="size-6 text-primary" />
-            المستخدمين
-          </h2>
-
-          <p className="text-sm text-muted-foreground mt-1">
-            إدارة حسابات الدخول المربوطة بالمحل — كلمة مرور قوية للأدمن وPIN 6 أرقام للكاشير
-          </p>
-        </div>
 
         {/* ================= إضافة مستخدم ================= */}
         <Dialog

@@ -10,7 +10,6 @@ import { offlineView } from '@/lib/sellable'
 import { StoreSettingsSection } from '@/components/sections/store-settings-section'
 import { UsersSection } from '@/components/sections/users-section'
 import { DeviceSettingsSection } from '@/components/sections/device-settings-section'
-import { PrintCenterSection } from '@/components/sections/print-center-section'
 import { SyncSection } from '@/components/sections/sync-section'
 import { AuditLogSection } from '@/components/sections/audit-log-section'
 import { BranchesPanel } from '@/components/sellable/BranchesPanel'
@@ -95,13 +94,6 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
 
   return (
     <div className="space-y-4 pb-24">
-      <div>
-        <h2 className="text-2xl font-black tracking-tight">الإعدادات</h2>
-        <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
-          مكان واحد لكل حاجة بتتظبط مرة وتتنسي. الشغل اليومي — البيع وطلبات المتجر — بره في القائمة الرئيسية.
-        </p>
-      </div>
-
       <div className="flex flex-wrap items-center gap-2 rounded-3xl border bg-card p-3">
         <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black ${online ? 'border-[#bbe6c9] bg-[#e8f7ee] text-[#15803d]' : 'border-[#ffd9a0] bg-[#fff1d6] text-[#d97706]'}`}>
           {online ? <Wifi className="size-3.5" /> : <WifiOff className="size-3.5" />}
@@ -149,10 +141,7 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
       </>)}
       {user.role === 'admin' && panel('users', <UsersSection />)}
       {panel('store', <OnlineStorePanel mode="settings" />)}
-      {panel('devices', <>
-        <DeviceSettingsSection />
-        <PrintCenterSection />
-      </>)}
+      {panel('devices', <DeviceSettingsSection />)}
       {panel('backup', <>
         <OfflineQueuePanel />
         <BackupRestorePanel role={user.role} />

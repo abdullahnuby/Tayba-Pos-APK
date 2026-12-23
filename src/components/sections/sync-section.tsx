@@ -75,11 +75,6 @@ export function SyncSection({ user }: { user?: { role: string } }) {
   const dbState=health.data?.localDatabase ? 'جاهزة' : 'غير متاحة'
 
   return <div className="space-y-6 pb-24">
-    <div>
-      <h2 className="text-2xl font-black tracking-tight">البيانات والنسخ الاحتياطي</h2>
-      <p className="text-sm text-muted-foreground">{serverMode ? 'قاعدة Neon السحابية هي مصدر البيانات الموحّد لكل الأجهزة والفروع.' : 'قاعدة SQLite المحلية هي مصدر البيانات الوحيد للتشغيل. الإنترنت غير مطلوب للبيع.'}</p>
-    </div>
-
     <Card className="rounded-3xl border-primary/20 bg-primary/[0.02]">
       <CardHeader><div className="flex items-center gap-2"><ShieldCheck className="size-5 text-primary"/><CardTitle className="text-base">حالة قاعدة البيانات</CardTitle></div><CardDescription>{serverMode ? 'فحص الاتصال بقاعدة Neon وسلامة البيانات المشتركة.' : 'فحص سريع لحالة التخزين المحلي وإصدار مخطط البيانات.'}</CardDescription></CardHeader>
       <CardContent><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-2xl border bg-card p-4"><div className="text-xs text-muted-foreground">{serverMode?'قاعدة Neon':'قاعدة التشغيل'}</div><div className="mt-1 text-lg font-black">{dbState}</div></div><div className="rounded-2xl border bg-card p-4"><div className="text-xs text-muted-foreground">الإصدار</div><div className="mt-1 text-lg font-black">{health.data?.schemaVersion ?? '—'}</div></div><div className="rounded-2xl border bg-card p-4"><div className="text-xs text-muted-foreground">الاتصال</div><div className="mt-1 text-lg font-black">{health.data?.online ? 'متصل' : 'Offline'}</div></div></div><Button variant="outline" className="mt-4 rounded-xl" onClick={()=>health.refetch()}><RefreshCw className="me-2 size-4"/> فحص الحالة</Button></CardContent>
