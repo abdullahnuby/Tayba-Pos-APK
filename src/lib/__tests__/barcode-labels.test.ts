@@ -93,7 +93,8 @@ describe('barcode label quantities', () => {
       expect(html).toContain('.label:last-child{break-after:auto;page-break-after:auto}')
       expect(html.match(/class="label"/g)).toHaveLength(3)
       // Content stays inside safe margins instead of touching the edges.
-      expect(html).toContain('padding:1mm 2.5mm')
+      // 50×30 gets wider margins: it printed too big on the XP-233B roll.
+      expect(html).toContain(size.id === '50x30' ? 'padding:1.2mm 3mm' : 'padding:1mm 2.5mm')
       // The page box is anchored top-left (LTR) so a driver paper wider
       // than the label cannot push the label flush to the right edge and
       // crop it; the Arabic text inside the label stays RTL.
@@ -113,6 +114,22 @@ describe('barcode label quantities', () => {
       expect(hint).toContain('Labels with gaps')
       expect(hint).toContain('ما تطبعش')
     }
+  })
+
+  it('keeps 50×30 content small enough to sit inside the sticker', () => {
+    const html = buildBarcodeLabelsHtml([item(1)], '50x30')
+    // Smaller type and bars than the old 10px/9mm/11px layout that crowded
+    // the sticker and clipped the digits under the bars.
+    expect(html).toContain('.name{font-weight:800;font-size:9px')
+    expect(html).toContain('.meta{font-size:7px')
+    expect(html).toContain('.bars{margin:.3mm 1.5mm}')
+    expect(html).toContain('.bars svg{width:100%;height:7.5mm')
+    expect(html).toContain('.price{font-weight:800;font-size:10px')
+    // Digits sit inside the SVG viewBox, not on its bottom edge.
+    expect(html).toContain('height="34"')
+    expect(html).toContain('y="42"')
+    // If the sticker prints rotated, the hint says to swap USER dimensions.
+    expect(labelPrintHint('50x30')).toContain('بدّل العرض والارتفاع')
   })
 
   it('validates EAN-13 and UPC-A check digits strictly', () => {

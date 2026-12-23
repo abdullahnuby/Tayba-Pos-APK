@@ -35,7 +35,7 @@ export type LabelSizeId = (typeof LABEL_SIZES)[number]['id']
 export function labelPrintHint(labelSize: LabelSizeId) {
   const size = LABEL_SIZES.find(x => x.id === labelSize)
   if (!size || size.id === 'a4') return 'في نافذة الطابعة اختر A4 والحجم الفعلي 100% وهوامش بلا حدود.'
-  return `لو مقاس ${size.w}×${size.h} مش ظاهر وظهر USER بس: من Printing Preferences للطابعة عرّف USER بالعرض ${size.w} مم والارتفاع ${size.h} مم، والاتجاه Portrait (مش Landscape رغم إن العرض أكبر)، ونوع الوسائط Labels with gaps. وبعدين في كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى عريضة وقصيرة قد الملصق؛ لو الورقة طويلة واقفة ما تطبعش، مقاس أو اتجاه التعريف غلط وهيطلع مقصوص وملصقات فاضية.`
+  return `لو مقاس ${size.w}×${size.h} مش ظاهر وظهر USER بس: من Printing Preferences للطابعة عرّف USER بالعرض ${size.w} مم والارتفاع ${size.h} مم، والاتجاه Portrait (مش Landscape رغم إن العرض أكبر)، ونوع الوسائط Labels with gaps. وبعدين في كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى عريضة وقصيرة قد الملصق؛ لو الورقة طويلة واقفة ما تطبعش، مقاس أو اتجاه التعريف غلط وهيطلع مقصوص وملصقات فاضية. ولو الملصق طلع لافف 90 درجة على الطابعة، بدّل العرض والارتفاع في تعريف USER (العرض ${size.h} والارتفاع ${size.w}) وجرّب ملصقًا واحدًا.`
 }
 
 const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011']
@@ -157,11 +157,14 @@ export function barcodeBits(rawCode: string | null | undefined) {
 function barcodeSymbol(rawCode: string | null | undefined, id: string) {
   const { code, bits } = barcodeBits(rawCode)
   if (!bits) return { id, viewBox: '0 0 100 45', content: `<text x="50" y="27" font-size="9" text-anchor="middle" font-family="Arial">بدون باركود صالح</text>` }
-  const rects = bits.split('').map((bit, i) => bit === '1' ? `<rect x="${i}" y="0" width="1" height="38" fill="#000"/>` : '').join('')
+  // Keep the human-readable digits fully inside the viewBox: with the bars
+  // ending at 38 and the text baseline at 44 of 45, the bottom of the digits
+  // sat on the SVG edge and printed clipped on the XP-233B 50×30 roll.
+  const rects = bits.split('').map((bit, i) => bit === '1' ? `<rect x="${i}" y="0" width="1" height="34" fill="#000"/>` : '').join('')
   return {
     id,
     viewBox: `0 0 ${bits.length} 45`,
-    content: `${rects}<text x="${bits.length / 2}" y="44" font-size="7" text-anchor="middle" font-family="monospace" fill="#000">${escapeHtml(code)}</text>`,
+    content: `${rects}<text x="${bits.length / 2}" y="42" font-size="7" text-anchor="middle" font-family="monospace" fill="#000">${escapeHtml(code)}</text>`,
   }
 }
 
@@ -202,5 +205,11 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   // inside the label via direction:rtl on the label itself.
   const compact = size.h <= 25
   const roomy = size.h >= 40
-  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm);margin:0 auto 0 0;padding:1mm 2.5mm;box-sizing:border-box;text-align:center;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${compact ? 8.5 : roomy ? 11 : 10}px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${compact ? 7 : 7.5}px;color:#333;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:.4mm 1mm}.bars svg{width:100%;height:${compact ? 7 : roomy ? 12 : 9}mm;display:block;background:#fff}.price{font-weight:800;font-size:${compact ? 9.5 : roomy ? 12 : 11}px;line-height:1.15}</style></head><body>${defs}${labels}</body></html>`
+  // 50×30 (the shop's XP-233B roll) printed too big: content crowded the
+  // sticker edges and the digits under the bars clipped. Shrink every line
+  // and widen the safe margins so the whole block sits inside the sticker
+  // with air around it; the bars stay ~41mm wide, still an easy scan.
+  const standard = !compact && !roomy
+  const padding = standard ? '1.2mm 3mm' : '1mm 2.5mm'
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm);margin:0 auto 0 0;padding:${padding};box-sizing:border-box;text-align:center;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${compact ? 8.5 : roomy ? 11 : 9}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${roomy ? 7.5 : 7}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${compact ? 7 : roomy ? 12 : 7.5}mm;display:block;background:#fff}.price{font-weight:800;font-size:${compact ? 9.5 : roomy ? 12 : 10}px;line-height:1.1}</style></head><body>${defs}${labels}</body></html>`
 }
