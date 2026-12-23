@@ -25,7 +25,11 @@ import {
   isScannableBarcodeLabel,
   labelPrintHint,
   LABEL_SIZES,
+  activeLabelCalibration,
+  defaultLabelCalibration,
   normalizeBarcode,
+  normalizeLabelCalibration,
+  parseLabelCalibrationProfiles,
   validEAN13,
   validUPCA,
   wholeLabelCopies,
@@ -109,10 +113,10 @@ describe('barcode label quantities', () => {
       expect(hint).toContain(`${size.w}×${size.h}`)
       expect(hint).toContain('100%')
       expect(hint).toContain('USER')
-      expect(hint).toContain(`العرض ${size.w} مم والارتفاع ${size.h} مم`)
-      expect(hint).toContain('Portrait')
-      expect(hint).toContain('Labels with gaps')
-      expect(hint).toContain('ما تطبعش')
+      // Calibration now lives in the app; no driver edit required.
+      expect(hint).toContain('مش لازم تعدّل في الطابعة')
+      expect(hint).toContain('تظبيط ملصق الباركود')
+      expect(hint).toContain('ملصق اختبار')
     }
   })
 
@@ -128,8 +132,8 @@ describe('barcode label quantities', () => {
     // Digits sit inside the SVG viewBox, not on its bottom edge.
     expect(html).toContain('height="34"')
     expect(html).toContain('y="42"')
-    // If the sticker prints rotated, the hint says to swap USER dimensions.
-    expect(labelPrintHint('50x30')).toContain('بدّل العرض والارتفاع')
+    // If the sticker prints rotated, fix rotation inside the app.
+    expect(labelPrintHint('50x30')).toContain('الدوران')
   })
 
   it('validates EAN-13 and UPC-A check digits strictly', () => {
@@ -172,5 +176,44 @@ describe('barcode label quantities', () => {
     expect(barcodeLabelProblem('بيجامة-1')).toContain('لا تُطبع')
     expect(barcodeBits('بيجامة-1').bits).toBe('')
     expect(isScannableBarcodeLabel('')).toBe(false)
+  })
+})
+
+
+describe('in-app label calibration', () => {
+  it('rotates, resizes, offsets and scales without touching the printer', () => {
+    const html = buildBarcodeLabelsHtml([item(1)], '50x30', {
+      rotation: 90, widthMm: 30, heightMm: 50,
+      marginXMm: 2, marginYMm: 1, offsetXMm: 1.5, offsetYMm: -1,
+      fontScale: 0.8, barcodeHeightMm: 6,
+    })
+    expect(html).toContain('@page{size:30mm 50mm;margin:0}')
+    expect(html).toContain('rotate(90deg)')
+    // Content box swaps back to the readable 50×30 inside the 30×50 page.
+    expect(html).toContain('width:calc(50mm - 0.4mm);height:calc(30mm - 0.4mm)')
+    expect(html).toContain('left:calc(50% + 1.5mm);top:calc(50% + -1mm)')
+    expect(html).toContain('padding:1mm 2mm')
+    expect(html).toContain('.name{font-weight:800;font-size:7.2px')
+    expect(html).toContain('.bars svg{width:100%;height:6mm')
+  })
+
+  it('clamps wild calibration values and defaults per size', () => {
+    const cal = normalizeLabelCalibration({ rotation: 45, widthMm: 999, offsetXMm: -99, fontScale: 9 }, '50x30')
+    expect(cal.rotation).toBe(0)
+    expect(cal.widthMm).toBe(120)
+    expect(cal.offsetXMm).toBe(-20)
+    expect(cal.fontScale).toBe(1.6)
+    expect(defaultLabelCalibration('50x30')).toMatchObject({ widthMm: 50, heightMm: 30, barcodeHeightMm: 7.5 })
+  })
+
+  it('parses saved per-printer profiles and picks the active one', () => {
+    const raw = JSON.stringify({ active: 'XP-233B', profiles: {
+      'XP-233B': { rotation: 270, widthMm: 30, heightMm: 50 },
+      'طابعة تانية': { rotation: 0 },
+    } })
+    const parsed = parseLabelCalibrationProfiles(raw, '50x30')
+    expect(parsed.active).toBe('XP-233B')
+    expect(activeLabelCalibration(raw, '50x30').rotation).toBe(270)
+    expect(parseLabelCalibrationProfiles('مش JSON', '50x30').active).toBe('الطابعة الافتراضية')
   })
 })

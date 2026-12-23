@@ -21,6 +21,93 @@ export const LABEL_SIZES = [
 export type LabelSizeId = (typeof LABEL_SIZES)[number]['id']
 
 /**
+ * In-app label calibration, so the shop fixes a rotated / shifted /
+ * oversized sticker from inside KAYAN instead of editing the printer
+ * driver (Abdullah, 2026-12-23: «مش هينفع اعدل في الطابعه اعمل زي
+ * برنامج تظبيط للباركود جوه البرنامج»). Saved per shop in store
+ * settings under named printer profiles.
+ */
+export interface LabelCalibration {
+  rotation: 0 | 90 | 180 | 270
+  /** Page sent to the printer, mm — set it to whatever paper the driver offers. */
+  widthMm: number
+  heightMm: number
+  marginXMm: number
+  marginYMm: number
+  offsetXMm: number
+  offsetYMm: number
+  /** 1 = current type sizes. */
+  fontScale: number
+  barcodeHeightMm: number
+}
+
+export interface LabelCalibrationProfiles {
+  active: string
+  profiles: Record<string, LabelCalibration>
+}
+
+const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
+}
+
+export function defaultLabelCalibration(labelSize: LabelSizeId): LabelCalibration {
+  const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[1]
+  const standard = size.id === '50x30'
+  return {
+    rotation: 0,
+    widthMm: size.w || 50,
+    heightMm: size.h || 30,
+    marginXMm: standard ? 3 : 2.5,
+    marginYMm: standard ? 1.2 : 1,
+    offsetXMm: 0,
+    offsetYMm: 0,
+    fontScale: 1,
+    barcodeHeightMm: size.h >= 40 ? 12 : size.h <= 25 && size.h > 0 ? 7 : 7.5,
+  }
+}
+
+export function normalizeLabelCalibration(raw: unknown, labelSize: LabelSizeId): LabelCalibration {
+  const d = defaultLabelCalibration(labelSize)
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const rotation = [0, 90, 180, 270].includes(Number(r.rotation)) ? (Number(r.rotation) as LabelCalibration['rotation']) : 0
+  return {
+    rotation,
+    widthMm: clampNum(r.widthMm, 15, 120, d.widthMm),
+    heightMm: clampNum(r.heightMm, 10, 120, d.heightMm),
+    marginXMm: clampNum(r.marginXMm, 0, 12, d.marginXMm),
+    marginYMm: clampNum(r.marginYMm, 0, 12, d.marginYMm),
+    offsetXMm: clampNum(r.offsetXMm, -20, 20, 0),
+    offsetYMm: clampNum(r.offsetYMm, -20, 20, 0),
+    fontScale: clampNum(r.fontScale, 0.6, 1.6, 1),
+    barcodeHeightMm: clampNum(r.barcodeHeightMm, 3, 30, d.barcodeHeightMm),
+  }
+}
+
+/** Parse the saved per-shop/per-printer profiles JSON from store settings. */
+export function parseLabelCalibrationProfiles(raw: unknown, labelSize: LabelSizeId): LabelCalibrationProfiles {
+  let parsed: any = raw
+  if (typeof raw === 'string') { try { parsed = JSON.parse(raw) } catch { parsed = null } }
+  const profiles: Record<string, LabelCalibration> = {}
+  if (parsed && typeof parsed === 'object' && parsed.profiles && typeof parsed.profiles === 'object') {
+    for (const [name, value] of Object.entries(parsed.profiles)) {
+      const clean = String(name).trim().slice(0, 60)
+      if (clean) profiles[clean] = normalizeLabelCalibration(value, labelSize)
+    }
+  } else if (parsed && typeof parsed === 'object' && ('rotation' in parsed || 'widthMm' in parsed)) {
+    profiles['الطابعة الافتراضية'] = normalizeLabelCalibration(parsed, labelSize)
+  }
+  if (!Object.keys(profiles).length) profiles['الطابعة الافتراضية'] = defaultLabelCalibration(labelSize)
+  const active = typeof parsed?.active === 'string' && profiles[parsed.active] ? parsed.active : Object.keys(profiles)[0]
+  return { active, profiles }
+}
+
+export function activeLabelCalibration(raw: unknown, labelSize: LabelSizeId): LabelCalibration {
+  const { active, profiles } = parseLabelCalibrationProfiles(raw, labelSize)
+  return profiles[active]
+}
+
+/**
  * Printer settings that keep one roll label on one physical label.
  *
  * Seen on an Xprinter XP-233B with a 50×30 roll: Chrome only offered the
@@ -35,7 +122,7 @@ export type LabelSizeId = (typeof LABEL_SIZES)[number]['id']
 export function labelPrintHint(labelSize: LabelSizeId) {
   const size = LABEL_SIZES.find(x => x.id === labelSize)
   if (!size || size.id === 'a4') return 'في نافذة الطابعة اختر A4 والحجم الفعلي 100% وهوامش بلا حدود.'
-  return `لو مقاس ${size.w}×${size.h} مش ظاهر وظهر USER بس: من Printing Preferences للطابعة عرّف USER بالعرض ${size.w} مم والارتفاع ${size.h} مم، والاتجاه Portrait (مش Landscape رغم إن العرض أكبر)، ونوع الوسائط Labels with gaps. وبعدين في كروم اختر USER، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى عريضة وقصيرة قد الملصق؛ لو الورقة طويلة واقفة ما تطبعش، مقاس أو اتجاه التعريف غلط وهيطلع مقصوص وملصقات فاضية. ولو الملصق طلع لافف 90 درجة على الطابعة، بدّل العرض والارتفاع في تعريف USER (العرض ${size.h} والارتفاع ${size.w}) وجرّب ملصقًا واحدًا.`
+  return `مش لازم تعدّل في الطابعة: ظبّط الملصق من «تظبيط ملصق الباركود» في مركز الطباعة — لو طالع لافف غيّر الدوران (90/270)، ولو مقصوص أو مزاح عدّل العرض والارتفاع والهوامش والإزاحة، واطبع ملصق اختبار واحد لحد ما يظبط، وبعدين احفظ الإعدادات. في كروم اختر الورق اللي الطابعة عارضاه (USER لو هو اللي ظاهر)، والهوامش None، وScale ‏100%، واقفل الترويسة والتذييل. معاينة كروم لازم تبقى قد الملصق ${size.w}×${size.h} أو بالعكس لو الدوران 90/270.`
 }
 
 const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011']
@@ -168,7 +255,7 @@ function barcodeSymbol(rawCode: string | null | undefined, id: string) {
   }
 }
 
-export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: LabelSizeId) {
+export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: LabelSizeId, calibration?: Partial<LabelCalibration> | null) {
   const size = LABEL_SIZES.find(x => x.id === labelSize) || LABEL_SIZES[1]
   const printable = items
     .map(item => ({ ...item, copies: wholeLabelCopies(item.copies) }))
@@ -180,13 +267,13 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   const symbols = printable.map((item, index) => barcodeSymbol(item.barcode, `barcode-${index}`))
   const defs = `<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><defs>${symbols.map(symbol => `<symbol id="${symbol.id}" viewBox="${symbol.viewBox}">${symbol.content}</symbol>`).join('')}</defs></svg>`
   const labels = printable.flatMap((item, index) => Array.from({ length: item.copies }).map(() => `
-      <div class="label">
+      <div class="label"><div class="label-inner">
         <div class="name">${escapeHtml(item.productName)}</div>
         <div class="meta">${escapeHtml(item.size || 'مقاس عام')}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
         <div class="bars"><svg xmlns="http://www.w3.org/2000/svg" viewBox="${symbols[index].viewBox}" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="باركود ${escapeHtml(normalizeBarcode(item.barcode))}"><use href="#${symbols[index].id}"/></svg></div>
         <div class="price">${formatEGP(item.sellPrice)} ج.م</div>
         <div class="meta">${escapeHtml(item.sku)}</div>
-      </div>`)).join('')
+      </div></div>`)).join('')
 
   if (size.id === 'a4') {
     return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:8mm;color:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.label{border:1px solid #ccc;border-radius:2mm;padding:3mm;text-align:center;break-inside:avoid}.name{font-weight:800;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:9px;color:#444}.bars{margin:2mm 4mm}.bars svg{width:100%;height:11mm;display:block;background:#fff}.price{font-weight:800;font-size:13px}@media screen and (max-width:640px){body{padding:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.label{min-width:0;padding:8px 6px}.bars{margin:6px 2px}}@media print{@page{size:A4;margin:5mm}body{padding:0}}</style></head><body>${defs}<div class="grid">${labels}</div></body></html>`
@@ -203,13 +290,18 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   // (seen on the XP-233B: label content at the top-right of Chrome's
   // preview, then cut off at the sticker edge). Arabic lines stay RTL
   // inside the label via direction:rtl on the label itself.
+  const cal = normalizeLabelCalibration(calibration, labelSize)
   const compact = size.h <= 25
   const roomy = size.h >= 40
-  // 50×30 (the shop's XP-233B roll) printed too big: content crowded the
-  // sticker edges and the digits under the bars clipped. Shrink every line
-  // and widen the safe margins so the whole block sits inside the sticker
-  // with air around it; the bars stay ~41mm wide, still an easy scan.
   const standard = !compact && !roomy
-  const padding = standard ? '1.2mm 3mm' : '1mm 2.5mm'
-  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${size.w}mm ${size.h}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;width:calc(${size.w}mm - 0.4mm);height:calc(${size.h}mm - 0.4mm);margin:0 auto 0 0;padding:${padding};box-sizing:border-box;text-align:center;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${compact ? 8.5 : roomy ? 11 : 9}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${roomy ? 7.5 : 7}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${compact ? 7 : roomy ? 12 : 7.5}mm;display:block;background:#fff}.price{font-weight:800;font-size:${compact ? 9.5 : roomy ? 12 : 10}px;line-height:1.1}</style></head><body>${defs}${labels}</body></html>`
+  const px = (base: number) => {
+    const v = Math.round(base * cal.fontScale * 10) / 10
+    return Number.isInteger(v) ? String(v) : String(v)
+  }
+  const mm = (v: number) => String(Math.round(v * 100) / 100)
+  const swapped = cal.rotation === 90 || cal.rotation === 270
+  const contentW = swapped ? cal.heightMm : cal.widthMm
+  const contentH = swapped ? cal.widthMm : cal.heightMm
+  const padding = `${mm(cal.marginYMm)}mm ${mm(cal.marginXMm)}mm`
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><style>@page{size:${mm(cal.widthMm)}mm ${mm(cal.heightMm)}mm;margin:0}html,body{margin:0;padding:0}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{position:absolute;left:calc(50% + ${mm(cal.offsetXMm)}mm);top:calc(50% + ${mm(cal.offsetYMm)}mm);width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(-50%,-50%) rotate(${cal.rotation}deg);padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}@media screen{body{background:#f3f4f6;padding:6mm 0}.label{background:#fff;margin:0 auto 4mm;border:1px dashed #bbb;border-radius:2mm}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}</style></head><body>${defs}${labels}</body></html>`
 }

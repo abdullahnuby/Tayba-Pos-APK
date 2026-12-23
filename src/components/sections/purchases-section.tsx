@@ -18,7 +18,7 @@ import { EmptyState } from '@/components/empty-state'
 import { LoadMore } from '@/components/load-more'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
 import { unitLabel } from '@/lib/units'
-import { buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
+import { activeLabelCalibration, buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
 
 interface Variant { id: string; sku: string; barcode?: string | null; size: string | null; color: string | null; costPrice: number; sellPrice?: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
 interface Supplier { id: string; name: string; balance: number }
@@ -158,7 +158,7 @@ export function PurchasesSection() {
   function openPurchaseLabels(invoiceNo: string, labelItems: BarcodeLabelItem[]) {
     const totalLabels = countBarcodeLabels(labelItems)
     if (!totalLabels) return toast.error('لا توجد كمية في فاتورة الشراء لطباعة باركودها')
-    setPrintPreview({ title: `باركود كمية فاتورة الشراء ${invoiceNo} (${totalLabels} ملصق)`, html: buildBarcodeLabelsHtml(labelItems, labelSize) })
+    setPrintPreview({ title: `باركود كمية فاتورة الشراء ${invoiceNo} (${totalLabels} ملصق)`, html: buildBarcodeLabelsHtml(labelItems, labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)) })
   }
   function submit() { if (!supplierId) return toast.error('اختر المورد'); if (!items.length) return toast.error('أضف صنفًا واحدًا على الأقل'); if (items.some(i => i.enteredQuantity <= 0 || i.unitCost <= 0)) return toast.error('راجع الكميات والأسعار'); if (discount > subtotal) return toast.error('الخصم أكبر من إجمالي الفاتورة'); if (paid > total) return toast.error('المدفوع أكبر من الإجمالي'); pendingPurchaseLabelsRef.current = draftPurchaseLabelItems(); const payload = { supplierId, discount: Number(discount) || 0, paid: Number(paid) || 0, paymentMethod, notes, supplierInvoiceNo: supplierInvoiceNo.trim() || undefined, dueDate: dueDate || undefined, taxRate: taxRate === '' ? undefined : Number(taxRate), status: 'completed', items: items.map(i => ({ variantId: i.variantId, quantity: i.quantity, unitCost: i.unitCost, enteredQuantity: i.enteredQuantity, unit: i.unit, unitFactor: i.unitFactor })) }; createMutation.mutate({ ...payload, idempotencyKey: stableIdempotencyKey('purchase', draftNonceRef.current, payload) }) }
 

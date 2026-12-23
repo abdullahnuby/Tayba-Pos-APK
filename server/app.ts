@@ -3594,17 +3594,23 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     if (p === '/store-settings' && method === 'GET') {
       const rows = await db.query('SELECT key, value FROM settings WHERE organization_id = $1', [orgId])
       const out: Record<string, string> = { storeName: 'طيبه ستور', currency: 'EGP' }
-      const cashierSafe = new Set(['storeName','currency','storeAddress','storePhone','receiptFooter','storeTemplate','sizePresets','barcodeLabelSize','vatEnabled','vatRate','vatInclusive','taxNumber'])
+      const cashierSafe = new Set(['storeName','currency','storeAddress','storePhone','receiptFooter','storeTemplate','sizePresets','barcodeLabelSize','barcodeLabelCalibration','vatEnabled','vatRate','vatInclusive','taxNumber'])
       for (const r of rows) { if (isManager || cashierSafe.has(r.key)) out[r.key] = r.value }
       return json(out)
     }
     if (p === '/store-settings' && (method === 'POST' || method === 'PATCH')) {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const input = (body && typeof body.settings === 'object' && body.settings) ? body.settings : (body || {})
-      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','vatInclusive','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize','onlineStoreEnabled','onlineStoreTagline','onlineDeliveryFee','onlineFreeDeliveryAbove','onlineDeliveryEnabled','onlinePickupEnabled','onlineWhatsapp','onlineStoreImage','onlineStoreDomain'])
+      const allowed = new Set(['storeName','currency','storeAddress','storePhone','taxNumber','vatEnabled','vatRate','vatInclusive','invoicePrefix','purchasePrefix','returnPrefix','loyaltyRate','receiptFooter','gs1CompanyPrefix','storeTemplate','sizePresets','barcodeLabelSize','barcodeLabelCalibration','onlineStoreEnabled','onlineStoreTagline','onlineDeliveryFee','onlineFreeDeliveryAbove','onlineDeliveryEnabled','onlinePickupEnabled','onlineWhatsapp','onlineStoreImage','onlineStoreDomain'])
       for (const [k, v] of Object.entries(input)) {
         if (!allowed.has(k)) continue
         if (k === 'storeName' && !String(v).trim()) fail('اسم المحل مطلوب')
+        if (k === 'barcodeLabelCalibration') {
+          const text = typeof v === 'string' ? v : JSON.stringify(v)
+          if (text.length > 4000) fail('إعدادات تظبيط الملصق كبيرة زيادة')
+          try { const parsed = JSON.parse(text); if (!parsed || typeof parsed !== 'object') throw new Error() }
+          catch { fail('إعدادات تظبيط الملصق غير صحيحة') }
+        }
         if (k === 'onlineStoreImage' && String(v).trim() && !/^https:\/\/[^\s]+$/i.test(String(v).trim()))
           fail('صورة المتجر لازم تكون رابط https مباشر')
         if (k === 'onlineStoreDomain' && String(v).trim()) {

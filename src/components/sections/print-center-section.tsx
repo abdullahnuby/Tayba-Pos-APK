@@ -1,14 +1,15 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Barcode, FileText, Printer, RefreshCw, Search, Eye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { formatDateTime, formatEGP, paymentMethodLabel, todayISO } from '@/lib/format'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
-import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
+import { barcodeBits, buildBarcodeLabelsHtml, countBarcodeLabels, defaultLabelCalibration, labelPrintHint, LABEL_SIZES, isScannableBarcodeLabel, parseLabelCalibrationProfiles, wholeLabelCopies, type BarcodeLabelItem, type LabelCalibration, type LabelCalibrationProfiles, type LabelSizeId } from '@/lib/barcode-labels'
+import { LabelCalibrationPanel } from '@/components/sections/label-calibration-panel'
 import { escapeHtml } from '@/lib/utils'
 
 type Variant = { id: string; sku: string; barcode?: string | null; size?: string | null; color?: string | null; sellPrice: number; quantity: number; productName: string }
@@ -37,7 +38,20 @@ export function PrintCenterSection() {
   const [preview, setPreview] = useState<{ title: string; html: string; hint?: string } | null>(null)
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(new Set())
 
+  const queryClient = useQueryClient()
   const storeSettings = useQuery<any>({ queryKey: ['store-settings'], queryFn: async () => { const r = await fetch('/api/store-settings'); return r.ok ? r.json() : {} } })
+  const [calibrationProfiles, setCalibrationProfiles] = useState<LabelCalibrationProfiles | null>(null)
+  const [calibration, setCalibration] = useState<LabelCalibration>(() => defaultLabelCalibration('50x30'))
+  const [calibrationTouched, setCalibrationTouched] = useState(false)
+  const [savingCalibration, setSavingCalibration] = useState(false)
+  const [calibrationMessage, setCalibrationMessage] = useState('')
+  useEffect(() => {
+    if (calibrationTouched || storeSettings.data === undefined) return
+    const parsed = parseLabelCalibrationProfiles(storeSettings.data?.barcodeLabelCalibration, labelSize)
+    setCalibrationProfiles(parsed)
+    setCalibration(parsed.profiles[parsed.active])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeSettings.data?.barcodeLabelCalibration])
   const storeName = String(storeSettings.data?.storeName || 'طيبه ستور')
   const [labelSizeTouched, setLabelSizeTouched] = useState(false)
   useEffect(() => {
@@ -84,9 +98,36 @@ export function PrintCenterSection() {
     if (!totalLabels) return
     setPreview({
       title: labelMode === 'stock' ? `باركود كمية المخزون (${totalLabels} ملصق)` : `باركود وملصقات (${totalLabels})`,
-      html: buildBarcodeLabelsHtml(labelItems, labelSize),
+      html: buildBarcodeLabelsHtml(labelItems, labelSize, calibration),
       hint: labelPrintHint(labelSize),
     })
+  }
+
+  const calibrationSample: BarcodeLabelItem = labelItems[0] || { productName: 'دفاية رجالي مونتاليزا', sku: 'TAY-20261010-0006-D2', barcode: '2010000000236', size: 'XL', color: null, sellPrice: 590, copies: 1 }
+  const openTestLabelPreview = () => setPreview({
+    title: 'ملصق اختبار واحد — تظبيط الباركود',
+    html: buildBarcodeLabelsHtml([{ ...calibrationSample, copies: 1 }], labelSize, calibration),
+    hint: labelPrintHint(labelSize),
+  })
+  const saveCalibration = async (profileName: string) => {
+    setSavingCalibration(true); setCalibrationMessage('')
+    try {
+      const next: LabelCalibrationProfiles = {
+        active: profileName,
+        profiles: { ...(calibrationProfiles?.profiles || {}), [profileName]: calibration },
+      }
+      const r = await fetch('/api/store-settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: { barcodeLabelSize: labelSize, barcodeLabelCalibration: JSON.stringify(next) } }),
+      })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(j.error || 'تعذر حفظ إعدادات الملصق')
+      setCalibrationProfiles(next)
+      setCalibrationMessage(`اتحفظت إعدادات «${profileName}» للمحل ده.`)
+      await queryClient.invalidateQueries({ queryKey: ['store-settings'] })
+    } catch (e) {
+      setCalibrationMessage(e instanceof Error ? e.message : 'تعذر حفظ إعدادات الملصق')
+    } finally { setSavingCalibration(false) }
   }
 
   return <div className="space-y-3 pb-28 lg:space-y-5">
@@ -98,8 +139,28 @@ export function PrintCenterSection() {
 
     {active==='labels' && <Card><CardHeader className="no-print"><CardTitle>الباركود والملصقات — اختر الأصناف ثم عاين</CardTitle></CardHeader><CardContent className="space-y-4">
       {products.isError && <div className="rounded-xl bg-destructive/10 p-3 text-sm font-bold text-destructive">{(products.error as Error).message}</div>}
-      <div className="no-print flex flex-wrap gap-2"><div className="relative min-w-[240px] flex-1"><Search className="absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input className="pr-9" placeholder="اسم المنتج / SKU / باركود / مقاس / لون" value={search} onChange={e=>setSearch(e.target.value)}/></div><select className="h-11 rounded-xl border bg-background px-3 text-sm font-bold" value={labelSize} onChange={e=>{setLabelSizeTouched(true);setLabelSize(e.target.value as LabelSizeId)}} aria-label="مقاس الملصق">{LABEL_SIZES.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select><select className="h-11 rounded-xl border bg-background px-3 text-sm font-black" value={labelMode} onChange={e=>setLabelMode(e.target.value as 'fixed' | 'stock')} aria-label="طريقة حساب عدد الملصقات"><option value="fixed">عدد نسخ ثابت لكل صنف</option><option value="stock">كمية المخزون الحالية لكل صنف</option></select>{labelMode === 'fixed' && <label className="flex items-center gap-2 text-xs font-black">نسخ لكل صنف<Input className="w-20" type="number" min={1} max={100} value={labelQty} onChange={e=>setLabelQty(Math.max(1,Math.min(100,Number(e.target.value)||1)))}/></label>}<Button onClick={openLabelsPreview} disabled={!totalLabels}><Eye className="me-2 size-4"/>معاينة {totalLabels} ملصق</Button></div>
+      <div className="no-print flex flex-wrap gap-2"><div className="relative min-w-[240px] flex-1"><Search className="absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/><Input className="pr-9" placeholder="اسم المنتج / SKU / باركود / مقاس / لون" value={search} onChange={e=>setSearch(e.target.value)}/></div><select className="h-11 rounded-xl border bg-background px-3 text-sm font-bold" value={labelSize} onChange={e=>{const next=e.target.value as LabelSizeId;setLabelSizeTouched(true);setLabelSize(next);const d=defaultLabelCalibration(next);setCalibration(prev=>({...prev,widthMm:d.widthMm,heightMm:d.heightMm,marginXMm:d.marginXMm,marginYMm:d.marginYMm,barcodeHeightMm:d.barcodeHeightMm}));setCalibrationTouched(true);setCalibrationMessage('')}} aria-label="مقاس الملصق">{LABEL_SIZES.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select><select className="h-11 rounded-xl border bg-background px-3 text-sm font-black" value={labelMode} onChange={e=>setLabelMode(e.target.value as 'fixed' | 'stock')} aria-label="طريقة حساب عدد الملصقات"><option value="fixed">عدد نسخ ثابت لكل صنف</option><option value="stock">كمية المخزون الحالية لكل صنف</option></select>{labelMode === 'fixed' && <label className="flex items-center gap-2 text-xs font-black">نسخ لكل صنف<Input className="w-20" type="number" min={1} max={100} value={labelQty} onChange={e=>setLabelQty(Math.max(1,Math.min(100,Number(e.target.value)||1)))}/></label>}<Button onClick={openLabelsPreview} disabled={!totalLabels}><Eye className="me-2 size-4"/>معاينة {totalLabels} ملصق</Button></div>
       {labelMode === 'stock' && <div className="no-print rounded-xl bg-[#e8f7ee] px-3 py-2 text-xs font-black text-[#14532d]">كل صنف محدد هيتطبع بعدد قطعه الموجودة حاليًا في مخزون الفرع. الصنف اللي مخزونه صفر مش هيتطبع له ملصقات.</div>}
+      <div className="no-print">
+        <LabelCalibrationPanel
+          calibration={calibration}
+          onChange={cal => { setCalibration(cal); setCalibrationTouched(true); setCalibrationMessage('') }}
+          profiles={calibrationProfiles?.profiles || { 'الطابعة الافتراضية': calibration }}
+          activeProfile={calibrationProfiles?.active || 'الطابعة الافتراضية'}
+          onSelectProfile={name => {
+            const cal = calibrationProfiles?.profiles[name]
+            if (!cal) return
+            setCalibrationProfiles(prev => prev ? { ...prev, active: name } : prev)
+            setCalibration(cal); setCalibrationTouched(true); setCalibrationMessage('')
+          }}
+          onSave={saveCalibration}
+          saving={savingCalibration}
+          savedMessage={calibrationMessage}
+          onReset={() => { setCalibration(defaultLabelCalibration(labelSize)); setCalibrationTouched(true); setCalibrationMessage('') }}
+          onTestPrint={openTestLabelPreview}
+          sample={calibrationSample}
+        />
+      </div>
       <div className="no-print flex flex-wrap items-center gap-2 text-xs font-black"><Button type="button" variant="outline" className="h-10" onClick={() => setSelectedLabels(new Set(variants.map(v => v.id)))}>تحديد الظاهر ({variants.length})</Button><Button type="button" variant="outline" className="h-10" onClick={() => setSelectedLabels(new Set())}>مسح التحديد</Button><span>{labelMode === 'stock' ? `المحدد: ${labelVariants.length} صنف = ${totalLabels} ملصق حسب المخزون` : `المحدد: ${labelVariants.length} صنف × ${labelQty} = ${totalLabels} ملصق`}</span>{zeroStockSelected > 0 && <span className="rounded-full bg-amber-100 px-2 py-1 text-amber-900">{zeroStockSelected} صنف مخزونه صفر — صفر ملصق</span>}{invalidLabels > 0 && <span className="rounded-full bg-destructive/10 px-2 py-1 text-destructive">{invalidLabels} باركودها لا يُطبع قابلًا للمسح — راجعها قبل الطباعة</span>}</div>
       <div className="grid max-h-[65dvh] grid-cols-2 gap-2 overflow-y-auto sm:gap-3 lg:grid-cols-3">{variants.map(v=>{const checked=selectedLabels.has(v.id);return <label key={v.id} className={`cursor-pointer rounded-xl border bg-white p-3 text-center text-black ${checked?'ring-2 ring-primary':''}`}><span className="mb-2 flex items-center justify-between text-xs font-black"><span>{checked ? (labelMode === 'stock' ? `هيتطبع ${wholeLabelCopies(v.quantity)} ملصق` : 'محدد للطباعة') : 'اضغط للتحديد'}</span><input type="checkbox" className="size-5 accent-primary" checked={checked} onChange={e=>setSelectedLabels(prev=>{const next=new Set(prev); if(e.target.checked)next.add(v.id);else next.delete(v.id); return next})} /></span><span className="block truncate text-xs font-black">{v.productName}</span><span className="block text-[10px]">{v.size||'مقاس عام'}{v.color?` · ${v.color}`:''} · مخزون {v.quantity}</span><span className="my-1 block"><EanSvg code={String(v.barcode||'')}/></span><span className="block text-sm font-black">{formatEGP(v.sellPrice)} ج.م</span><span className="block font-mono text-[9px]">{v.sku}</span></label>})}</div>
       {!variants.length && !products.isLoading && <div className="py-8 text-center text-muted-foreground">لا توجد أصناف مطابقة للبحث.</div>}
