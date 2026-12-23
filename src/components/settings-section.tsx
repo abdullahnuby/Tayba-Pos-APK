@@ -1,12 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
 import {
-  Building2, CreditCard, HardDriveDownload, PlugZap, Printer, Rocket, ShoppingBag, Users, Wifi, WifiOff,
+  Building2, CreditCard, HardDriveDownload, PlugZap, Printer, Rocket, ShoppingBag, Users,
 } from 'lucide-react'
 import { SETTINGS_TABS, type SettingsTabKey } from '@/lib/navigation'
 import { useAppStore } from '@/lib/store'
-import { offlineView } from '@/lib/sellable'
 import { StoreSettingsSection } from '@/components/sections/store-settings-section'
 import { UsersSection } from '@/components/sections/users-section'
 import { DeviceSettingsSection } from '@/components/sections/device-settings-section'
@@ -22,8 +21,6 @@ import { BackupRestorePanel } from '@/components/sellable/OfflineBackupPanel'
 import { OfflineQueuePanel } from '@/components/sellable/OfflineQueuePanel'
 import { IntegrationsPanel } from '@/components/sellable/IntegrationsPanel'
 import { MonitoringPanel } from '@/components/sellable/MonitoringPanel'
-import { StateBadge } from '@/components/sellable/status-bits'
-import { useBranches } from '@/components/sellable/use-branches'
 import { SectionErrorBoundary } from '@/components/section-error-boundary'
 
 /**
@@ -45,23 +42,12 @@ const TAB_ICONS: Record<SettingsTabKey, typeof ShoppingBag> = {
 }
 
 export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 'cashier'; name: string } }) {
-  const serverMode = import.meta.env.VITE_API_MODE === 'server'
-  const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true)
-  const { branches, selected } = useBranches()
   const tab = useAppStore((s) => s.settingsTab)
   const setSettingsTab = useAppStore((s) => s.setSettingsTab)
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   const tabs = SETTINGS_TABS.filter((t) => !t.adminOnly || user.role === 'admin')
   const active = tabs.find((t) => t.key === tab) ?? tabs[0]
-
-  useEffect(() => {
-    const on = () => setOnline(true)
-    const off = () => setOnline(false)
-    window.addEventListener('online', on)
-    window.addEventListener('offline', off)
-    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
-  }, [])
 
   const selectTab = (key: SettingsTabKey, focus = false) => {
     setSettingsTab(key)
@@ -82,7 +68,6 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
     }
   }
 
-  const view = offlineView({ online, serverMode })
   const panel = (key: SettingsTabKey, children: React.ReactNode) => (
     <div role="tabpanel" id={`settings-panel-${key}`} aria-labelledby={`settings-tab-${key}`}
       hidden={active.key !== key} className={active.key === key ? 'space-y-4' : 'hidden'}>
@@ -94,15 +79,6 @@ export function SettingsSection({ user }: { user: { role: 'admin' | 'manager' | 
 
   return (
     <div className="space-y-4 pb-24">
-      <div className="flex flex-wrap items-center gap-2 rounded-3xl border bg-card p-3">
-        <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black ${online ? 'border-[#bbe6c9] bg-[#e8f7ee] text-[#15803d]' : 'border-[#ffd9a0] bg-[#fff1d6] text-[#d97706]'}`}>
-          {online ? <Wifi className="size-3.5" /> : <WifiOff className="size-3.5" />}
-          {view.label}
-        </span>
-        <StateBadge state="unknown" label={selected ? `الفرع المختار: ${selected.name}` : 'لا فرع مختار'} />
-        <StateBadge state={branches.length > 1 ? 'unknown' : 'needs-server'} label={`${branches.length} فرع ظاهر`} />
-      </div>
-
       <div className="sticky top-2 z-20 -mx-1 rounded-3xl border bg-card/95 p-2 shadow-sm backdrop-blur">
         <div className="flex gap-1.5 overflow-x-auto pb-0.5 lg:flex-wrap" role="tablist" aria-label="تبويبات الإعدادات">
           {tabs.map((t, idx) => {
