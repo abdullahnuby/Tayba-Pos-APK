@@ -510,14 +510,14 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
     // it on one line, product name (with size) at the bottom.
     if (easyStore) {
       const code = normalizeBarcode(item.barcode) || item.sku
-      const price = formatEGP(item.sellPrice)
+      const price = `${formatEGP(item.sellPrice)} جنيه`
       const fit = (text: string, base: number, min: number, chars: number) =>
         Math.max(min, Math.min(base, base * chars / Math.max(chars, text.length)))
       const nameLine = [item.productName, item.size, item.color].filter(Boolean).join(' ')
       return `
       <div class="label"><div class="label-inner">${frame}
         ${bars}
-        <div class="code-price"><span class="code" style="font-size:${fit(code, 8, 5, 13)}px">${escapeHtml(code)}</span><span class="price" style="font-size:${fit(price, 9, 6, 9)}px">${escapeHtml(price)}</span></div>
+        <div class="code-price"><span class="code" style="font-size:${fit(code, 8, 5, 13)}px">${escapeHtml(code)}</span><span class="price" style="font-size:${fit(price, 9, 5.5, 12)}px">${escapeHtml(price)}</span></div>
         <div class="name" style="font-size:${fit(nameLine, 8.5, 5, 18)}px">${escapeHtml(nameLine)}</div>
       </div></div>`
     }
@@ -526,7 +526,7 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
         <div class="name">${escapeHtml(item.productName)}</div>
         <div class="meta">${escapeHtml(item.size || 'مقاس عام')}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
         ${bars}
-        <div class="price">${formatEGP(item.sellPrice)} ج.م</div>
+        <div class="price">${formatEGP(item.sellPrice)} جنيه</div>
         <div class="meta">${escapeHtml(item.sku)}</div>
       </div></div>`
   })).join('')

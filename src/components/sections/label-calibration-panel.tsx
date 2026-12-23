@@ -185,7 +185,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
                   </div>
                   <div className="flex items-baseline justify-center" dir="ltr" style={{ gap: 4 * scale }}>
                     <span className="truncate font-mono font-bold" style={{ fontSize: fontPx(7) }}>{code || sample.sku}</span>
-                    <span className="font-extrabold leading-tight" style={{ fontSize: fontPx(9.5) }}>{formatEGP(sample.sellPrice)}</span>
+                    <span className="font-extrabold leading-tight" style={{ fontSize: fontPx(9.5) }}>{formatEGP(sample.sellPrice)} جنيه</span>
                   </div>
                   <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(8.5) }}>{[sample.productName, sample.size, sample.color].filter(Boolean).join(' ')}</div>
                 </> : <>
@@ -199,7 +199,7 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
                       </svg>
                     : <div style={{ fontSize: fontPx(7) }}>بدون باركود صالح</div>}
                 </div>
-                <div className="font-extrabold leading-tight" style={{ fontSize: fontPx(10) }}>{formatEGP(sample.sellPrice)} ج.م</div>
+                <div className="font-extrabold leading-tight" style={{ fontSize: fontPx(10) }}>{formatEGP(sample.sellPrice)} جنيه</div>
                 <div className="truncate leading-tight text-[#333]" style={{ fontSize: fontPx(7) }}>{sample.sku}</div>
                 </>}
               </div>

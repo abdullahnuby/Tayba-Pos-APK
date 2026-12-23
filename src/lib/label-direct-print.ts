@@ -135,7 +135,7 @@ function drawLabelCanvas(item: BarcodeLabelItem, widthMm: number, heightMm: numb
     ctx.textAlign = 'center'
     ctx.fillText('بدون باركود صالح', w / 2, barsY + barsH / 2)
   }
-  const price = Number.isFinite(Number(item.sellPrice)) && Number(item.sellPrice) > 0 ? formatEGP(item.sellPrice) : 'بدون سعر'
+  const price = Number.isFinite(Number(item.sellPrice)) && Number(item.sellPrice) > 0 ? `${formatEGP(item.sellPrice)} جنيه` : 'بدون سعر'
   const codeText = code || item.sku
   ctx.textBaseline = 'middle'
   const fitFont = (text: string, base: number, maxW: number, family = 'Arial') => {
@@ -152,8 +152,9 @@ function drawLabelCanvas(item: BarcodeLabelItem, widthMm: number, heightMm: numb
   ctx.textAlign = 'left'
   ctx.direction = 'ltr'
   ctx.fillText(codeText, pad, midY)
-  fitFont(price, Math.round(h * 0.13), innerW * 0.34)
+  fitFont(price, Math.round(h * 0.13), innerW * 0.42)
   ctx.textAlign = 'right'
+  ctx.direction = 'rtl'
   ctx.fillText(price, w - pad, midY)
   const nameLine = [item.productName, item.size, item.color].filter(Boolean).join(' ')
   fitFont(nameLine, Math.round(h * 0.115), innerW)
