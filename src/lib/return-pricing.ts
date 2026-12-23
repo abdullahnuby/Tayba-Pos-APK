@@ -37,7 +37,7 @@ export interface PricedSaleReturn {
   refundMethod: RefundMethod
 }
 
-import { toCents } from './money'
+import { toCents } from './money.js'
 
 const cents = (value: unknown) => toCents(Number(value) || 0)
 
