@@ -19,7 +19,8 @@ import { LoadMore } from '@/components/load-more'
 import { PrintPreviewDialog } from '@/components/print-preview-dialog'
 import { unitLabel } from '@/lib/units'
 import { activeLabelCalibration, buildBarcodeLabelsHtml, countBarcodeLabels, labelPrintHint, LABEL_SIZES, rollLabelPageMm, isScannableBarcodeLabel, MAX_LABELS_PER_PRINT, wholeLabelCopies, type BarcodeLabelItem, type LabelSizeId } from '@/lib/barcode-labels'
-import { printLabelsDirect } from '@/lib/label-direct-print'
+import { getDeviceConfig } from '@/lib/device-config'
+import { labelJobSummary, printLabelsDirect, printLabelsViaDesktop } from '@/lib/label-direct-print'
 
 interface Variant { id: string; sku: string; barcode?: string | null; size: string | null; color: string | null; costPrice: number; sellPrice?: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
 interface Supplier { id: string; name: string; balance: number }
@@ -293,6 +294,13 @@ export function PurchasesSection() {
       </div>}
     </DialogContent></Dialog>
 
-    <PrintPreviewDialog open={!!printPreview} title={printPreview?.title || 'معاينة'} html={printPreview?.html || ''} hint={labelPrintHint(labelSize)} pageMm={labelSize !== 'a4' ? rollLabelPageMm(labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)) : undefined} onOpenChange={open=>!open&&setPrintPreview(null)} onDirectPrint={printPreview?.labelItems && labelSize !== 'a4' ? () => printLabelsDirect(printPreview.labelItems!, labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize).rotation === 180) : undefined} />
+    <PrintPreviewDialog open={!!printPreview} title={printPreview?.title || 'معاينة'} html={printPreview?.html || ''} hint={labelPrintHint(labelSize)} pageMm={labelSize !== 'a4' ? rollLabelPageMm(labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)) : undefined} onOpenChange={open=>!open&&setPrintPreview(null)} onDirectPrint={printPreview?.labelItems && labelSize !== 'a4' ? () => {
+      const desktopPrinter = getDeviceConfig(storeSettings.data?.deviceConfig).labelPrinter
+      if (typeof window !== 'undefined' && window.taybaDevices?.printTspl && desktopPrinter) {
+        return printLabelsViaDesktop(desktopPrinter, printPreview.labelItems!, labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize).rotation === 180)
+      }
+      return printLabelsDirect(printPreview.labelItems!, labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize).rotation === 180)
+    } : undefined}
+      jobSummary={labelSize !== 'a4' ? labelJobSummary(rollLabelPageMm(labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)).w, rollLabelPageMm(labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)).h, countBarcodeLabels(printPreview?.labelItems || []) || 1) : undefined} />
   </div>
 }

@@ -13,6 +13,7 @@ declare global {
       printTest: (printerName: string, mode: 'receipt' | 'a4') => Promise<{ ok: boolean }>
       printHtml: (printerName: string, html: string, mode: 'receipt' | 'a4' | 'label', page?: { w: number; h: number }) => Promise<{ ok: boolean }>
       openDrawer: (printerName: string) => Promise<{ ok: boolean }>
+      printTspl: (printerName: string, data: string) => Promise<{ ok: boolean }>
     }
     taybaBackup?: {
       save: (bytes: Uint8Array, filename?: string) => Promise<{ filename: string; path: string; size: number }>

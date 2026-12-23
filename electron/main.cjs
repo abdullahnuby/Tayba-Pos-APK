@@ -166,6 +166,19 @@ ipcMain.handle('devices:print-test', async (_event, payload) => {
   return { ok: true }
 })
 
+// Raw TSPL label job: the printer's own firmware sets the 35×25 sticker
+// (SIZE/GAP in the job), so the Windows driver's paper form, Chrome's
+// print dialog and its USER paper are all out of the picture.
+ipcMain.handle('devices:print-tspl', async (_event, payload) => {
+  const name = String(payload?.printerName || '').trim()
+  if (!name) throw new Error('اختر طابعة الملصقات أولاً')
+  const data64 = String(payload?.data || '')
+  if (!data64) throw new Error('مهمة الطباعة فاضية')
+  const bytes = Buffer.from(data64, 'base64')
+  if (bytes.length < 8 || bytes.length > 4 * 1024 * 1024) throw new Error('حجم مهمة الطباعة غير صالح')
+  return rawPrint(name, bytes)
+})
+
 ipcMain.handle('devices:open-drawer', async (_event, printerName) => {
   const name = String(printerName || '').trim()
   if (!name) throw new Error('اختر طابعة الإيصال أولاً')

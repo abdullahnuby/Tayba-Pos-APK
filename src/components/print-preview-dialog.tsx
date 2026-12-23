@@ -18,9 +18,12 @@ type PrintPreviewDialogProps = {
   /** Exact paper the document asks for, mm — shown so the shop can compare it
    *  with the paper Chrome's print window picked before wasting a label. */
   pageMm?: { w: number; h: number }
+  /** The TSPL job the printer will actually receive. Shown so the label can
+   *  be checked without printing: header size, dot dimensions, byte count. */
+  jobSummary?: { header: string; widthDots: number; heightDots: number; bytesPerLabel: number; copies: number }
 }
 
-export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, hint, onDirectPrint, pageMm }: PrintPreviewDialogProps) {
+export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, hint, onDirectPrint, pageMm, jobSummary }: PrintPreviewDialogProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [directState, setDirectState] = useState<{ busy: boolean; msg: string }>({ busy: false, msg: '' })
   useEffect(() => { setDirectState({ busy: false, msg: '' }) }, [open, html])
@@ -103,8 +106,14 @@ export function PrintPreviewDialog({ open, title, html, onOpenChange, onPrint, h
         <DialogHeader>
           <DialogTitle className="truncate text-base">{title} — معاينة قبل الطباعة</DialogTitle>
         </DialogHeader>
-        {pageMm && <div className="shrink-0 rounded-xl bg-sky-100 px-3 py-2 text-xs font-black text-sky-950" dir="rtl">
+        {jobSummary ? <div className="shrink-0 rounded-xl bg-emerald-100 px-3 py-2 text-xs font-black text-emerald-950" dir="rtl">
+          المهمة اللي بتتبعت للطابعة: <span dir="ltr">{jobSummary.header.split('\r\n')[0]}</span> · {jobSummary.widthDots}×{jobSummary.heightDots} نقطة · {jobSummary.bytesPerLabel} بايت للملصق · العدد {jobSummary.copies}
+          <span className="mt-1 block font-bold">دي هي الحاجة الوحيدة اللي بتحدد المقاس — مفيش ورق USER ولا نافذة كروم في الطريق.</span>
+        </div> : pageMm && <div className="shrink-0 rounded-xl bg-sky-100 px-3 py-2 text-xs font-black text-sky-950" dir="rtl">
           صفحة الطباعة: {pageMm.w}×{pageMm.h} مم · في نافذة كروم لازم «Paper size» يظهر {pageMm.w}×{pageMm.h} مم، والهوامش «Default» مش «None»، والـScale ‏100% — غير كده متطبعش.
+        </div>}
+        {jobSummary && <div className="shrink-0 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-900" dir="rtl">
+          متطبعش الملصق من «طباعة كروم»: كروم بياخد مقاس الورق من درايفر الطابعة (USER) مش من الصفحة، فالملصق بيتحط صغير في نص ورقة كبيرة. دوس «طباعة مباشرة على الطابعة».
         </div>}
         {blocked && <div className="shrink-0 rounded-xl bg-red-100 px-3 py-2 text-xs font-black text-red-900" dir="rtl">
           المتصفح منع نافذة الطباعة، ولو طبعنا من الإطار هنا هيطبع بمقاس التطبيق مش مقاس الملصق. اسمح بالنوافذ المنبثقة لهذا الموقع ودوس «طباعة الآن» تاني.

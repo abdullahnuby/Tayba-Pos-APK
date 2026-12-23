@@ -182,3 +182,58 @@ export async function printLabelsDirect(
     throw new Error('ويندوز ماسك الطابعة بالدرايفر وكروم مش قادر يوصلها مباشرة. جرّب طباعة كروم، أو عرّف ورق USER في الدرايفر 35×25 مرة واحدة وهتظبط معاينة كروم على قد الملصق')
   }
 }
+
+/** Exactly what one label job contains — for checking without printing. */
+export function labelJobSummary(widthMm: number, heightMm: number, copies = 1) {
+  const widthDots = dotsForMm(widthMm)
+  const heightDots = dotsForMm(heightMm)
+  const widthBytes = Math.ceil(widthDots / 8)
+  return {
+    header: tsplLabelHeader(widthMm, heightMm).trim(),
+    widthDots,
+    heightDots,
+    bytesPerLabel: widthBytes * heightDots,
+    copies,
+  }
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+/**
+ * Desktop build: send the same TSPL job to the printer through the Windows
+ * spooler as RAW data. The driver never renders it, so its paper form
+ * (USER) cannot stretch the label: the printer's firmware reads
+ * `SIZE 35 mm,25 mm` + `GAP` and feeds exactly one sticker.
+ *
+ * This is the only route on Windows that is fully code-controlled: Chrome's
+ * dialog always prints on the driver's paper, and WebUSB is usually refused
+ * while the driver owns the USB interface.
+ */
+export async function printLabelsViaDesktop(
+  printerName: string,
+  items: BarcodeLabelItem[],
+  labelSize: LabelSizeId,
+  rotate180 = false,
+): Promise<number> {
+  const api = (typeof window !== 'undefined' ? (window as unknown as { taybaDevices?: { printTspl?: (p: string, d: string) => Promise<{ ok: boolean }> } }).taybaDevices : undefined)
+  if (!api?.printTspl) throw new Error('الطباعة المباشرة محتاجة نسخة الديسكتوب من البرنامج — المتصفح لوحده مش بيوصل للطابعة')
+  if (!printerName.trim()) throw new Error('اختار «طابعة ملصقات الباركود» في إعدادات الأجهزة الأول')
+  const size = LABEL_SIZES.find(x => x.id === labelSize)
+  if (!size || size.id === 'a4') throw new Error('الطباعة المباشرة للرول بس — اختر مقاس ملصق رول')
+  const printable = items.map(i => ({ ...i, copies: wholeLabelCopies(i.copies) })).filter(i => i.copies > 0)
+  if (!printable.length) throw new Error('مفيش ملصقات للطباعة')
+  let printed = 0
+  for (const item of printable) {
+    const job = buildTsplBitmapJob(size.w, size.h, labelBitmapBytes(item, size.w, size.h, rotate180), item.copies)
+    await api.printTspl(printerName, toBase64(job))
+    printed += item.copies
+  }
+  return printed
+}

@@ -13,7 +13,7 @@ import { getDeviceConfig } from '@/lib/device-config'
 import { toast } from 'sonner'
 import { LabelCalibrationPanel } from '@/components/sections/label-calibration-panel'
 import { escapeHtml } from '@/lib/utils'
-import { printLabelsDirect } from '@/lib/label-direct-print'
+import { labelJobSummary, printLabelsDirect, printLabelsViaDesktop } from '@/lib/label-direct-print'
 import { buildReceiptHtml } from '@/lib/receipt'
 
 type Variant = { id: string; sku: string; barcode?: string | null; size?: string | null; color?: string | null; sellPrice: number; quantity: number; productName: string }
@@ -196,6 +196,13 @@ export function PrintCenterSection() {
       {!variants.length && !products.isLoading && <div className="py-8 text-center text-muted-foreground">لا توجد أصناف مطابقة للبحث.</div>}
     </CardContent></Card>}
 
-    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} pageMm={preview?.pageMm} onPrint={preview?.pageMm ? printLabelsToConfiguredPrinter : undefined} onOpenChange={open=>!open&&setPreview(null)} onDirectPrint={preview?.labelItems && labelSize !== 'a4' ? () => printLabelsDirect(preview.labelItems!, labelSize, calibration.rotation === 180) : undefined} />
+    <PrintPreviewDialog open={!!preview} title={preview?.title || 'معاينة'} html={preview?.html || ''} hint={preview?.hint} pageMm={preview?.pageMm} onPrint={preview?.pageMm ? printLabelsToConfiguredPrinter : undefined} onOpenChange={open=>!open&&setPreview(null)} onDirectPrint={preview?.labelItems && labelSize !== 'a4' ? () => {
+      const desktopPrinter = getDeviceConfig(storeSettings.data?.deviceConfig).labelPrinter
+      if (typeof window !== 'undefined' && window.taybaDevices?.printTspl && desktopPrinter) {
+        return printLabelsViaDesktop(desktopPrinter, preview.labelItems!, labelSize, calibration.rotation === 180)
+      }
+      return printLabelsDirect(preview.labelItems!, labelSize, calibration.rotation === 180)
+    } : undefined}
+      jobSummary={labelSize !== 'a4' ? labelJobSummary(rollLabelPageMm(labelSize, calibration).w, rollLabelPageMm(labelSize, calibration).h, totalLabels || 1) : undefined} />
   </div>
 }

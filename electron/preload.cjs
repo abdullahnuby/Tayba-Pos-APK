@@ -21,4 +21,5 @@ contextBridge.exposeInMainWorld('taybaDevices', {
   printTest: (printerName, mode) => ipcRenderer.invoke('devices:print-test', { printerName, mode }),
   printHtml: (printerName, html, mode, page) => ipcRenderer.invoke('devices:print-html', { printerName, html, mode, page }),
   openDrawer: (printerName) => ipcRenderer.invoke('devices:open-drawer', printerName),
+  printTspl: (printerName, data) => ipcRenderer.invoke('devices:print-tspl', { printerName, data }),
 })
