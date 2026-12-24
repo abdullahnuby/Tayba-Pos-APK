@@ -2760,3 +2760,26 @@ input[type="checkbox"]::after, input[type="radio"]::after {
   .kayan-product-row > div:first-child > button:first-child { width: 28px !important; height: 28px !important; }
   .kayan-product-row > div:first-child > div:nth-child(2) { display: none !important; }
 }
+
+/* Technical tables everywhere (2026-12-25, Abdullah approved):
+   every technical page is a work table on mobile AND desktop;
+   only POS (sales) and purchases keep their seller layout.
+   Secondary columns hide on small screens instead of turning
+   rows into cards; desktop shows every detail column. */
+.kayan-tech-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.kayan-tech-table thead th {
+  background: #ede9fe; color: var(--muted-foreground);
+  font-size: .72rem; font-weight: 900; text-align: start;
+  padding: .55rem .6rem; white-space: nowrap;
+  position: sticky; top: 0; z-index: 1;
+}
+.kayan-tech-table tbody td { padding: .5rem .6rem; font-size: .82rem; border-top: 1px solid var(--border); vertical-align: middle; }
+.kayan-tech-table tbody tr:nth-child(even) { background: #faf8ff; }
+.kayan-tech-table tbody tr:hover { background: #f3f0fe; }
+.kayan-tech-table tfoot td { padding: .55rem .6rem; font-weight: 900; border-top: 2px solid var(--border); background: #f3f0fe; }
+.kt-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 767px) {
+  .kt-hide-sm { display: none !important; }
+  .kayan-tech-table thead th, .kayan-tech-table tbody td, .kayan-tech-table tfoot td { padding: .4rem .32rem; font-size: .73rem; }
+}
+@media (max-width: 1100px) { .kt-hide-md { display: none !important; } }

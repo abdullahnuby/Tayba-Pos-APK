@@ -177,26 +177,22 @@ export function BranchesPanel({ role }: { role: string }) {
         badge={<StateBadge state={branches.length > 1 ? 'unknown' : 'needs-server'} label={branches.length ? `${branches.length} فرع` : 'لا فروع ظاهرة'} />}
       >
         {apiError && <HonestNote>تعذر قراءة الفروع من السيرفر الآن؛ اللي ظاهر تحت مسودات محلية على هذا الجهاز فقط.</HonestNote>}
-        <div className="grid gap-2 sm:grid-cols-2">
-          {branches.map(b => (
-            <button
-              key={b.id}
-              type="button"
-              onClick={() => select(b.id)}
-              className={`rounded-2xl border p-3 text-start transition ${selected?.id === b.id ? 'border-[#f59e0b] bg-[#fff1d6]/70' : 'bg-card hover:bg-muted/40'}`}
-              aria-pressed={selected?.id === b.id}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-black">{b.name}</span>
-                <span className="rounded-full bg-[#eef3fb] px-2 py-0.5 text-[11px] font-black text-[#0b2a5b]" dir="ltr">{b.code}</span>
-              </div>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                {b.localOnly ? 'مسودة محلية — لا تفصل المخزون لوحدها' : selected?.id === b.id ? 'الفرع المختار للعرض' : 'اضغط للاختيار'}
-                {b.address ? ` · ${b.address}` : ''}
-              </p>
-            </button>
-          ))}
-          {!branches.length && <p className="rounded-2xl border border-dashed p-4 text-center text-sm text-muted-foreground">لا توجد فروع ظاهرة بعد — أضف أول فرع تحت.</p>}
+        <div className="overflow-x-auto rounded-2xl border">
+          <table className="kayan-tech-table">
+            <thead><tr><th>الفرع</th><th>الكود</th><th className="kt-hide-sm">العنوان</th><th>الحالة</th></tr></thead>
+            <tbody>
+              {branches.map(b => (
+                <tr key={b.id} onClick={() => select(b.id)} aria-selected={selected?.id === b.id}
+                  className={`cursor-pointer ${selected?.id === b.id ? 'bg-[#fff1d6]/70 font-black' : ''}`}>
+                  <td className="font-black">{b.name}</td>
+                  <td dir="ltr" className="kt-num">{b.code}</td>
+                  <td className="kt-hide-sm text-muted-foreground">{b.address || '—'}</td>
+                  <td>{b.localOnly ? 'مسودة محلية — لا تفصل المخزون لوحدها' : selected?.id === b.id ? 'الفرع المختار للعرض' : 'اضغط للاختيار'}</td>
+                </tr>
+              ))}
+              {!branches.length && <tr><td colSpan={4} className="py-6 text-center text-muted-foreground">لا توجد فروع ظاهرة بعد — أضف أول فرع تحت.</td></tr>}
+            </tbody>
+          </table>
         </div>
 
         <div className="grid gap-2 rounded-2xl border bg-muted/30 p-3 sm:grid-cols-[1fr_2fr_auto]">
@@ -264,18 +260,22 @@ export function BranchesPanel({ role }: { role: string }) {
         </div>
         {errors.length > 0 && <p className="text-[11px] font-bold text-[#d97706]">{errors[0]}</p>}
         {drafts.length > 0 && (
-          <div className="space-y-1.5">
-            {drafts.map(d => (
-              <div key={d.id} className="flex items-center gap-2 rounded-2xl border bg-card p-3 text-xs">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-black">{d.productLabel} × {d.quantity}</div>
-                  <div className="text-muted-foreground">{branchName(d.fromBranchId)} ← {branchName(d.toBranchId)} · {new Date(d.createdAt).toLocaleString('ar-EG')} · مسودة لم تُنفذ على المخزون</div>
-                </div>
-                <Button variant="ghost" size="icon" aria-label="حذف المسودة" onClick={() => { const next = drafts.filter(x => x.id !== d.id); setDrafts(next); writeJson(SELLABLE_KEYS.transferDrafts, next) }}>
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
-            ))}
+          <div className="overflow-x-auto rounded-2xl border">
+            <table className="kayan-tech-table">
+              <thead><tr><th>الصنف</th><th>الكمية</th><th>من ← إلى</th><th className="kt-hide-sm">التاريخ</th><th>الحالة</th><th /></tr></thead>
+              <tbody>
+                {drafts.map(d => (
+                  <tr key={d.id}>
+                    <td className="font-black">{d.productLabel}</td>
+                    <td className="kt-num">{d.quantity}</td>
+                    <td>{branchName(d.fromBranchId)} ← {branchName(d.toBranchId)}</td>
+                    <td className="kt-hide-sm text-muted-foreground">{new Date(d.createdAt).toLocaleString('ar-EG')}</td>
+                    <td>مسودة لم تُنفذ على المخزون</td>
+                    <td><Button variant="ghost" size="icon" aria-label="حذف المسودة" onClick={() => { const next = drafts.filter(x => x.id !== d.id); setDrafts(next); writeJson(SELLABLE_KEYS.transferDrafts, next) }}><Trash2 className="size-4" /></Button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </PanelCard>
@@ -287,7 +287,7 @@ export function BranchesPanel({ role }: { role: string }) {
         badge={<StateBadge state={summary.data ? 'ready' : 'unknown'} label={summary.data ? 'من السيرفر — كل الفروع' : 'فرعك الحالي فقط'} />}
       >
         <div className="overflow-x-auto rounded-2xl border">
-          <table className="w-full min-w-[560px] text-sm">
+          <table className="kayan-tech-table min-w-[560px]">
             <thead>
               <tr className="border-b bg-muted/40 text-xs text-muted-foreground">
                 <th className="p-3 text-start font-bold">الفرع</th>

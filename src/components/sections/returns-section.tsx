@@ -197,13 +197,34 @@ export function ReturnsSection() {
         <CardHeader><CardTitle className="text-base">المرتجعات ({returnsData?.total ?? filteredReturns.length})</CardTitle></CardHeader>
         <CardContent className="p-3 sm:p-6">
           {isLoading ? <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-14 w-full" />)}</div> : filteredReturns.length === 0 ? <EmptyState title="لا توجد مرتجعات" description="ابدأ من زر مرتجع جديد واختر الفاتورة" icon={RotateCcw} /> : (
-            <>
-              <div className="space-y-2 md:hidden">{filteredReturns.map((r) => <button key={r.id} className="w-full rounded-xl border p-3 text-right active:bg-accent" onClick={() => setViewing(r)}>
-                <div className="flex items-start justify-between gap-3"><div><div className="font-mono text-sm font-semibold">{r.returnNo}</div><div className="mt-1 text-xs text-muted-foreground">فاتورة {r.sale?.invoiceNo || '—'} · {r.customer?.name || 'عميل نقدي'}</div></div><Badge>{formatEGP(r.total)} ج.م</Badge></div>
-                <div className="mt-2 flex justify-between text-[11px] text-muted-foreground"><span>{formatDateTime(r.date)}</span><span>{r.reason || 'بدون سبب'}</span></div>
-              </button>)}</div>
-              <div className="hidden md:block max-h-[60vh] overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>رقم المرتجع</TableHead><TableHead>الفاتورة</TableHead><TableHead>العميل</TableHead><TableHead>التاريخ</TableHead><TableHead className="text-center">الإجمالي</TableHead><TableHead>السبب</TableHead><TableHead /></TableRow></TableHeader><TableBody>{filteredReturns.map((r) => <TableRow key={r.id}><TableCell className="font-mono text-xs">{r.returnNo}</TableCell><TableCell className="font-mono text-xs">{r.sale?.invoiceNo || '—'}</TableCell><TableCell className="text-xs">{r.customer?.name || 'عميل نقدي'}</TableCell><TableCell className="text-xs">{formatDateTime(r.date)}</TableCell><TableCell className="text-center font-semibold">{formatEGP(r.total)} ج.م</TableCell><TableCell className="text-xs">{r.reason || '—'}</TableCell><TableCell className="text-center"><Button variant="ghost" size="icon" className="size-10" aria-label={`عرض المرتجع ${r.returnNo}`} onClick={() => setViewing(r)}><Eye className="size-4" /></Button></TableCell></TableRow>)}</TableBody></Table></div>
-            </>
+            <div className="max-h-[60vh] overflow-auto rounded-md border">
+              <Table className="kayan-tech-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>رقم المرتجع</TableHead>
+                    <TableHead>الفاتورة</TableHead>
+                    <TableHead>العميل</TableHead>
+                    <TableHead className="kt-hide-sm">التاريخ</TableHead>
+                    <TableHead>القيمة</TableHead>
+                    <TableHead className="kt-hide-md">السبب</TableHead>
+                    <TableHead>عرض</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredReturns.map((r) => (
+                    <TableRow key={r.id} className="cursor-pointer" onClick={() => setViewing(r)}>
+                      <TableCell className="kt-num font-mono font-bold">{r.returnNo}</TableCell>
+                      <TableCell className="kt-num font-mono">{r.sale?.invoiceNo || '—'}</TableCell>
+                      <TableCell className="whitespace-normal break-words">{r.customer?.name || 'عميل نقدي'}</TableCell>
+                      <TableCell className="kt-hide-sm kt-num whitespace-normal leading-tight">{formatDateTime(r.date)}</TableCell>
+                      <TableCell className="kt-num font-black"><Badge>{formatEGP(r.total)} ج.م</Badge></TableCell>
+                      <TableCell className="kt-hide-md whitespace-normal break-words">{r.reason || 'بدون سبب'}</TableCell>
+                      <TableCell><Button variant="ghost" size="icon" className="size-10" aria-label={`عرض المرتجع ${r.returnNo}`} onClick={() => setViewing(r)}><Eye className="size-4" /></Button></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
           <LoadMore loaded={returns.length} total={returnsData?.total ?? returns.length} hasMore={Boolean(returnsData?.hasMore)} loading={returnsFetching} onLoadMore={() => setReturnsPage(p => p + 1)} />
         </CardContent>
@@ -214,16 +235,41 @@ export function ReturnsSection() {
           <DialogHeader className="shrink-0 border-b px-4 py-4 text-right sm:px-6"><DialogTitle>مرتجع بيع جديد</DialogTitle><DialogDescription>ابحث عن الفاتورة ثم حدد الأصناف والكميات المتاحة للإرجاع.</DialogDescription></DialogHeader>
           {!selectedSale ? <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-6">
             <div className="mb-3 rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">يمكنك البحث برقم الفاتورة أو اسم العميل. يتم تحميل تفاصيل الفاتورة قبل اختيار الكميات لضمان عرض المتبقي الحقيقي.</div>
-            {filteredSales.length === 0 ? <EmptyState title="لا توجد فواتير" description="جرّب تغيير البحث" icon={Search} /> : <div className="space-y-2">{filteredSales.map((s) => <button key={s.id} disabled={loadingSale} onClick={() => openNewReturn(s)} className="flex min-h-16 w-full items-center justify-between gap-3 rounded-xl border p-3 text-right transition active:scale-[.99] disabled:opacity-50 hover:bg-accent"><div className="min-w-0"><div className="font-mono text-sm font-semibold">{s.invoiceNo}</div><div className="mt-1 truncate text-xs text-muted-foreground">{s.customer?.name || 'عميل نقدي'} · {formatDateTime(s.date)}</div></div><div className="flex shrink-0 items-center gap-2"><span className="font-semibold text-sm">{formatEGP(s.total)} ج.م</span><ArrowRight className="size-4" /></div></button>)}</div>}
+            {filteredSales.length === 0 ? <EmptyState title="لا توجد فواتير" description="جرّب تغيير البحث" icon={Search} /> : <div className="overflow-x-auto rounded-md border"><Table className="kayan-tech-table"><TableHeader><TableRow><TableHead>رقم الفاتورة</TableHead><TableHead>العميل</TableHead><TableHead className="kt-hide-sm">التاريخ</TableHead><TableHead>الإجمالي</TableHead><TableHead /></TableRow></TableHeader><TableBody>{filteredSales.map((s) => <TableRow key={s.id} className={loadingSale ? 'opacity-50' : 'cursor-pointer'} onClick={() => { if (!loadingSale) openNewReturn(s) }}><TableCell className="kt-num font-mono font-bold">{s.invoiceNo}</TableCell><TableCell className="whitespace-normal break-words">{s.customer?.name || 'عميل نقدي'}</TableCell><TableCell className="kt-hide-sm kt-num whitespace-normal leading-tight">{formatDateTime(s.date)}</TableCell><TableCell className="kt-num font-black">{formatEGP(s.total)} ج.م</TableCell><TableCell><ArrowRight className="size-4" /></TableCell></TableRow>)}</TableBody></Table></div>}
             <LoadMore loaded={sales.length} total={salesData?.total ?? sales.length} hasMore={Boolean(salesData?.hasMore)} loading={salesFetching} onLoadMore={() => setSalesPage(p => p + 1)} label="تحميل فواتير أقدم" />
           </div> : <>
             <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-6">
               <button className="mb-3 flex min-h-11 items-center gap-2 text-sm font-medium text-muted-foreground" onClick={() => setSelectedSale(null)}><ArrowRight className="size-4" /> اختيار فاتورة أخرى</button>
               <div className="rounded-xl border bg-muted/20 p-3"><div className="flex flex-wrap items-center gap-2 text-sm"><span className="font-mono font-semibold">{selectedSale.invoiceNo}</span><span>·</span><span>{selectedSale.customer?.name || 'عميل نقدي'}</span><span className="font-bold">{formatEGP(selectedSale.total)} ج.م</span></div></div>
 
-              <div className="mt-3 space-y-2 md:hidden">{(selectedSale.items || []).map((it) => { const remaining = remainingByItem.get(it.id) ?? Number(it.quantity || 0); const ret = returnItems.find((r) => r.saleItemId === it.id); const qty = ret?.quantity || 0; return <div key={it.id} className="rounded-xl border p-3"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="font-medium">{it.variant.product.name}</div><div className="mt-1 text-xs text-muted-foreground">{it.variant.size || 'بدون مقاس'} · {it.variant.color || 'بدون لون'} · <span className="font-mono">{it.variant.sku}</span></div></div><div className="text-left text-sm font-semibold">{formatEGP(it.unitPrice)} ج.م</div></div><div className="mt-3 grid grid-cols-3 items-end gap-2"><div><div className="text-[11px] text-muted-foreground">مباعة</div><div className="font-semibold">{it.quantity}</div></div><div><div className="text-[11px] text-muted-foreground">متبقي للإرجاع</div><div className="font-semibold">{remaining}</div></div><div><Label className="text-[11px]">المرتجع</Label><button type="button" disabled={remaining === 0} onClick={() => openNumericPad({ value: String(qty), title: `كمية مرتجع ${it.variant.product.name}`, min: 0, max: remaining, onCommit: v => { const next = Math.min(remaining, Math.max(0, Math.floor(Number(v) || 0))); setReturnItems(items => items.map(r => r.saleItemId === it.id ? { ...r, quantity: next } : r)) } })} className="mt-1 flex h-11 w-full items-center justify-center rounded-xl border font-semibold disabled:opacity-40">{qty}</button></div></div></div> })}</div>
-              <div className="mt-3 hidden md:block rounded-md border"><Table><TableHeader><TableRow><TableHead>المنتج</TableHead><TableHead>SKU</TableHead><TableHead className="text-center">مباعة</TableHead><TableHead className="text-center">متبقي</TableHead><TableHead className="text-center">المرتجع</TableHead><TableHead className="text-center">السعر</TableHead></TableRow></TableHeader><TableBody>{(selectedSale.items || []).map((it) => { const remaining = remainingByItem.get(it.id) ?? Number(it.quantity || 0); const ret = returnItems.find((r) => r.saleItemId === it.id); return <TableRow key={it.id}><TableCell className="text-xs">{it.variant.product.name} ({it.variant.size || '—'} / {it.variant.color || '—'})</TableCell><TableCell className="font-mono text-xs">{it.variant.sku}</TableCell><TableCell className="text-center">{it.quantity}</TableCell><TableCell className="text-center font-semibold">{remaining}</TableCell><TableCell><button type="button" disabled={remaining === 0} onClick={() => openNumericPad({ value: String(ret?.quantity || 0), title: `كمية مرتجع ${it.variant.product.name}`, min: 0, max: remaining, onCommit: v => { const next = Math.min(remaining, Math.max(0, Math.floor(Number(v) || 0))); setReturnItems(items => items.map(r => r.saleItemId === it.id ? { ...r, quantity: next } : r)) } })} className="mx-auto flex h-10 w-20 items-center justify-center rounded-xl border text-center font-semibold disabled:opacity-40">{ret?.quantity || 0}</button></TableCell><TableCell className="text-center">{formatEGP(it.unitPrice)}</TableCell></TableRow> })}</TableBody></Table></div>
-
+              <div className="mt-3 overflow-x-auto rounded-md border">
+                <Table className="kayan-tech-table">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>المنتج</TableHead>
+                      <TableHead>المقاس واللون</TableHead>
+                      <TableHead className="kt-hide-sm">SKU</TableHead>
+                      <TableHead className="kt-hide-sm">مباعة</TableHead>
+                      <TableHead>متبقي</TableHead>
+                      <TableHead>المرتجع</TableHead>
+                      <TableHead>السعر</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(selectedSale.items || []).map((it) => { const remaining = remainingByItem.get(it.id) ?? Number(it.quantity || 0); const ret = returnItems.find((r) => r.saleItemId === it.id); const qty = ret?.quantity || 0; return (
+                      <TableRow key={it.id}>
+                        <TableCell className="whitespace-normal break-words font-medium">{it.variant.product.name}</TableCell>
+                        <TableCell className="whitespace-normal">{it.variant.size || 'بدون مقاس'} · {it.variant.color || 'بدون لون'}</TableCell>
+                        <TableCell className="kt-hide-sm font-mono">{it.variant.sku}</TableCell>
+                        <TableCell className="kt-hide-sm kt-num">{it.quantity}</TableCell>
+                        <TableCell className="kt-num font-black">{remaining}</TableCell>
+                        <TableCell><button type="button" disabled={remaining === 0} onClick={() => openNumericPad({ value: String(qty), title: `كمية مرتجع ${it.variant.product.name}`, min: 0, max: remaining, onCommit: v => { const next = Math.min(remaining, Math.max(0, Math.floor(Number(v) || 0))); setReturnItems(items => items.map(r => r.saleItemId === it.id ? { ...r, quantity: next } : r)) } })} className="flex h-11 w-16 items-center justify-center rounded-xl border font-semibold disabled:opacity-40 sm:w-20">{qty}</button></TableCell>
+                        <TableCell className="kt-num font-semibold">{formatEGP(it.unitPrice)} ج.م</TableCell>
+                      </TableRow>
+                    ) })}
+                  </TableBody>
+                </Table>
+              </div>
               <div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="space-y-1.5"><Label htmlFor="reason">سبب المرتجع <span className="text-muted-foreground">(اختياري)</span></Label><Input id="reason" className="h-11" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="مقاس غير مناسب، عيب، تبديل..." /></div><div className="space-y-1.5"><Label>طريقة الرد — زي ما العميل دفع بالظبط</Label><div className="flex min-h-11 flex-wrap items-center gap-1.5 rounded-xl border bg-muted/30 px-3 py-2">{priced ? priced.portions.map((portion) => <Badge key={portion.method} variant="secondary">{REFUND_LABEL[portion.method]}: {formatEGP(portion.amount)} ج.م</Badge>) : <span className="text-xs text-muted-foreground">حدد كمية المرتجع عشان يظهر الرد</span>}</div>{selectedSale.discount ? <div className="text-[11px] text-muted-foreground">المبلغ صافي بعد نصيب الأصناف من خصم الفاتورة ({formatEGP(selectedSale.discount)} ج.م)</div> : null}</div></div>
               {needsManager && <div className="mt-3 grid gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 sm:grid-cols-2"><div className="space-y-1.5"><Label>موافقة المدير — المرتجع أكبر من 200</Label><Input className="h-11" value={managerUsername} onChange={(e) => setManagerUsername(e.target.value)} placeholder="اسم مستخدم المدير" /></div><div className="space-y-1.5"><Label>PIN المدير</Label><button type="button" className="flex h-11 w-full items-center justify-center rounded-xl border bg-background font-black" onClick={() => openNumericPad({ value: managerPin, title: 'PIN المدير', maxLength: 6, password: true, onCommit: setManagerPin })}>{managerPin ? '•'.repeat(managerPin.length) : 'أدخل PIN المدير'}</button></div></div>}
             </div>
@@ -232,7 +278,7 @@ export function ReturnsSection() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!viewing} onOpenChange={(o) => !o && setViewing(null)}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[600px]">{viewing && <><DialogHeader><DialogTitle>تفاصيل المرتجع {viewing.returnNo}</DialogTitle><DialogDescription>الفاتورة: {viewing.sale?.invoiceNo || '—'} · {formatDateTime(viewing.date)}</DialogDescription></DialogHeader><div className="space-y-2">{(Array.isArray(viewing.items) ? viewing.items : []).map((it) => <div key={it.id} className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm"><div><div className="font-medium">{it.variant.product.name}</div><div className="font-mono text-xs text-muted-foreground">{it.variant.sku}</div></div><div className="text-left"><div>{it.quantity} × {formatEGP(it.unitPrice)}</div><div className="font-semibold">{formatEGP(it.total)} ج.م</div></div></div>)}</div><div className="rounded-xl border bg-muted/30 p-4"><div className="flex justify-between font-bold"><span>إجمالي المرتجع</span><span>{formatEGP(viewing.total)} ج.م</span></div>{viewing.reason && <div className="mt-2 text-xs text-muted-foreground">السبب: {viewing.reason}</div>}<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="size-4" /> تم تسجيل العملية</div></div></>}</DialogContent></Dialog>
+      <Dialog open={!!viewing} onOpenChange={(o) => !o && setViewing(null)}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[600px]">{viewing && <><DialogHeader><DialogTitle>تفاصيل المرتجع {viewing.returnNo}</DialogTitle><DialogDescription>الفاتورة: {viewing.sale?.invoiceNo || '—'} · {formatDateTime(viewing.date)}</DialogDescription></DialogHeader><div className="overflow-x-auto rounded-md border"><Table className="kayan-tech-table"><TableHeader><TableRow><TableHead>المنتج</TableHead><TableHead className="kt-hide-sm">SKU</TableHead><TableHead>الكمية</TableHead><TableHead>السعر</TableHead><TableHead>الإجمالي</TableHead></TableRow></TableHeader><TableBody>{(Array.isArray(viewing.items) ? viewing.items : []).map((it) => <TableRow key={it.id}><TableCell className="whitespace-normal break-words font-medium">{it.variant.product.name}</TableCell><TableCell className="kt-hide-sm font-mono">{it.variant.sku}</TableCell><TableCell className="kt-num">{it.quantity}</TableCell><TableCell className="kt-num">{formatEGP(it.unitPrice)}</TableCell><TableCell className="kt-num font-black">{formatEGP(it.total)} ج.م</TableCell></TableRow>)}</TableBody></Table></div><div className="rounded-xl border bg-muted/30 p-4"><div className="flex justify-between font-bold"><span>إجمالي المرتجع</span><span>{formatEGP(viewing.total)} ج.م</span></div>{viewing.reason && <div className="mt-2 text-xs text-muted-foreground">السبب: {viewing.reason}</div>}<div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 className="size-4" /> تم تسجيل العملية</div></div></>}</DialogContent></Dialog>
     </div>
   )
 }

@@ -379,12 +379,12 @@ export function UsersSection() {
               جارٍ التحميل...
             </p>
           ) : (
-            <Table>
+            <Table className="kayan-tech-table">
 
               <TableHeader>
                 <TableRow>
                   <TableHead>الاسم</TableHead>
-                  <TableHead className="hidden sm:table-cell">اسم المستخدم</TableHead>
+                  <TableHead className="kt-hide-sm">اسم المستخدم</TableHead>
                   <TableHead>الصلاحية</TableHead>
                   <TableHead>الحالة</TableHead>
                   <TableHead className="text-left">
@@ -405,7 +405,7 @@ export function UsersSection() {
                     {/* username */}
                     <TableCell
                       dir="ltr"
-                      className="hidden text-muted-foreground sm:table-cell"
+                      className="kt-hide-sm text-muted-foreground"
                     >
                       {u.username}
                     </TableCell>

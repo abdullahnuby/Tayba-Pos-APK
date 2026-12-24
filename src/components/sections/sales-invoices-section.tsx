@@ -14,7 +14,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import {
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+  Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table'
 import { Printer, Receipt, RefreshCw, Pencil, Trash2, Search, Plus, Minus, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -217,51 +217,60 @@ export function SalesInvoicesSection() {
           ) : items.length === 0 ? (
             <div className="p-8 text-center text-muted-foreground">لا توجد فواتير في هذه الفترة</div>
           ) : (
-            <>
-            <div className="space-y-2 p-3 sm:hidden">
-              {items.map(row => (
-                <button key={row.id} type="button" onClick={() => openInvoice(row.id)}
-                  className="w-full rounded-2xl border bg-card p-3 text-start shadow-sm">
-                  <span className="flex items-center justify-between gap-2">
-                    <b className="tabular-nums">فاتورة {row.invoiceNo}</b>
-                    <Badge variant={saleStatusBadgeVariant(row.status)}>{saleStatusLabel(row.status)}</Badge>
-                  </span>
-                  <span className="mt-1 block text-xs font-bold text-muted-foreground">
-                    {formatDateTime(row.date)} · {row.customer?.name || 'عميل نقدي'} · {paymentMethodLabel(row.paymentMethod)}
-                  </span>
-                  <span className="mt-1.5 block text-base font-black tabular-nums">{money(row.total)}</span>
-                </button>
-              ))}
-            </div>
-            <div className="kayan-scroll-x hidden overflow-x-auto sm:block">
-              <Table>
+            <div className="kayan-scroll-x overflow-x-auto">
+              <Table className="kayan-tech-table">
                 <TableHeader>
                   <TableRow>
                     <TableHead>رقم الفاتورة</TableHead>
-                    <TableHead>التاريخ</TableHead>
+                    <TableHead>التاريخ والوقت</TableHead>
                     <TableHead>العميل</TableHead>
-                    <TableHead>الكاشير</TableHead>
-                    <TableHead>الدفع</TableHead>
+                    <TableHead className="kt-hide-md">الأصناف</TableHead>
+                    <TableHead className="kt-hide-md">قبل الخصم</TableHead>
+                    <TableHead className="kt-hide-sm">الخصم</TableHead>
                     <TableHead>الإجمالي</TableHead>
+                    <TableHead className="kt-hide-sm">المدفوع</TableHead>
+                    <TableHead>المتبقي</TableHead>
+                    <TableHead className="kt-hide-sm">الدفع</TableHead>
+                    <TableHead className="kt-hide-md">الكاشير</TableHead>
                     <TableHead>الحالة</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {items.map(row => (
                     <TableRow key={row.id} className="cursor-pointer" onClick={() => openInvoice(row.id)}>
-                      <TableCell className="font-bold tabular-nums">{row.invoiceNo}</TableCell>
-                      <TableCell>{formatDateTime(row.date)}</TableCell>
-                      <TableCell>{row.customer?.name || 'عميل نقدي'}</TableCell>
-                      <TableCell>{row.user?.name || '—'}</TableCell>
-                      <TableCell>{paymentMethodLabel(row.paymentMethod)}</TableCell>
-                      <TableCell className="font-bold">{money(row.total)}</TableCell>
+                      <TableCell className="kt-num break-all font-bold">{row.invoiceNo}</TableCell>
+                      <TableCell className="kt-num whitespace-normal leading-tight">{formatDateTime(row.date)}</TableCell>
+                      <TableCell className="whitespace-normal break-words">{row.customer?.name || 'عميل نقدي'}</TableCell>
+                      <TableCell className="kt-hide-md kt-num">{row.itemsCount}</TableCell>
+                      <TableCell className="kt-hide-md kt-num">{money(Number(row.total || 0) + Number(row.discount || 0))}</TableCell>
+                      <TableCell className="kt-hide-sm kt-num">{money(row.discount)}</TableCell>
+                      <TableCell className="kt-num font-black">{money(row.total)}</TableCell>
+                      <TableCell className="kt-hide-sm kt-num">{money(row.paid)}</TableCell>
+                      <TableCell className={`kt-num ${Number(row.total || 0) - Number(row.paid || 0) > 0 ? 'font-black text-destructive' : 'text-muted-foreground'}`}>{money(Number(row.total || 0) - Number(row.paid || 0))}</TableCell>
+                      <TableCell className="kt-hide-sm whitespace-normal">{paymentMethodLabel(row.paymentMethod)}</TableCell>
+                      <TableCell className="kt-hide-md whitespace-normal">{row.user?.name || '—'}</TableCell>
                       <TableCell><Badge variant={saleStatusBadgeVariant(row.status)}>{saleStatusLabel(row.status)}</Badge></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
+                <TableFooter>
+                  <TableRow>
+                    <TableCell className="whitespace-normal">إجمالي الفترة</TableCell>
+                    <TableCell />
+                    <TableCell className="kt-num whitespace-normal">{totals.count} فاتورة</TableCell>
+                    <TableCell className="kt-hide-md kt-num">{items.reduce((sum, r) => sum + Number(r.itemsCount || 0), 0)}</TableCell>
+                    <TableCell className="kt-hide-md kt-num">{money(totals.totalSales + totals.totalDiscount)}</TableCell>
+                    <TableCell className="kt-hide-sm kt-num">{money(totals.totalDiscount)}</TableCell>
+                    <TableCell className="kt-num">{money(totals.totalSales)}</TableCell>
+                    <TableCell className="kt-hide-sm kt-num">{money(items.reduce((sum, r) => sum + Number(r.paid || 0), 0))}</TableCell>
+                    <TableCell className="kt-num">{money(items.reduce((sum, r) => sum + (Number(r.total || 0) - Number(r.paid || 0)), 0))}</TableCell>
+                    <TableCell className="kt-hide-sm" />
+                    <TableCell className="kt-hide-md" />
+                    <TableCell />
+                  </TableRow>
+                </TableFooter>
               </Table>
             </div>
-            </>
           )}
         </CardContent>
       </Card>
@@ -280,13 +289,32 @@ export function SalesInvoicesSection() {
               <div className="flex min-w-0 items-center justify-between gap-3 rounded-xl border p-3 text-sm">
                 <span className="shrink-0">العميل</span><b className="min-w-0 break-words text-end">{d.customer?.name || 'عميل نقدي'}</b>
               </div>
-              <div className="space-y-1.5">
-                {(Array.isArray(d.items)?d.items:[]).map(it => (
-                  <div key={it.id} className="flex min-w-0 items-center justify-between gap-3 rounded-xl border p-2.5 text-sm">
-                    <div className="min-w-0"><b className="break-words">{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} {it.warehouseName ? ` · مخزن ${it.warehouseName}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
-                    <b className="shrink-0">{money(it.total)}</b>
-                  </div>
-                ))}
+              <div className="kayan-scroll-x overflow-x-auto rounded-xl border">
+                <Table className="kayan-tech-table">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>الصنف</TableHead>
+                      <TableHead>المخزن</TableHead>
+                      <TableHead>الكمية</TableHead>
+                      <TableHead>السعر</TableHead>
+                      <TableHead>الإجمالي</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(Array.isArray(d.items)?d.items:[]).map(it => (
+                      <TableRow key={it.id}>
+                        <TableCell className="whitespace-normal">
+                          <b className="break-words">{it.product_name || it.variant?.product?.name || 'صنف'}</b>
+                          <div className="text-[11px] text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${it.variant.size}` : ''}{it.variant?.color ? ` · ${it.variant.color}` : ''}</div>
+                        </TableCell>
+                        <TableCell className="whitespace-normal">{it.warehouseName || '—'}</TableCell>
+                        <TableCell className="kt-num">{it.quantity}</TableCell>
+                        <TableCell className="kt-num">{money(it.unitPrice)}</TableCell>
+                        <TableCell className="kt-num font-black">{money(it.total)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
               </div>
               <Separator />
               <div className="space-y-1 text-sm">
@@ -323,19 +351,36 @@ export function SalesInvoicesSection() {
                 <Label className="text-xs">تاريخ الفاتورة</Label>
                 <Input type="date" value={editDate} onChange={e => setEditDate(e.target.value)} className="mt-1 h-10" />
               </div>
-              <div className="space-y-1.5">
-                {editItems.map((it, idx) => (
-                  <div key={it.variantId + idx} className="min-w-0 rounded-xl border p-2.5 text-sm">
-                    <div className="flex min-w-0 items-center justify-between gap-2"><b className="min-w-0 break-words">{it.name}</b><span className="shrink-0 text-xs text-muted-foreground">{it.sku}</span></div>
-                    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-                      <Button type="button" size="icon" variant="outline" className="size-10" aria-label="إنقاص الكمية" onClick={() => updateItemQty(idx, -1)}><Minus className="size-3" /></Button>
-                      <button type="button" className="flex h-10 min-w-12 items-center justify-center rounded-md border border-primary/40 bg-primary/10 px-2 font-black tabular-nums text-primary active:scale-95" aria-label={`تعديل كمية ${it.name}`} title="اضغط لإدخال الكمية" onClick={() => openNumericPad({ value: String(it.quantity), title: `كمية ${it.name}`, min: 1, onCommit: v => { const q = Math.max(1, Math.floor(Number(v) || 1)); setEditItems(prev => prev.map((x, i) => i === idx ? { ...x, quantity: q } : x)) } })}>{it.quantity}</button>
-                      <Button type="button" size="icon" variant="outline" className="size-10" aria-label="زيادة الكمية" onClick={() => updateItemQty(idx, 1)}><Plus className="size-3" /></Button>
-                      <Input type="number" value={it.price} onChange={e => updateItemPrice(idx, e.target.value)} className="h-9 min-w-0 flex-1" />
-                      <span className="shrink-0 text-left font-bold">{money(it.quantity * it.price)}</span>
-                    </div>
-                  </div>
-                ))}
+              <div className="kayan-scroll-x overflow-x-auto rounded-xl border">
+                <Table className="kayan-tech-table">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>الصنف</TableHead>
+                      <TableHead>الكمية</TableHead>
+                      <TableHead>السعر</TableHead>
+                      <TableHead>الإجمالي</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {editItems.map((it, idx) => (
+                      <TableRow key={it.variantId + idx}>
+                        <TableCell className="whitespace-normal">
+                          <b className="break-words">{it.name}</b>
+                          <div className="text-[11px] text-muted-foreground">{it.sku}</div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-1">
+                            <Button type="button" size="icon" variant="outline" className="size-9 shrink-0" aria-label="إنقاص الكمية" onClick={() => updateItemQty(idx, -1)}><Minus className="size-3" /></Button>
+                            <button type="button" className="flex h-9 min-w-11 items-center justify-center rounded-md border border-primary/40 bg-primary/10 px-2 font-black tabular-nums text-primary active:scale-95" aria-label={`تعديل كمية ${it.name}`} title="اضغط لإدخال الكمية" onClick={() => openNumericPad({ value: String(it.quantity), title: `كمية ${it.name}`, min: 1, onCommit: v => { const q = Math.max(1, Math.floor(Number(v) || 1)); setEditItems(prev => prev.map((x, i) => i === idx ? { ...x, quantity: q } : x)) } })}>{it.quantity}</button>
+                            <Button type="button" size="icon" variant="outline" className="size-9 shrink-0" aria-label="زيادة الكمية" onClick={() => updateItemQty(idx, 1)}><Plus className="size-3" /></Button>
+                          </div>
+                        </TableCell>
+                        <TableCell><Input type="number" value={it.price} onChange={e => updateItemPrice(idx, e.target.value)} className="h-9 w-24 min-w-0" /></TableCell>
+                        <TableCell className="kt-num font-black">{money(it.quantity * it.price)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
               </div>
               <div>
                 <Label className="text-xs">الخصم</Label>

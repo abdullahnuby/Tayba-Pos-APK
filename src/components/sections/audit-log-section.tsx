@@ -59,15 +59,15 @@ export function AuditLogSection() {
             <EmptyState title="لا توجد عمليات مسجلة" icon={FileClock} />
           ) : (
             <div className="max-h-[70vh] overflow-auto rounded-md border table-sticky">
-              <Table>
+              <Table className="kayan-tech-table">
                 <TableHeader>
                   <TableRow>
                     <TableHead>التاريخ</TableHead>
                     <TableHead>المستخدم</TableHead>
                     <TableHead>الإجراء</TableHead>
-                    <TableHead>الكيان</TableHead>
-                    <TableHead>المعرّف</TableHead>
-                    <TableHead>التفاصيل</TableHead>
+                    <TableHead className="kt-hide-sm">الكيان</TableHead>
+                    <TableHead className="kt-hide-sm">المعرّف</TableHead>
+                    <TableHead className="kt-hide-md">التفاصيل</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -83,16 +83,16 @@ export function AuditLogSection() {
                     }
                     return (
                       <TableRow key={l.id}>
-                        <TableCell className="text-xs">{formatDateTime(l.createdAt)}</TableCell>
+                        <TableCell className="kt-num text-xs">{formatDateTime(l.createdAt)}</TableCell>
                         <TableCell className="text-xs">{l.user?.name || '—'}</TableCell>
                         <TableCell>
                           <Badge variant="outline" className="text-xs">
                             {ACTION_LABELS[l.action] || l.action}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-xs">{ENTITY_LABELS[l.entity] || l.entity}</TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">{l.entityId?.slice(-8) || '—'}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{details}</TableCell>
+                        <TableCell className="kt-hide-sm text-xs">{ENTITY_LABELS[l.entity] || l.entity}</TableCell>
+                        <TableCell className="kt-hide-sm font-mono text-xs text-muted-foreground">{l.entityId?.slice(-8) || '—'}</TableCell>
+                        <TableCell className="kt-hide-md text-xs text-muted-foreground">{details}</TableCell>
                       </TableRow>
                     )
                   })}

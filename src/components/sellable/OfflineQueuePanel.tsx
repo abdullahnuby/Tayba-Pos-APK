@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { CloudOff, RefreshCw, ShoppingBasket, Trash2, Wifi } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -243,39 +243,55 @@ export function OfflineQueuePanel() {
       {active.length > 0 && (
         <div className="space-y-2">
           <div className="text-sm font-black">طابور الفواتير ({active.length})</div>
-          {active.map(sale => (
-            <div key={sale.idempotencyKey} className={`rounded-2xl border p-3 text-xs ${sale.status === 'conflict' ? 'border-[#ffd9a0] bg-[#fff1d6]/60' : 'bg-card'}`}>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-black">{sale.payload.total.toLocaleString('ar-EG')} ج</span>
-                <span className="rounded-full bg-[#eef3fb] px-2 py-0.5 font-black text-[#0b2a5b]">{STATUS_LABEL[sale.status]}</span>
-                <span className="text-muted-foreground">{new Date(sale.payload.createdAt).toLocaleString('ar-EG')} · محاولات {sale.attempts}</span>
-                <span className="font-mono text-[10px] text-muted-foreground" dir="ltr">{sale.idempotencyKey.slice(0, 20)}…</span>
-                {sale.status === 'failed' && (
-                  <Button variant="outline" size="sm" className="ms-auto h-9 rounded-lg text-[11px]" onClick={() => { saleQueue.requeue(sale.idempotencyKey); refresh(); if (navigator.onLine) void sync() }}>
-                    إعادة للطابور
-                  </Button>
-                )}
-              </div>
-              <p className="mt-1 text-muted-foreground">{sale.payload.items.length} سطر · دفع {sale.payload.paymentMethod}{sale.lastError ? ` · آخر خطأ: ${sale.lastError}` : ''}</p>
-              {sale.status === 'conflict' && (
-                <div className="mt-2 space-y-2">
-                  {sale.conflicts.map((c, i) => (
-                    <p key={i} className="font-bold text-[#92400e]">
-                      {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason === 'unknown_variant' ? 'صنف اتحذف أو مش موجود على السيرفر' : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
-                    </p>
-                  ))}
-                  <div className="flex flex-wrap gap-1.5">
-                    {CONFLICT_ACTIONS.map(a => (
-                      <Button key={a.strategy} variant="outline" size="sm" className="h-10 rounded-xl text-[11px]" title={a.hint} onClick={() => resolve(sale, a.strategy)}>
-                        {a.label}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {sale.resolutions.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">حلول مسجلة: {sale.resolutions.map(r => r.strategy).join('، ')}</p>}
-            </div>
-          ))}
+          <div className="overflow-x-auto rounded-2xl border">
+            <table className="kayan-tech-table">
+              <thead><tr><th>الإجمالي</th><th>الحالة</th><th className="kt-hide-sm">الوقت</th><th className="kt-hide-md">المفتاح</th><th>البنود</th><th className="kt-hide-sm">الدفع</th><th>المحاولات</th><th /></tr></thead>
+              <tbody>
+                {active.map(sale => (
+                  <Fragment key={sale.idempotencyKey}>
+                    <tr className={sale.status === 'conflict' ? 'bg-[#fff1d6]/60' : ''}>
+                      <td className="kt-num font-black">{sale.payload.total.toLocaleString('ar-EG')} ج</td>
+                      <td><span className="rounded-full bg-[#eef3fb] px-2 py-0.5 text-[11px] font-black text-[#0b2a5b]">{STATUS_LABEL[sale.status]}</span></td>
+                      <td className="kt-hide-sm text-muted-foreground">{new Date(sale.payload.createdAt).toLocaleString('ar-EG')}</td>
+                      <td className="kt-hide-md font-mono text-[10px] text-muted-foreground" dir="ltr">{sale.idempotencyKey.slice(0, 20)}…</td>
+                      <td className="kt-num">{sale.payload.items.length} سطر</td>
+                      <td className="kt-hide-sm">{sale.payload.paymentMethod}</td>
+                      <td className="kt-num">{sale.attempts}</td>
+                      <td>{sale.status === 'failed' && (
+                        <Button variant="outline" size="sm" className="h-9 rounded-lg text-[11px]" onClick={() => { saleQueue.requeue(sale.idempotencyKey); refresh(); if (navigator.onLine) void sync() }}>
+                          إعادة للطابور
+                        </Button>
+                      )}</td>
+                    </tr>
+                    {(sale.lastError || sale.status === 'conflict' || sale.resolutions.length > 0) && (
+                      <tr key={sale.idempotencyKey + '-detail'} className={sale.status === 'conflict' ? 'bg-[#fff1d6]/60' : ''}>
+                        <td colSpan={8} className="text-xs">
+                          {sale.lastError && <p className="text-muted-foreground">آخر خطأ: {sale.lastError}</p>}
+                          {sale.status === 'conflict' && (
+                            <div className="mt-1 space-y-2">
+                              {sale.conflicts.map((c, i) => (
+                                <p key={i} className="font-bold text-[#92400e]">
+                                  {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason === 'unknown_variant' ? 'صنف اتحذف أو مش موجود على السيرفر' : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
+                                </p>
+                              ))}
+                              <div className="flex flex-wrap gap-1.5">
+                                {CONFLICT_ACTIONS.map(a => (
+                                  <Button key={a.strategy} variant="outline" size="sm" className="h-10 rounded-xl text-[11px]" title={a.hint} onClick={() => resolve(sale, a.strategy)}>
+                                    {a.label}
+                                  </Button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {sale.resolutions.length > 0 && <p className="mt-1 text-[11px] text-muted-foreground">حلول مسجلة: {sale.resolutions.map(r => r.strategy).join('، ')}</p>}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </PanelCard>

@@ -1,9 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Copy, ExternalLink, Globe, ImagePlus, PackageCheck, Phone, RefreshCw, ShoppingBag } from 'lucide-react'
+import { Check, ChevronDown, Copy, ExternalLink, Globe, ImagePlus, PackageCheck, Phone, RefreshCw, ShoppingBag } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LoadMore } from '@/components/load-more'
 import { Input } from '@/components/ui/input'
@@ -66,6 +66,7 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
   const [draft, setDraft] = useState<Record<string, string> | null>(null)
   const [imageEdit, setImageEdit] = useState<{ id: string; value: string } | null>(null)
   const [feeEdit, setFeeEdit] = useState<{ id: string; value: string } | null>(null)
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null)
 
   const store = useQuery({
     queryKey: ['online-store'],
@@ -366,25 +367,83 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
             </p>
           ) : (
             <div className="space-y-2">
-              {orders.data.items.map(order => (
-                <article key={order.id} className={cn('min-w-0 rounded-3xl border bg-card p-3', order.status === 'delivered' && 'border-[#86efac] bg-[#f0fdf4]')}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <b dir="ltr" className="text-sm">{order.orderNo}</b>
-                    <span className={cn('rounded-full px-2.5 py-1 text-[11px] font-black', STATUS_TONE[order.status])}>
-                      {ONLINE_ORDER_STATUS_LABELS[order.status]}
-                    </span>
-                    <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] font-black text-muted-foreground">
-                      {order.fulfillment === 'delivery' ? 'توصيل' : 'استلام من المحل'}
-                    </span>
-                    <span className="ms-auto shrink-0 whitespace-nowrap text-base font-black text-[#7c3aed]">{formatMoney(order.total)}</span>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-muted-foreground">
+              <div className="kayan-scroll-x overflow-x-auto rounded-2xl border">
+                <table className="kayan-tech-table">
+                  <thead>
+                    <tr>
+                      <th>رقم الطلب</th>
+                      <th>العميل</th>
+                      <th className="kt-hide-sm">التاريخ</th>
+                      <th className="kt-hide-sm">الأصناف</th>
+                      <th>الإجمالي</th>
+                      <th className="kt-hide-sm">التوصيل/الاستلام</th>
+                      <th>الحالة</th>
+                      <th>إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {orders.data.items.map(order => {
+                      const expanded = expandedOrderId === order.id
+                      return (
+                      <Fragment key={order.id}>
+                      <tr className="cursor-pointer" style={order.status === 'delivered' ? { background: '#f0fdf4' } : undefined}
+                        onClick={() => setExpandedOrderId(expanded ? null : order.id)}>
+                        <td className="kt-num font-black">
+                          <span className="inline-flex items-center gap-1">
+                            <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-180')} />
+                            <b dir="ltr">{order.orderNo}</b>
+                          </span>
+                        </td>
+                        <td className="whitespace-normal break-words font-bold">{order.customerName}</td>
+                        <td className="kt-hide-sm kt-num whitespace-normal leading-tight">{new Date(order.createdAt).toLocaleString('ar-EG', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+                        <td className="kt-hide-sm kt-num">{order.items.reduce((sum, item) => sum + item.quantity, 0)} قطعة</td>
+                        <td className="kt-num font-black text-[#7c3aed]">{formatMoney(order.total)}</td>
+                        <td className="kt-hide-sm">
+                          <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] font-black text-muted-foreground">
+                            {order.fulfillment === 'delivery' ? 'توصيل' : 'استلام من المحل'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={cn('inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-black', STATUS_TONE[order.status])}>
+                            {ONLINE_ORDER_STATUS_LABELS[order.status]}
+                          </span>
+                        </td>
+                        <td>
+                          {onlineOrderNextFor(order.status, order.fulfillment).length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5" onClick={e => e.stopPropagation()}>
+                              {onlineOrderNextFor(order.status, order.fulfillment).map(next => (
+                                <Button key={next} type="button" disabled={setOrderStatus.isPending}
+                                  variant={next === 'cancelled' || next === 'returned' ? 'outline' : 'default'}
+                                  className={cn('h-9 rounded-2xl text-xs font-black',
+                                    next !== 'cancelled' && next !== 'returned' && 'bg-[#7c3aed] text-white hover:bg-[#6d28d9]',
+                                    next === 'cancelled' && 'border-[#fecaca] text-[#dc2626]',
+                                    next === 'returned' && 'border-[#fde68a] text-[#b45309]')}
+                                  onClick={() => {
+                                    if (next === 'cancelled' && !window.confirm('إلغاء الطلب هيرجع المخزون مكانه. متأكد؟')) return
+                                    if (next === 'returned' && !window.confirm('تسجيل مرتجع: المخزون هيرجع، فاتورة البيع هتتلغي، والقيمة هتتخصم من الخزنة. متأكد؟')) return
+                                    setOrderStatus.mutate({ id: order.id, next })
+                                  }}>
+                                  {next === 'delivered' && <PackageCheck className="me-1.5 size-4" />}
+                                  {next === 'cancelled' ? 'إلغاء وإرجاع المخزون'
+                                    : next === 'returned' ? 'مرتجع / تراجع عن التنفيذ'
+                                    : ONLINE_ORDER_STATUS_LABELS[next]}
+                                </Button>
+                              ))}
+                            </div>
+                          ) : <span className="text-muted-foreground">—</span>}
+                        </td>
+                      </tr>
+                      {expanded && (
+                      <tr style={order.status === 'delivered' ? { background: '#f0fdf4' } : undefined}>
+                        <td colSpan={8} className="whitespace-normal">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-bold text-muted-foreground">
                     <span className="min-w-0 break-words">{order.customerName}</span>
                     <a href={`tel:${order.customerPhone}`} dir="ltr" className="inline-flex items-center gap-1 py-1 text-[#5b21b6]">
                       <Phone className="size-3.5" />{order.customerPhone}
                     </a>
                     {(order.city || order.address) && <span className="min-w-0 break-words">{[order.city, order.address].filter(Boolean).join('، ')}</span>}
                     <span>{new Date(order.createdAt).toLocaleString('ar-EG', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                    <span>{order.fulfillment === 'delivery' ? 'توصيل' : 'استلام من المحل'}</span>
                   </div>
                   <ul className="mt-2 space-y-1 rounded-2xl bg-[#faf8ff] p-2.5 text-xs font-bold">
                     {order.items.map(item => (
@@ -461,30 +520,15 @@ export function OnlineStorePanel({ mode = 'full' }: { mode?: 'full' | 'orders' |
                       مرتجع{order.returnedAt ? ` — ${new Date(order.returnedAt).toLocaleString('ar-EG', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : ''} · المخزون رجع والفاتورة اتلغت
                     </p>
                   )}
-                  {onlineOrderNextFor(order.status, order.fulfillment).length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {onlineOrderNextFor(order.status, order.fulfillment).map(next => (
-                        <Button key={next} type="button" disabled={setOrderStatus.isPending}
-                          variant={next === 'cancelled' || next === 'returned' ? 'outline' : 'default'}
-                          className={cn('h-9 rounded-2xl text-xs font-black',
-                            next !== 'cancelled' && next !== 'returned' && 'bg-[#7c3aed] text-white hover:bg-[#6d28d9]',
-                            next === 'cancelled' && 'border-[#fecaca] text-[#dc2626]',
-                            next === 'returned' && 'border-[#fde68a] text-[#b45309]')}
-                          onClick={() => {
-                            if (next === 'cancelled' && !window.confirm('إلغاء الطلب هيرجع المخزون مكانه. متأكد؟')) return
-                            if (next === 'returned' && !window.confirm('تسجيل مرتجع: المخزون هيرجع، فاتورة البيع هتتلغي، والقيمة هتتخصم من الخزنة. متأكد؟')) return
-                            setOrderStatus.mutate({ id: order.id, next })
-                          }}>
-                          {next === 'delivered' && <PackageCheck className="me-1.5 size-4" />}
-                          {next === 'cancelled' ? 'إلغاء وإرجاع المخزون'
-                            : next === 'returned' ? 'مرتجع / تراجع عن التنفيذ'
-                            : ONLINE_ORDER_STATUS_LABELS[next]}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                </article>
-              ))}
+                        </td>
+                      </tr>
+                      )}
+                      </Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
               <LoadMore loaded={orders.data.items.length} total={orders.data.total ?? orders.data.items.length} hasMore={Boolean(orders.data.hasMore)} loading={orders.isFetching} onLoadMore={() => setOrdersPage(p => p + 1)} />
             </div>
           )}

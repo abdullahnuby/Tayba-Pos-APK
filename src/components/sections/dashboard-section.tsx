@@ -13,7 +13,7 @@ import {
   TrendingUp, Wallet, AlertTriangle, Package, Receipt, ArrowLeft, RotateCcw,
   Users, Coins, Banknote, ShoppingCart, BanknoteArrowUp, Clock3,
 } from 'lucide-react'
-import { formatEGP, paymentMethodLabel, todayISO, daysAgoISO } from '@/lib/format'
+import { formatEGP, formatDateTime, paymentMethodLabel, todayISO, daysAgoISO } from '@/lib/format'
 import { motion } from 'framer-motion'
 import { useAppStore } from '@/lib/store'
 import { EmptyState } from '@/components/empty-state'
@@ -90,39 +90,23 @@ function TopProductsList({ products }: { products: DashboardStats['topProducts']
   if (!products || products.length === 0) {
     return <EmptyState title="لا توجد مبيعات بعد" icon={TrendingUp} />
   }
-  const maxQty = Math.max(...products.map((p) => p.qty), 1)
   return (
-    <div className="space-y-3">
-      {products.map((p, idx) => {
-        const pct = (p.qty / maxQty) * 100
-        return (
-          <div key={p.sku} className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                  {idx + 1}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium truncate">{p.name}</p>
-                  <p className="font-mono text-[10px] text-muted-foreground truncate">{p.sku}</p>
-                </div>
-              </div>
-              <div className="text-left shrink-0">
-                <p className="text-sm font-bold">{p.qty}</p>
-                <p className="text-[10px] text-muted-foreground">{formatEGP(p.revenue)} ج.م</p>
-              </div>
-            </div>
-            <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${pct}%` }}
-                transition={{ duration: 0.5, delay: 0.1 * idx }}
-                className="h-full rounded-full bg-primary"
-              />
-            </div>
-          </div>
-        )
-      })}
+    <div className="overflow-x-auto">
+      <table className="kayan-tech-table">
+        <thead><tr><th className="kt-hide-sm">#</th><th>المنتج</th><th className="kt-hide-sm">SKU</th><th>الكمية</th><th>الإيراد</th><th className="kt-hide-md">الربح</th></tr></thead>
+        <tbody>
+          {products.map((p, idx) => (
+            <tr key={p.sku}>
+              <td className="kt-hide-sm kt-num font-bold text-primary">{idx + 1}</td>
+              <td className="font-medium">{p.name}</td>
+              <td className="kt-hide-sm font-mono text-[10px] text-muted-foreground">{p.sku}</td>
+              <td className="kt-num font-bold">{p.qty}</td>
+              <td className="kt-num">{formatEGP(p.revenue)} ج.م</td>
+              <td className="kt-hide-md kt-num font-bold">{formatEGP(p.profit)} ج.م</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }
@@ -383,24 +367,22 @@ export function DashboardSection() {
             {isLoading ? <Skeleton className="h-[280px] w-full" /> : recentSales.length === 0 ? (
               <EmptyState title="لا توجد مبيعات بعد" icon={Receipt} />
             ) : (
-              <div className="space-y-1">
-                {recentSales.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between gap-3 py-2.5 border-b last:border-0">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                        <Receipt className="size-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium truncate">{s.customerName}</p>
-                        <p className="font-mono text-[10px] text-muted-foreground">{s.invoiceNo}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="secondary" className="text-[10px]">{paymentMethodLabel(s.paymentMethod)}</Badge>
-                      <span className="text-sm font-bold">{formatEGP(s.total)}</span>
-                    </div>
-                  </div>
-                ))}
+              <div className="overflow-x-auto">
+                <table className="kayan-tech-table">
+                  <thead><tr><th>الفاتورة</th><th>العميل</th><th className="kt-hide-sm">الوقت</th><th className="kt-hide-md">الأصناف</th><th className="kt-hide-md">الدفع</th><th>الإجمالي</th></tr></thead>
+                  <tbody>
+                    {recentSales.map((s) => (
+                      <tr key={s.id}>
+                        <td className="font-mono text-[11px]">{s.invoiceNo}</td>
+                        <td className="font-medium">{s.customerName}</td>
+                        <td className="kt-hide-sm kt-num">{formatDateTime(s.date)}</td>
+                        <td className="kt-hide-md kt-num">{s.itemsCount}</td>
+                        <td className="kt-hide-md"><Badge variant="secondary" className="text-[10px]">{paymentMethodLabel(s.paymentMethod)}</Badge></td>
+                        <td className="kt-num font-bold">{formatEGP(s.total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </CardContent>
@@ -418,25 +400,21 @@ export function DashboardSection() {
             {isLoading ? <Skeleton className="h-[280px] w-full" /> : reorderList.length === 0 ? (
               <EmptyState title="المخزون بحالة جيدة" description="لا توجد منتجات تحتاج إعادة طلب" icon={Package} />
             ) : (
-              <div className="space-y-1">
-                {reorderList.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between gap-3 py-2.5 border-b last:border-0">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#fff1d6]0/10 text-[#d97706]">
-                        <AlertTriangle className="size-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium truncate">{p.name}</p>
-                        <p className="font-mono text-[10px] text-muted-foreground">{p.sku}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="destructive" className="text-[10px]">{p.quantity}</Badge>
-                      <span className="text-[10px] text-muted-foreground">→ مقترح:</span>
-                      <Badge variant="default" className="text-[10px]">{p.suggestedOrder}</Badge>
-                    </div>
-                  </div>
-                ))}
+              <div className="overflow-x-auto">
+                <table className="kayan-tech-table">
+                  <thead><tr><th>المنتج</th><th className="kt-hide-sm">SKU</th><th>المخزون</th><th className="kt-hide-sm">حد إعادة الطلب</th><th>مقترح الطلب</th></tr></thead>
+                  <tbody>
+                    {reorderList.map((p) => (
+                      <tr key={p.id}>
+                        <td className="font-medium">{p.name}</td>
+                        <td className="kt-hide-sm font-mono text-[10px] text-muted-foreground">{p.sku}</td>
+                        <td><Badge variant="destructive" className="text-[10px]">{p.quantity}</Badge></td>
+                        <td className="kt-hide-sm kt-num">{p.reorderQty}</td>
+                        <td><Badge variant="default" className="text-[10px]">{p.suggestedOrder}</Badge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </CardContent>

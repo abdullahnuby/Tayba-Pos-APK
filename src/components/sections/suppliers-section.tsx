@@ -2,7 +2,6 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -19,6 +18,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Plus, Pencil, Trash2, Users, Wallet, Phone, MapPin, ReceiptText, History } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatEGP } from '@/lib/format'
@@ -157,6 +157,13 @@ export function SuppliersSection() {
   })
 
   const totalOwed = suppliers.reduce((s, x) => s + Math.max(0, x.balance || 0), 0)
+  const owingSuppliers = suppliers.filter((x) => x.balance > 0).length
+  const overdueSuppliers = suppliers.filter((x) => (x.overdueCount || 0) > 0).length
+  const filteredInvoices = filtered.reduce((sum, x) => sum + (x._count?.purchases || 0), 0)
+  const filteredPurchases = filtered.reduce((sum, x) => sum + (x.totalPurchases || 0), 0)
+  const filteredPaid = filtered.reduce((sum, x) => sum + (x.totalPaid || 0), 0)
+  const filteredOwed = filtered.reduce((sum, x) => sum + Math.max(0, x.balance || 0), 0)
+  const filteredOpenRemaining = filtered.reduce((sum, x) => sum + (x.openRemaining || 0), 0)
 
   return (
     <div className="space-y-3">
@@ -166,20 +173,15 @@ export function SuppliersSection() {
         </Button>
       </div>
 
-      {/* Summary card */}
-      {totalOwed > 0 && (
-        <Card className="border-[#ffd9a0] bg-[#fff1d6]">
-          <CardContent className="flex items-center justify-between p-3">
-            <div>
-              <p className="text-xs text-[#d97706]">إجمالي المستحق للموردين</p>
-              <p className="text-2xl font-bold text-[#d97706]">{formatEGP(totalOwed)} ج.م</p>
-            </div>
-            <div className="flex size-12 items-center justify-center rounded-xl bg-[#fff1d6]0/20 text-[#d97706]">
-              <Wallet className="size-6" />
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {/* Summary strip */}
+      <div className="flex flex-wrap gap-2 text-xs">
+        <div className="rounded-xl border bg-card px-3 py-2">عدد الموردين <b className="kt-num">{suppliers.length}</b></div>
+        <div className="rounded-xl border bg-card px-3 py-2">عليهم مستحق <b className="kt-num">{owingSuppliers}</b></div>
+        <div className="rounded-xl border border-[#ffd9a0] bg-[#fff1d6] px-3 py-2 text-[#d97706]">إجمالي المستحق للموردين <b className="kt-num">{formatEGP(totalOwed)} ج.م</b></div>
+        {overdueSuppliers > 0 && (
+          <div className="rounded-xl border bg-card px-3 py-2 text-destructive">فيهم متأخر <b className="kt-num">{overdueSuppliers}</b></div>
+        )}
+      </div>
 
       {/* Search */}
       <div className="relative">
@@ -191,106 +193,126 @@ export function SuppliersSection() {
         />
       </div>
 
-      {/* Supplier cards grid */}
+      {/* Suppliers tech table */}
       {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-44 w-full" />)}
+        <div className="space-y-2">
+          {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}
         </div>
       ) : filtered.length === 0 ? (
         <EmptyState title="لا توجد موردين" description="أضف أول مورد" icon={Users} />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map((s) => (
-            <Card key={s.id} className="card-hover">
-              <CardContent className="p-3">
-                {/* Header */}
-                <div className="flex items-start justify-between gap-2 mb-3">
-                  <div className="min-w-0 flex-1">
-                    <h4 className="break-words text-base font-semibold leading-6">{s.name}</h4>
-                    {s.phone && (
-                      <p className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5" dir="ltr">
-                        <Phone className="size-3" /> {s.phone}
-                      </p>
+        <div className="overflow-hidden rounded-2xl border bg-card">
+          <Table className="kayan-tech-table">
+            <TableHeader>
+              <TableRow>
+                <TableHead>المورد</TableHead>
+                <TableHead className="kt-hide-sm">الموبايل</TableHead>
+                <TableHead className="kt-hide-md">الفواتير</TableHead>
+                <TableHead className="kt-hide-sm">إجمالي الشراء</TableHead>
+                <TableHead className="kt-hide-md">المدفوع</TableHead>
+                <TableHead>المتبقي/المستحق</TableHead>
+                <TableHead className="kt-hide-md">متبقي فواتير وأقرب استحقاق</TableHead>
+                <TableHead>إجراءات</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((s) => (
+                <TableRow key={s.id}>
+                  <TableCell>
+                    <b className="whitespace-normal">{s.name}</b>
+                    {s.address && (
+                      <span className="mt-0.5 flex items-start gap-1 whitespace-normal text-[11px] text-muted-foreground">
+                        <MapPin className="mt-0.5 size-3 shrink-0" />
+                        <span className="line-clamp-2">{s.address}</span>
+                      </span>
                     )}
-                  </div>
-                  {s.balance > 0 ? (
-                    <Badge variant="destructive" className="shrink-0">
-                      مستحق: {formatEGP(s.balance)}
-                    </Badge>
-                  ) : s.balance < 0 ? (
-                    <Badge variant="secondary" className="shrink-0">
-                      رصيد دائن لنا: {formatEGP(-s.balance)}
-                    </Badge>
-                  ) : null}
-                </div>
-
-                {/* Address */}
-                {s.address && (
-                  <p className="text-xs text-muted-foreground flex items-start gap-1 mb-3">
-                    <MapPin className="size-3 mt-0.5 shrink-0" />
-                    <span className="line-clamp-2">{s.address}</span>
-                  </p>
-                )}
-
-                {(s.openRemaining || 0) > 0 && (
-                  <p className={`mb-2 text-xs font-bold ${(s.overdueCount || 0) > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
-                    متبقي على فواتير: {formatEGP(s.openRemaining || 0)} ج.م
-                    {s.nextDueDate ? ` · أقرب استحقاق ${s.nextDueDate}` : ''}
-                    {(s.overdueCount || 0) > 0 ? ` · ${s.overdueCount} فاتورة متأخرة` : ''}
-                  </p>
-                )}
-
-                {/* Stats */}
-                <div className="grid grid-cols-2 gap-2 my-2 py-1.5 border-y">
-                  <div className="text-center">
-                    <p className="text-[10px] text-muted-foreground">فواتير</p>
-                    <p className="text-base font-bold">{s._count?.purchases || 0}</p>
-                  </div>
-                  <div className="text-center">
-                    <p className="text-[10px] text-muted-foreground">إجمالي الشراء</p>
-                    <p className="text-sm font-bold">{formatEGP(s.totalPurchases || 0)}</p>
-                  </div>
-                </div>
-
-                {/* Actions */}
-                <div className="flex items-center gap-2 mt-2">
-                  {s.balance > 0 && (
-                    <Button size="sm" variant="default" className="flex-1 h-11" onClick={() => { setPayDialog(s); setPayPurchaseId(null); setPayAmount(s.balance); setPayIdemKey(crypto.randomUUID()) }}>
-                      <Wallet className="size-4" /> سداد {formatEGP(s.balance)}
-                    </Button>
-                  )}
-                  <Button variant="outline" size="sm" className="h-10 px-3 shrink-0" onClick={() => setStatementEntity(s)}>
-                    <ReceiptText className="size-4" /> <span className="hidden sm:inline">كشف</span>
-                  </Button>
-                  <Button variant="ghost" size="icon" className="size-9" onClick={() => { setEditing(s); setForm({ name: s.name, phone: s.phone || '', address: s.address || '', notes: s.notes || '' }); setDialogOpen(true) }} aria-label="تعديل">
-                    <Pencil className="size-4" />
-                  </Button>
-                  <AlertDialog>
-                    <AlertDialogTrigger asChild>
-                      <Button variant="ghost" size="icon" className="size-10 text-destructive" aria-label="حذف" disabled={s.balance > 0}>
-                        <Trash2 className="size-4" />
+                    {(s.openRemaining || 0) > 0 && (
+                      <span className={`mt-0.5 block whitespace-normal text-[11px] font-bold min-[1101px]:hidden ${(s.overdueCount || 0) > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                        متبقي على فواتير: {formatEGP(s.openRemaining || 0)} ج.م
+                        {s.nextDueDate ? ` · أقرب استحقاق ${s.nextDueDate}` : ''}
+                        {(s.overdueCount || 0) > 0 ? ` · ${s.overdueCount} فاتورة متأخرة` : ''}
+                      </span>
+                    )}
+                  </TableCell>
+                  <TableCell className="kt-hide-sm kt-num">
+                    {s.phone ? (
+                      <span className="flex items-center gap-1" dir="ltr"><Phone className="size-3" /> {s.phone}</span>
+                    ) : '—'}
+                  </TableCell>
+                  <TableCell className="kt-hide-md kt-num">{s._count?.purchases || 0}</TableCell>
+                  <TableCell className="kt-hide-sm kt-num"><b>{formatEGP(s.totalPurchases || 0)}</b> ج.م</TableCell>
+                  <TableCell className="kt-hide-md kt-num">{formatEGP(s.totalPaid || 0)} ج.م</TableCell>
+                  <TableCell className="kt-num">
+                    {s.balance > 0 ? (
+                      <Badge variant="destructive">مستحق: {formatEGP(s.balance)}</Badge>
+                    ) : s.balance < 0 ? (
+                      <Badge variant="secondary">رصيد دائن لنا: {formatEGP(-s.balance)}</Badge>
+                    ) : (
+                      <span className="text-muted-foreground">0 ج.م</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="kt-hide-md">
+                    {(s.openRemaining || 0) > 0 ? (
+                      <span className={`block whitespace-normal text-xs font-bold ${(s.overdueCount || 0) > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
+                        متبقي على فواتير: <span className="kt-num">{formatEGP(s.openRemaining || 0)} ج.م</span>
+                        {s.nextDueDate ? <span className="block font-normal">أقرب استحقاق {s.nextDueDate}</span> : null}
+                        {(s.overdueCount || 0) > 0 ? <span className="block">{s.overdueCount} فاتورة متأخرة</span> : null}
+                      </span>
+                    ) : '—'}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-1">
+                      {s.balance > 0 && (
+                        <Button size="sm" variant="default" className="h-9 px-2" onClick={() => { setPayDialog(s); setPayPurchaseId(null); setPayAmount(s.balance); setPayIdemKey(crypto.randomUUID()) }}>
+                          <Wallet className="size-4" /> سداد <span className="kt-num hidden sm:inline">{formatEGP(s.balance)}</span>
+                        </Button>
+                      )}
+                      <Button variant="outline" size="sm" className="h-9 px-2" aria-label={`كشف حساب ${s.name}`} onClick={() => setStatementEntity(s)}>
+                        <ReceiptText className="size-4" /> <span className="hidden sm:inline">كشف</span>
                       </Button>
-                    </AlertDialogTrigger>
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>حذف المورد؟</AlertDialogTitle>
-                        <AlertDialogDescription>سيتم حذف "{s.name}".</AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>إلغاء</AlertDialogCancel>
-                        <AlertDialogAction onClick={() => deleteMutation.mutate(s.id)}>حذف</AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                      <Button variant="ghost" size="icon" className="size-9" onClick={() => { setEditing(s); setForm({ name: s.name, phone: s.phone || '', address: s.address || '', notes: s.notes || '' }); setDialogOpen(true) }} aria-label="تعديل">
+                        <Pencil className="size-4" />
+                      </Button>
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button variant="ghost" size="icon" className="size-9 text-destructive" aria-label="حذف" disabled={s.balance > 0}>
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>حذف المورد؟</AlertDialogTitle>
+                            <AlertDialogDescription>سيتم حذف "{s.name}".</AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>إلغاء</AlertDialogCancel>
+                            <AlertDialogAction onClick={() => deleteMutation.mutate(s.id)}>حذف</AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+            <TableFooter>
+              <TableRow>
+                <TableCell>الإجمالي ({filtered.length})</TableCell>
+                <TableCell className="kt-hide-sm" />
+                <TableCell className="kt-hide-md kt-num">{filteredInvoices}</TableCell>
+                <TableCell className="kt-hide-sm kt-num">{formatEGP(filteredPurchases)} ج.م</TableCell>
+                <TableCell className="kt-hide-md kt-num">{formatEGP(filteredPaid)} ج.م</TableCell>
+                <TableCell className="kt-num">{formatEGP(filteredOwed)} ج.م</TableCell>
+                <TableCell className="kt-hide-md kt-num">{formatEGP(filteredOpenRemaining)} ج.م</TableCell>
+                <TableCell />
+              </TableRow>
+            </TableFooter>
+          </Table>
         </div>
       )}
 
       <Dialog open={!!statementEntity} onOpenChange={(open) => !open && setStatementEntity(null)}>
-        <DialogContent className="max-h-[90dvh] overflow-hidden p-0 sm:max-w-xl">
+        <DialogContent className="max-h-[90dvh] overflow-hidden p-0 sm:max-w-3xl">
           <DialogHeader className="border-b px-5 py-4">
             <DialogTitle className="flex items-center gap-2"><History className="size-5" /> كشف حساب مورد</DialogTitle>
             <p className="text-sm text-muted-foreground">{statementEntity?.name} — الرصيد الحالي: <span className="font-bold text-foreground">{formatEGP(statementEntity?.balance || 0)} ج.م</span></p>
@@ -318,51 +340,98 @@ export function SuppliersSection() {
                 {statementData.openInvoices.length > 0 && (
                   <div className="space-y-2">
                     <p className="text-sm font-bold">فواتير مفتوحة</p>
-                    {statementData.openInvoices.map((inv) => (
-                      <div key={inv.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${inv.overdue ? 'border-destructive/40 bg-destructive/5' : ''}`}>
-                        <span className="font-bold">
-                          فاتورة {inv.invoiceNo}
-                          {inv.supplierInvoiceNo ? ` · رقم المورد ${inv.supplierInvoiceNo}` : ''}
-                          <span className="block font-normal text-muted-foreground">
-                            {inv.date}{inv.dueDate ? ` · استحقاق ${inv.dueDate}` : ' · بلا تاريخ استحقاق'}
-                            {inv.overdue ? ` · متأخرة ${Math.abs(inv.dueInDays || 0)} يوم` : ''}
-                          </span>
-                        </span>
-                        <span className="font-bold">متبقي {formatEGP(inv.remaining)} ج.م</span>
-                        <Button size="sm" className="h-9" onClick={() => {
-                          const sup = suppliers.find((x) => x.id === statementData.supplier.id) || statementEntity
-                          if (!sup) return
-                          setPayDialog(sup); setPayPurchaseId(inv.id)
-                          setPayAmount(Math.min(inv.remaining, Math.max(0, sup.balance)))
-                          setPayIdemKey(crypto.randomUUID())
-                        }}>سداد</Button>
-                      </div>
-                    ))}
+                    <div className="overflow-hidden rounded-2xl border">
+                      <Table className="kayan-tech-table">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>الفاتورة</TableHead>
+                            <TableHead className="kt-hide-sm">الاستحقاق</TableHead>
+                            <TableHead className="kt-hide-md">الإجمالي</TableHead>
+                            <TableHead className="kt-hide-md">المدفوع</TableHead>
+                            <TableHead>المتبقي</TableHead>
+                            <TableHead>الحالة</TableHead>
+                            <TableHead>إجراءات</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {statementData.openInvoices.map((inv) => (
+                            <TableRow key={inv.id} className={inv.overdue ? 'bg-destructive/5' : undefined}>
+                              <TableCell>
+                                <b className="kt-num">فاتورة {inv.invoiceNo}</b>
+                                {inv.supplierInvoiceNo ? <span className="block text-[11px] text-muted-foreground">رقم المورد {inv.supplierInvoiceNo}</span> : null}
+                                <span className="block text-[11px] text-muted-foreground kt-num">{inv.date}</span>
+                              </TableCell>
+                              <TableCell className="kt-hide-sm kt-num">{inv.dueDate || 'بلا تاريخ استحقاق'}</TableCell>
+                              <TableCell className="kt-hide-md kt-num">{formatEGP(inv.total)} ج.م</TableCell>
+                              <TableCell className="kt-hide-md kt-num">
+                                {formatEGP(inv.paid)} ج.م
+                                {inv.returned > 0 ? <span className="block text-[11px] text-muted-foreground">مرتجع {formatEGP(inv.returned)} ج.م</span> : null}
+                              </TableCell>
+                              <TableCell className="kt-num"><b>متبقي {formatEGP(inv.remaining)} ج.م</b></TableCell>
+                              <TableCell>
+                                {inv.overdue ? (
+                                  <Badge variant="destructive">متأخرة {Math.abs(inv.dueInDays || 0)} يوم</Badge>
+                                ) : inv.dueDate ? (
+                                  <span className="text-xs text-muted-foreground">{inv.dueInDays != null ? `تستحق بعد ${inv.dueInDays} يوم` : inv.dueDate}</span>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">بلا تاريخ استحقاق</span>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <Button size="sm" className="h-9 px-2" onClick={() => {
+                                  const sup = suppliers.find((x) => x.id === statementData.supplier.id) || statementEntity
+                                  if (!sup) return
+                                  setPayDialog(sup); setPayPurchaseId(inv.id)
+                                  setPayAmount(Math.min(inv.remaining, Math.max(0, sup.balance)))
+                                  setPayIdemKey(crypto.randomUUID())
+                                }}>سداد</Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
                   </div>
                 )}
                 <div className="space-y-2">
                   <p className="text-sm font-bold">الحركات</p>
-                  {!statementData.entries.length && (
+                  {!statementData.entries.length ? (
                     <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">لا توجد حركات مسجلة حتى الآن.</div>
-                  )}
-                  {statementData.entries.map((item, i) => (
-                    <div key={i} className="rounded-xl border p-3 sm:flex sm:items-center sm:justify-between sm:gap-4">
-                      <div className="min-w-0">
-                        <p className="font-medium">{item.label}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {item.date}
-                          {item.supplierInvoiceNo ? ` • رقم المورد ${item.supplierInvoiceNo}` : ''}
-                          {item.dueDate ? ` • استحقاق ${item.dueDate}` : ''}
-                        </p>
-                      </div>
-                      <div className="mt-2 text-left sm:mt-0">
-                        <p className={`text-base font-bold ${item.debit > 0 ? 'text-destructive' : 'text-emerald-600'}`}>
-                          {item.debit > 0 ? `+${formatEGP(item.debit)}` : `−${formatEGP(item.credit)}`} ج.م
-                        </p>
-                        <p className="text-xs text-muted-foreground">الرصيد الجاري: {formatEGP(item.balance)} ج.م</p>
-                      </div>
+                  ) : (
+                    <div className="overflow-hidden rounded-2xl border">
+                      <Table className="kayan-tech-table">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>التاريخ</TableHead>
+                            <TableHead>البيان</TableHead>
+                            <TableHead>مدين</TableHead>
+                            <TableHead>دائن</TableHead>
+                            <TableHead>الرصيد</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {statementData.entries.map((item, i) => (
+                            <TableRow key={i}>
+                              <TableCell className="kt-num">{item.date}</TableCell>
+                              <TableCell>
+                                <span className="font-medium whitespace-normal">{item.label}</span>
+                                {(item.supplierInvoiceNo || item.dueDate) && (
+                                  <span className="block text-[11px] text-muted-foreground">
+                                    {item.supplierInvoiceNo ? `رقم المورد ${item.supplierInvoiceNo}` : ''}
+                                    {item.supplierInvoiceNo && item.dueDate ? ' • ' : ''}
+                                    {item.dueDate ? `استحقاق ${item.dueDate}` : ''}
+                                  </span>
+                                )}
+                              </TableCell>
+                              <TableCell className="kt-num">{item.debit > 0 ? <b className="text-destructive">+{formatEGP(item.debit)} ج.م</b> : '—'}</TableCell>
+                              <TableCell className="kt-num">{item.credit > 0 ? <b className="text-emerald-600">−{formatEGP(item.credit)} ج.م</b> : '—'}</TableCell>
+                              <TableCell className="kt-num">{formatEGP(item.balance)} ج.م</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
                     </div>
-                  ))}
+                  )}
                 </div>
               </div>
             )}
