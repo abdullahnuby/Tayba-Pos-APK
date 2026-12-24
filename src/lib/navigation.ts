@@ -13,6 +13,7 @@ export type SectionKey =
   | 'register'
   | 'store-orders'
   | 'products'
+  | 'warehouses'
   | 'purchases'
   | 'stock-adjustments'
   | 'returns'
@@ -74,6 +75,7 @@ export const NAV_ENTRIES: NavEntry[] = [
   { key: 'register', label: 'الورديات', roles: STAFF, group: 'today' },
   { key: 'store-orders', label: 'طلبات المتجر', mobileLabel: 'الطلبات', roles: STAFF, group: 'today' },
   { key: 'products', label: 'المنتجات والمخزون', mobileLabel: 'المنتجات', roles: STAFF, group: 'shop' },
+  { key: 'warehouses', label: 'المخازن', roles: STAFF, group: 'shop' },
   { key: 'purchases', label: 'المشتريات', roles: STAFF, group: 'shop' },
   { key: 'stock-adjustments', label: 'الجرد والتسويات', roles: STAFF, group: 'shop' },
   { key: 'returns', label: 'المرتجعات', roles: STAFF, group: 'shop' },

@@ -204,7 +204,7 @@ describe('label: no price, very long mixed Arabic/English name', () => {
       productName: longName, sku: 'S1', barcode: '2010000000236',
       size: 'XXL', color: 'أحمر غامق', sellPrice: 450, copies: 1,
     }], '35x25')
-    expect(html).toContain('>450</span>') // Easy Store 35x25: price without ج.م
+    expect(html).toContain('450 جنيه') // Easy Store 35x25: جنيه beside the price (Abdullah, 2026-12-23)
     expect(html).toContain('size-badge')
     expect(html).toContain('XXL')
     // Font fit must account for the appended color, not the name alone:

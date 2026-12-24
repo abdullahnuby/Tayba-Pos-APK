@@ -273,7 +273,7 @@ export function bumpShopCacheVersion() {
 
 // UI contract: camelCase aliases alongside snake_case columns, numbers as numbers.
 const ALIASES: Record<string,string> = {
-  branch_id:'branchId', user_id:'userId', customer_id:'customerId', supplier_id:'supplierId',
+  branch_id:'branchId', warehouse_id:'warehouseId', from_warehouse_id:'fromWarehouseId', to_warehouse_id:'toWarehouseId', is_sellable:'isSellable', include_in_store:'includeInStore', allow_negative:'allowNegative', user_id:'userId', customer_id:'customerId', supplier_id:'supplierId',
   category_id:'categoryId', brand_id:'brandId', product_id:'productId', variant_id:'variantId',
   sale_id:'saleId', invoice_no:'invoiceNo', return_no:'returnNo', payment_method:'paymentMethod',
   refund_method:'refundMethod', opening_float:'openingFloat', closing_float:'closingFloat',
@@ -482,6 +482,389 @@ function ensureSaleItemUnitSchema(db: Db): Promise<void> {
   }
   return ready
 }
+
+
+// ---- warehouses (migration 0020) -------------------------------------------
+// A branch contains one or more warehouses; each warehouse is independent
+// in stock, capital, accounts, stocktake, movements and daily sales.
+// warehouse_inventory is the source of truth per warehouse;
+// branch_inventory is maintained in the same transaction as the branch
+// aggregate so every existing branch-level read stays correct.
+const warehouseSchemaReady = new WeakMap<Db, Promise<void>>()
+function ensureWarehouseSchema(db: Db): Promise<void> {
+  let ready = warehouseSchemaReady.get(db)
+  if (!ready) {
+    ready = (async () => {
+      await db.tx(async (tx) => {
+        await tx.query(`SELECT pg_advisory_xact_lock(hashtext('kayan-warehouses-0020'))`)
+        const stmts = [
+          `CREATE TABLE IF NOT EXISTS warehouses (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+            branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+            name text NOT NULL, code text,
+            is_sellable boolean NOT NULL DEFAULT true,
+            include_in_store boolean NOT NULL DEFAULT true,
+            priority integer NOT NULL DEFAULT 100,
+            allow_negative boolean NOT NULL DEFAULT false,
+            active boolean NOT NULL DEFAULT true,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now())`,
+          `CREATE UNIQUE INDEX IF NOT EXISTS uq_warehouses_branch_name ON warehouses(branch_id, lower(name)) WHERE active`,
+          `CREATE UNIQUE INDEX IF NOT EXISTS uq_warehouses_branch_code ON warehouses(branch_id, upper(code)) WHERE active AND code IS NOT NULL AND code <> ''`,
+          `CREATE INDEX IF NOT EXISTS idx_warehouses_org_branch ON warehouses(organization_id, branch_id, priority, created_at)`,
+          `CREATE TABLE IF NOT EXISTS warehouse_inventory (
+            warehouse_id uuid NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+            variant_id uuid NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+            quantity integer NOT NULL DEFAULT 0,
+            reserved integer NOT NULL DEFAULT 0 CHECK (reserved >= 0),
+            min_quantity integer CHECK (min_quantity IS NULL OR min_quantity >= 0),
+            first_stocked_at timestamptz,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (warehouse_id, variant_id))`,
+          `CREATE INDEX IF NOT EXISTS idx_warehouse_inventory_variant ON warehouse_inventory(variant_id)`,
+          `CREATE TABLE IF NOT EXISTS user_warehouses (
+            organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            warehouse_id uuid NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (user_id, warehouse_id))`,
+          `CREATE TABLE IF NOT EXISTS warehouse_stocktake_sessions (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+            branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+            warehouse_id uuid NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+            status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','completed','cancelled')),
+            notes text, created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+            created_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz)`,
+          `CREATE INDEX IF NOT EXISTS idx_wh_stocktake_warehouse ON warehouse_stocktake_sessions(warehouse_id, created_at DESC)`,
+          `CREATE TABLE IF NOT EXISTS warehouse_stocktake_items (
+            session_id uuid NOT NULL REFERENCES warehouse_stocktake_sessions(id) ON DELETE CASCADE,
+            variant_id uuid NOT NULL REFERENCES product_variants(id) ON DELETE RESTRICT,
+            expected_quantity integer NOT NULL DEFAULT 0,
+            counted_quantity integer CHECK (counted_quantity IS NULL OR counted_quantity >= 0),
+            reason text, PRIMARY KEY (session_id, variant_id))`,
+          `ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE sale_return_items ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE purchase_return_items ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS unit_cost numeric(14,4)`,
+          `ALTER TABLE online_order_allocations ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE expenses ADD COLUMN IF NOT EXISTS warehouse_id uuid REFERENCES warehouses(id) ON DELETE SET NULL`,
+          `CREATE INDEX IF NOT EXISTS idx_sale_items_warehouse ON sale_items(warehouse_id)`,
+          `CREATE INDEX IF NOT EXISTS idx_purchase_items_warehouse ON purchase_items(warehouse_id)`,
+          `CREATE INDEX IF NOT EXISTS idx_stock_movements_warehouse ON stock_movements(warehouse_id, created_at DESC)`,
+          `ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS from_warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS to_warehouse_id uuid REFERENCES warehouses(id) ON DELETE RESTRICT`,
+          `ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS shipped_at timestamptz`,
+          `ALTER TABLE stock_transfers ADD COLUMN IF NOT EXISTS received_at timestamptz`,
+          `ALTER TABLE stock_transfer_items ADD COLUMN IF NOT EXISTS unit_cost numeric(14,4)`,
+          `ALTER TABLE stock_transfer_items ADD COLUMN IF NOT EXISTS received_quantity integer CHECK (received_quantity IS NULL OR received_quantity >= 0)`,
+          `ALTER TABLE stock_transfers DROP CONSTRAINT IF EXISTS stock_transfers_check`,
+          `ALTER TABLE stock_transfers DROP CONSTRAINT IF EXISTS stock_transfers_status_check`,
+          `ALTER TABLE stock_transfers ADD CONSTRAINT stock_transfers_status_check CHECK (status IN ('draft','approved','shipped','completed','cancelled'))`,
+          `ALTER TABLE product_variants ALTER COLUMN cost_price TYPE numeric(14,4)`,
+          `ALTER TABLE sale_items ALTER COLUMN unit_cost TYPE numeric(14,4)`,
+          `ALTER TABLE purchase_items ALTER COLUMN unit_cost TYPE numeric(14,4)`,
+          `ALTER TABLE online_order_items ALTER COLUMN unit_cost TYPE numeric(14,4)`,
+          // Migration: each branch's current stock enters ONE warehouse
+          // named after the branch; no quantity/value/invoice changes.
+          `INSERT INTO warehouses(organization_id, branch_id, name, priority, is_sellable, include_in_store)
+           SELECT b.organization_id, b.id, b.name, 10, true, true FROM branches b
+           WHERE b.organization_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM warehouses w WHERE w.branch_id = b.id)`,
+          `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity, first_stocked_at)
+           SELECT w.id, bi.variant_id, bi.quantity, bi.first_stocked_at
+           FROM branch_inventory bi
+           JOIN LATERAL (SELECT id FROM warehouses WHERE branch_id = bi.branch_id
+             ORDER BY priority, created_at, id LIMIT 1) w ON true
+           ON CONFLICT (warehouse_id, variant_id) DO NOTHING`,
+          `UPDATE sale_items si SET warehouse_id = (
+             SELECT w.id FROM warehouses w JOIN sales s ON s.branch_id = w.branch_id
+             WHERE s.id = si.sale_id ORDER BY w.priority, w.created_at, w.id LIMIT 1)
+           WHERE si.warehouse_id IS NULL`,
+          `UPDATE purchase_items pi SET warehouse_id = (
+             SELECT w.id FROM warehouses w JOIN purchases pu ON pu.branch_id = w.branch_id
+             WHERE pu.id = pi.purchase_id ORDER BY w.priority, w.created_at, w.id LIMIT 1)
+           WHERE pi.warehouse_id IS NULL`,
+          `UPDATE sale_return_items sri SET warehouse_id = (
+             SELECT w.id FROM warehouses w JOIN sale_returns sr ON sr.branch_id = w.branch_id
+             WHERE sr.id = sri.sale_return_id ORDER BY w.priority, w.created_at, w.id LIMIT 1)
+           WHERE sri.warehouse_id IS NULL`,
+          `UPDATE purchase_return_items pri SET warehouse_id = (
+             SELECT w.id FROM warehouses w
+             JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+             JOIN purchases pu ON pu.id = pr.purchase_id
+             WHERE w.branch_id = COALESCE(pr.branch_id, pu.branch_id)
+             ORDER BY w.priority, w.created_at, w.id LIMIT 1)
+           WHERE pri.warehouse_id IS NULL`,
+          `UPDATE stock_movements sm SET warehouse_id = (
+             SELECT id FROM warehouses WHERE branch_id = sm.branch_id
+             ORDER BY priority, created_at, id LIMIT 1)
+           WHERE sm.warehouse_id IS NULL`,
+          `UPDATE online_order_allocations oa SET warehouse_id = (
+             SELECT id FROM warehouses WHERE branch_id = oa.branch_id
+             ORDER BY priority, created_at, id LIMIT 1)
+           WHERE oa.warehouse_id IS NULL`,
+          `UPDATE stock_transfers st SET
+             from_warehouse_id = COALESCE(st.from_warehouse_id,
+               (SELECT id FROM warehouses WHERE branch_id = st.from_branch_id ORDER BY priority, created_at, id LIMIT 1)),
+             to_warehouse_id = COALESCE(st.to_warehouse_id,
+               (SELECT id FROM warehouses WHERE branch_id = st.to_branch_id ORDER BY priority, created_at, id LIMIT 1))
+           WHERE st.from_warehouse_id IS NULL OR st.to_warehouse_id IS NULL`,
+        ]
+        for (const s of stmts) await tx.query(s)
+      })
+    })().catch((e) => { warehouseSchemaReady.delete(db); throw e })
+    warehouseSchemaReady.set(db, ready)
+  }
+  return ready
+}
+
+interface WarehouseRow {
+  id: string; organization_id: string; branch_id: string; name: string
+  code: string | null; is_sellable: boolean; include_in_store: boolean
+  priority: number; allow_negative: boolean; active: boolean
+}
+// The branch's first warehouse by priority (the migrated one until the
+// owner splits stock). Creates it on the fly for a branch that somehow
+// has none, so no stock write can ever land warehouse-less.
+async function branchWarehouse(tx: Db, orgId: string, branchId: string,
+    opts: { sellable?: boolean; store?: boolean } = {}): Promise<WarehouseRow> {
+  const rows = await tx.query(
+    `SELECT * FROM warehouses WHERE organization_id = $1 AND branch_id = $2 AND active
+       ${opts.sellable ? 'AND is_sellable' : ''} ${opts.store ? 'AND include_in_store' : ''}
+     ORDER BY priority, created_at, id LIMIT 1`, [orgId, branchId])
+  if (rows.length) return rows[0]
+  const branch = (await tx.query(
+    'SELECT name FROM branches WHERE id = $1 AND organization_id = $2', [branchId, orgId]))[0]
+  if (!branch) fail('الفرع غير موجود في متجرك', 404)
+  const any = await tx.query(
+    'SELECT * FROM warehouses WHERE organization_id = $1 AND branch_id = $2 ORDER BY priority, created_at, id LIMIT 1',
+    [orgId, branchId])
+  if (any.length) return any[0]
+  return (await tx.query(
+    `INSERT INTO warehouses(organization_id, branch_id, name, priority) VALUES ($1,$2,$3,10) RETURNING *`,
+    [orgId, branchId, branch.name]))[0]
+}
+// Validate a client-supplied warehouse: must belong to this org+branch.
+async function resolveWarehouse(tx: Db, orgId: string, branchId: string,
+    warehouseId: unknown, opts: { sellable?: boolean; store?: boolean } = {}): Promise<WarehouseRow> {
+  if (warehouseId == null || warehouseId === '')
+    return branchWarehouse(tx, orgId, branchId, opts)
+  if (!isUuid(warehouseId)) fail('المخزن غير موجود في متجرك', 404)
+  const row = (await tx.query(
+    'SELECT * FROM warehouses WHERE id = $1 AND organization_id = $2', [warehouseId, orgId]))[0]
+  if (!row) fail('المخزن غير موجود في متجرك', 404)
+  if (row.branch_id !== branchId) fail('المخزن تابع لفرع آخر — اختر مخزنًا من نفس الفرع', 409)
+  if (!row.active) fail(`مخزن «${row.name}» موقوف — فعّله أولًا أو اختر مخزنًا آخر`, 409)
+  if (opts.sellable && !row.is_sellable) fail(`مخزن «${row.name}» تخزين فقط ولا يبيع مباشرة`, 409)
+  if (opts.store && !row.include_in_store) fail(`مخزن «${row.name}» غير داخل في المتجر الإلكتروني`, 409)
+  return row
+}
+// Legacy branch stock (pre-0020 rows, an old backup, a manual branch
+// correction) can exist in branch_inventory without matching warehouse
+// rows. The branch aggregate is then the truth for the difference: land
+// it in the branch's first sellable/store warehouse (the migration rule)
+// so sales, purchases and the storefront all see the same pieces.
+// A missing branch row is the opposite case: warehouses are the truth
+// and the aggregate row is rebuilt from them, never wiped.
+async function reconcileLegacyBranchStock(tx: Db, branchId: string, variantId: string) {
+  const [branchRow] = await tx.query(
+    'SELECT quantity FROM branch_inventory WHERE branch_id = $1 AND variant_id = $2',
+    [branchId, variantId])
+  const [whSum] = await tx.query(
+    `SELECT COALESCE(SUM(wi.quantity),0)::int AS qty FROM warehouse_inventory wi
+     JOIN warehouses w ON w.id = wi.warehouse_id
+     WHERE w.branch_id = $1 AND wi.variant_id = $2`, [branchId, variantId])
+  const warehouseQty = Number(whSum?.qty || 0)
+  if (!branchRow) {
+    if (warehouseQty !== 0)
+      await tx.query(
+        `INSERT INTO branch_inventory(branch_id, variant_id, quantity, first_stocked_at)
+         VALUES ($1,$2,$3,now()) ON CONFLICT (branch_id, variant_id) DO NOTHING`,
+        [branchId, variantId, warehouseQty])
+    return
+  }
+  const diff = Number(branchRow.quantity || 0) - warehouseQty
+  if (diff === 0) return
+  let [target] = await tx.query(
+    `SELECT * FROM warehouses WHERE branch_id = $1
+     ORDER BY active DESC, (is_sellable AND include_in_store) DESC,
+       is_sellable DESC, priority, created_at, id LIMIT 1`, [branchId])
+  if (!target) {
+    const [branch] = await tx.query(
+      'SELECT organization_id, name FROM branches WHERE id = $1', [branchId])
+    if (!branch) return
+    target = (await tx.query(
+      `INSERT INTO warehouses(organization_id, branch_id, name, priority)
+       VALUES ($1,$2,$3,10) RETURNING *`,
+      [branch.organization_id, branchId, branch.name]))[0]
+  }
+  await tx.query(
+    `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity, first_stocked_at)
+     VALUES ($1,$2,$3,now())
+     ON CONFLICT (warehouse_id, variant_id) DO UPDATE SET
+       quantity = warehouse_inventory.quantity + EXCLUDED.quantity,
+       first_stocked_at = COALESCE(warehouse_inventory.first_stocked_at, now()),
+       updated_at = now()`,
+    [target.id, variantId, diff])
+}
+// One stock engine: every quantity change goes through here so the
+// warehouse balance and the branch aggregate can never drift apart.
+// delta<0 without allowNegative requires the warehouse itself to hold
+// the pieces (another warehouse's stock never covers this one).
+async function adjustWarehouseStock(tx: Db, args: {
+  branchId: string; warehouseId: string; variantId: string; delta: number
+  allowNegative?: boolean; reservedDelta?: number
+}): Promise<number> {
+  const { branchId, warehouseId, variantId, delta } = args
+  await reconcileLegacyBranchStock(tx, branchId, variantId)
+  if (delta === 0 && !args.reservedDelta) {
+    // A zero opening quantity still creates both balance rows, so the
+    // variant has a stock row everywhere later code expects one.
+    await tx.query(
+      `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity)
+       VALUES ($1,$2,0) ON CONFLICT (warehouse_id, variant_id) DO NOTHING`,
+      [warehouseId, variantId])
+    await tx.query(
+      `INSERT INTO branch_inventory(branch_id, variant_id, quantity)
+       VALUES ($1,$2,0) ON CONFLICT (branch_id, variant_id) DO NOTHING`,
+      [branchId, variantId])
+    const cur = (await tx.query(
+      'SELECT quantity FROM warehouse_inventory WHERE warehouse_id = $1 AND variant_id = $2',
+      [warehouseId, variantId]))[0]
+    return Number(cur?.quantity || 0)
+  }
+  let rows: any[]
+  if (delta < 0 && !args.allowNegative) {
+    rows = await tx.query(
+      `UPDATE warehouse_inventory SET quantity = quantity + $3,
+         reserved = GREATEST(0, reserved + $4), updated_at = now()
+       WHERE warehouse_id = $1 AND variant_id = $2 AND quantity >= $5
+       RETURNING quantity`,
+      [warehouseId, variantId, delta, args.reservedDelta || 0, -delta])
+    if (!rows.length) fail('المخزون لا يكفي في هذا المخزن', 409)
+  } else {
+    rows = await tx.query(
+      `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity, reserved, first_stocked_at)
+       VALUES ($1,$2,$3,GREATEST(0,$4),now())
+       ON CONFLICT (warehouse_id, variant_id) DO UPDATE SET
+         quantity = warehouse_inventory.quantity + EXCLUDED.quantity,
+         reserved = GREATEST(0, warehouse_inventory.reserved + $4),
+         first_stocked_at = COALESCE(warehouse_inventory.first_stocked_at, now()),
+         updated_at = now()
+       RETURNING quantity`,
+      [warehouseId, variantId, delta, args.reservedDelta || 0])
+  }
+  await tx.query(
+    `INSERT INTO branch_inventory(branch_id, variant_id, quantity, first_stocked_at)
+     VALUES ($1,$2,$3,now())
+     ON CONFLICT (branch_id, variant_id) DO UPDATE SET
+       quantity = branch_inventory.quantity + EXCLUDED.quantity,
+       first_stocked_at = COALESCE(branch_inventory.first_stocked_at, now()),
+       updated_at = now()`,
+    [branchId, variantId, delta])
+  return Number(rows[0].quantity)
+}
+// Deduct a sale/store line from the branch's warehouses by priority,
+// splitting across warehouses when needed. An explicit warehouse is
+// honoured exactly (no silent fallback to another warehouse).
+async function allocateWarehouseStock(tx: Db, args: {
+  orgId: string; branchId: string; variantId: string; qty: number
+  warehouseId?: unknown; sellable?: boolean; store?: boolean
+  allowNegative?: boolean; sku?: string; reserved?: boolean
+}): Promise<Array<{ warehouseId: string; warehouseName: string; qty: number }>> {
+  const { orgId, branchId, variantId, qty } = args
+  if (args.warehouseId != null && args.warehouseId !== '') {
+    const wh = await resolveWarehouse(tx, orgId, branchId, args.warehouseId,
+      { sellable: args.sellable, store: args.store })
+    try {
+      await adjustWarehouseStock(tx, { branchId, warehouseId: wh.id, variantId,
+        delta: -qty, allowNegative: args.allowNegative || wh.allow_negative,
+        reservedDelta: args.reserved ? qty : 0 })
+    } catch (e: any) {
+      if (e instanceof HttpError && e.status === 409)
+        fail(`المخزون لا يكفي للصنف ${args.sku || ''} في مخزن «${wh.name}»`, 409)
+      throw e
+    }
+    return [{ warehouseId: wh.id, warehouseName: wh.name, qty }]
+  }
+  await reconcileLegacyBranchStock(tx, branchId, variantId)
+  const warehouses = await tx.query(
+    `SELECT w.* FROM warehouses w
+     WHERE w.organization_id = $1 AND w.branch_id = $2 AND w.active
+       ${args.sellable ? 'AND w.is_sellable' : ''} ${args.store ? 'AND w.include_in_store' : ''}
+     ORDER BY w.priority, w.created_at, w.id`, [orgId, branchId])
+  if (!warehouses.length) {
+    const wh = await branchWarehouse(tx, orgId, branchId)
+    warehouses.push(wh)
+  }
+  // Lock every candidate row in priority order before deciding, so two
+  // concurrent sales cannot both promise the same pieces.
+  const balances = new Map<string, number>()
+  for (const wh of warehouses) {
+    const row = (await tx.query(
+      `SELECT quantity FROM warehouse_inventory
+       WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE`, [wh.id, variantId]))[0]
+    balances.set(wh.id, Number(row?.quantity || 0))
+  }
+  const available = warehouses.reduce((s: number, wh: any) =>
+    s + Math.max(0, balances.get(wh.id) || 0), 0)
+  if (available < qty && !args.allowNegative
+      && !warehouses.some((wh: any) => wh.allow_negative))
+    fail(`المخزون لا يكفي للصنف ${args.sku || ''}`, 409)
+  const out: Array<{ warehouseId: string; warehouseName: string; qty: number }> = []
+  let remaining = qty
+  for (const wh of warehouses) {
+    if (remaining <= 0) break
+    const take = Math.min(remaining, Math.max(0, balances.get(wh.id) || 0))
+    if (take <= 0) continue
+    await adjustWarehouseStock(tx, { branchId, warehouseId: wh.id, variantId,
+      delta: -take, reservedDelta: args.reserved ? take : 0 })
+    out.push({ warehouseId: wh.id, warehouseName: wh.name, qty: take })
+    remaining -= take
+  }
+  if (remaining > 0) {
+    // Manager-approved negative (offline override / allow_negative
+    // warehouse): the shortfall lands on the first warehouse so the
+    // debt is visible in exactly one warehouse's accounts.
+    const wh = warehouses.find((w: any) => w.allow_negative) || warehouses[0]
+    await adjustWarehouseStock(tx, { branchId, warehouseId: wh.id, variantId,
+      delta: -remaining, allowNegative: true,
+      reservedDelta: args.reserved ? remaining : 0 })
+    const existing = out.find((o) => o.warehouseId === wh.id)
+    if (existing) existing.qty += remaining
+    else out.push({ warehouseId: wh.id, warehouseName: wh.name, qty: remaining })
+  }
+  return out
+}
+async function stockMovement(tx: Db, args: {
+  orgId: string; branchId: string; warehouseId: string | null; variantId: string
+  type: string; quantity: number; referenceType?: string | null
+  referenceId?: string | null; userId?: string | null; unitCost?: number | null
+}) {
+  await tx.query(
+    `INSERT INTO stock_movements(organization_id, branch_id, warehouse_id, variant_id, type, quantity, reference_type, reference_id, user_id, unit_cost)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [args.orgId, args.branchId, args.warehouseId, args.variantId, args.type,
+     args.quantity, args.referenceType || null, args.referenceId || null,
+     args.userId || null, args.unitCost ?? null])
+}
+// Split a line total across warehouse allocations in exact cents.
+function splitLineTotal(total: number, parts: Array<{ qty: number }>, qty: number): number[] {
+  const cents = Math.round(total * 100)
+  let assigned = 0
+  return parts.map((part, i) => {
+    if (i === parts.length - 1) return (cents - assigned) / 100
+    const share = Math.round(cents * part.qty / qty)
+    assigned += share
+    return share / 100
+  })
+}
+const cost4 = (v: unknown) => Math.round(Number(v || 0) * 10000) / 10000
+
 
 const ONLINE_SALE_GUARD =
   'دي فاتورة طلب متجر إلكتروني — الإلغاء والتعديل والمرتجع يتم من طلب المتجر نفسه عشان المخزون والفلوس ما يتضاعفوش'
@@ -832,6 +1215,9 @@ async function createTenant(db: Db, input: {
   const branch = (await db.query(
     `INSERT INTO branches(organization_id, code, name, address, phone) VALUES ($1,'MAIN',$2,$3,$4) RETURNING id`,
     [org.id, input.organizationName, input.storeAddress || null, input.storePhone || null]))[0]
+  await db.query(
+    `INSERT INTO warehouses(organization_id, branch_id, name, priority) VALUES ($1,$2,$3,10)`,
+    [org.id, branch.id, input.organizationName])
   const user = (await db.query(
     `INSERT INTO users(organization_id, username, pin_hash, password_hash, name, role, branch_id, platform_admin)
      VALUES ($1,$2,$3,$4,$5,'admin',$6,$7) RETURNING id, username, name, role, branch_id, organization_id, platform_admin`,
@@ -1035,6 +1421,7 @@ function onlineOrderJson(row: any, items: any[] = [], allocations: any[] = []) {
     cancelReason: row.cancel_reason || null, returnedAt: row.returned_at || null,
     allocations: allocations.map((a: any) => ({
       branchId: a.branch_id, branchName: a.branch_name,
+      warehouseId: a.warehouse_id || null, warehouseName: a.warehouse_name || null,
       variantId: a.variant_id, productName: a.product_name, quantity: Number(a.quantity),
     })),
     items: items.map((i: any) => ({
@@ -1057,10 +1444,12 @@ async function onlineOrderWithItems(db: Db, orderId: string) {
   const items = await db.query(
     'SELECT * FROM online_order_items WHERE order_id = $1 ORDER BY product_name, size, color', [orderId])
   const allocations = await db.query(
-    `SELECT a.branch_id, br.name AS branch_name, a.variant_id,
+    `SELECT a.branch_id, br.name AS branch_name, a.warehouse_id,
+       w.name AS warehouse_name, a.variant_id,
        i.product_name, a.quantity
      FROM online_order_allocations a
      JOIN branches br ON br.id = a.branch_id
+     LEFT JOIN warehouses w ON w.id = a.warehouse_id
      JOIN online_order_items i ON i.id = a.order_item_id
      WHERE a.order_id = $1 ORDER BY br.name, i.product_name`, [orderId])
   return onlineOrderJson(row, items, allocations)
@@ -1071,19 +1460,17 @@ async function restockOnlineOrder(tx: Db, order: any, userId: string | null, mov
   const allocations = await tx.query(
     'SELECT * FROM online_order_allocations WHERE order_id = $1', [order.id])
   for (const a of allocations) {
-    await tx.query(
-      `INSERT INTO branch_inventory(branch_id, variant_id, quantity, first_stocked_at)
-       VALUES ($1,$2,$3,now())
-       ON CONFLICT (branch_id, variant_id)
-       DO UPDATE SET quantity = branch_inventory.quantity + $3,
-         first_stocked_at = COALESCE(branch_inventory.first_stocked_at, now()),
-         updated_at = now()`,
-      [a.branch_id, a.variant_id, Number(a.quantity)])
-    await tx.query(
-      `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-       VALUES ($1,$2,$3,$4,$5,'online_order',$6,$7)`,
-      [order.organization_id, a.branch_id, a.variant_id, movementType,
-       Number(a.quantity), order.id, userId])
+    // The reservation returns to the exact warehouse it came from.
+    const wh = a.warehouse_id
+      ? { id: a.warehouse_id }
+      : await branchWarehouse(tx, order.organization_id, a.branch_id)
+    await adjustWarehouseStock(tx, { branchId: a.branch_id, warehouseId: wh.id,
+      variantId: a.variant_id, delta: Number(a.quantity),
+      reservedDelta: -Number(a.quantity) })
+    await stockMovement(tx, { orgId: order.organization_id, branchId: a.branch_id,
+      warehouseId: wh.id, variantId: a.variant_id, type: movementType,
+      quantity: Number(a.quantity), referenceType: 'online_order',
+      referenceId: order.id, userId })
   }
 }
 
@@ -1183,11 +1570,38 @@ async function recordOnlineOrderSale(tx: Db, order: any, user: SessionUser) {
   const items = await tx.query(
     'SELECT * FROM online_order_items WHERE order_id = $1', [order.id])
   for (const i of items) {
-    await tx.query(
-      `INSERT INTO sale_items(sale_id, variant_id, quantity, unit_price, unit_cost, total)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
-      [sale.id, i.variant_id, Number(i.quantity), money(i.unit_price),
-       money(i.unit_cost), money(i.total)])
+    // Sale lines inherit the exact warehouse allocations reserved at
+    // order time, so each warehouse's daily sales/capital stay true.
+    const allocs = await tx.query(
+      'SELECT * FROM online_order_allocations WHERE order_item_id = $1 ORDER BY quantity DESC',
+      [i.id])
+    if (!allocs.length) {
+      const wh = await branchWarehouse(tx, orgId, branchId)
+      await tx.query(
+        `INSERT INTO sale_items(sale_id, variant_id, warehouse_id, quantity, unit_price, unit_cost, total)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [sale.id, i.variant_id, wh.id, Number(i.quantity), money(i.unit_price),
+         cost4(i.unit_cost), money(i.total)])
+      continue
+    }
+    const shares = splitLineTotal(money(i.total),
+      allocs.map((a: any) => ({ qty: Number(a.quantity) })), Number(i.quantity))
+    for (let idx = 0; idx < allocs.length; idx++) {
+      const a = allocs[idx]
+      const whId = a.warehouse_id
+        || (await branchWarehouse(tx, orgId, a.branch_id)).id
+      await tx.query(
+        `INSERT INTO sale_items(sale_id, variant_id, warehouse_id, quantity, unit_price, unit_cost, total)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [sale.id, i.variant_id, whId, Number(a.quantity), money(i.unit_price),
+         cost4(i.unit_cost), shares[idx]])
+      // Reservation is fulfilled: clear the reserved counter (quantity
+      // was already deducted when the order was placed).
+      await tx.query(
+        `UPDATE warehouse_inventory SET reserved = GREATEST(0, reserved - $3), updated_at = now()
+         WHERE warehouse_id = $1 AND variant_id = $2`,
+        [whId, i.variant_id, Number(a.quantity)])
+    }
   }
   if (money(order.total) > 0)
     await insertSalePayments(tx, orgId, branchId, sale.id,
@@ -1503,7 +1917,7 @@ async function reverseAverageCost(tx: Db, orgId: string, variantId: string,
   // removedValue is the exact value leaving (aggregated across duplicate
   // lines by the caller): reversing line-by-line rounded the average
   // mid-way and drifted the restored cost by a piastre per piece.
-  const next = Math.max(0, money(((qtyAfter + qtyRemoved) * current
+  const next = Math.max(0, cost4(((qtyAfter + qtyRemoved) * current
     - removedValue) / qtyAfter))
   await tx.query('UPDATE product_variants SET cost_price = $2, updated_at = now() WHERE id = $1',
     [variantId, next])
@@ -1802,6 +2216,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
   let logUserId: string | null = null
 
   try {
+    await ensureWarehouseSchema(db)
     // ---- public ---------------------------------------------------------
     if (p === '/health' && method === 'GET') {
       await db.query('SELECT 1')
@@ -1929,6 +2344,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         'X-Catalog-Cache': 'miss',
       }
       if (!shop.open) return json({ store: shop.store, settings: shop.settings, open: false, categories: [], products: [], branches: [] }, 200, cacheHeaders)
+      // Legacy branch-only stock must show (or hide) correctly here too.
+      await db.tx(async (tx) => {
+        const mismatched = await tx.query(
+          `SELECT bi.branch_id, bi.variant_id FROM branch_inventory bi
+           JOIN branches br ON br.id = bi.branch_id AND br.organization_id = $1
+           WHERE bi.quantity <> COALESCE((
+             SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+             JOIN warehouses w ON w.id = wi.warehouse_id
+             WHERE w.branch_id = bi.branch_id AND wi.variant_id = bi.variant_id), 0)`,
+          [shop.org.id])
+        for (const m of mismatched)
+          await reconcileLegacyBranchStock(tx, m.branch_id, m.variant_id)
+      })
       // Sold-out products stay in the catalog with quantity 0 so the
       // storefront can label them «نفذت»; ordering still checks real
       // stock below and refuses anything unavailable. Stock is one grouped
@@ -1946,11 +2374,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          LEFT JOIN product_variants v ON v.product_id = pr.id AND v.sell_price > 0
            AND ROUND(v.sell_price / GREATEST(COALESCE(v.sale_unit_factor,1),1), 2) > 0
          LEFT JOIN (
-           SELECT bi.variant_id, SUM(bi.quantity)::int AS qty
-           FROM branch_inventory bi
-           JOIN branches br ON br.id = bi.branch_id AND br.active
-             AND br.organization_id = $1
-           GROUP BY bi.variant_id
+           SELECT wi.variant_id, SUM(wi.quantity)::int AS qty
+           FROM warehouse_inventory wi
+           JOIN warehouses w ON w.id = wi.warehouse_id AND w.active AND w.include_in_store
+             AND w.organization_id = $1
+           JOIN branches br ON br.id = w.branch_id AND br.active
+           GROUP BY wi.variant_id
          ) stock ON stock.variant_id = v.id
          WHERE pr.organization_id = $1 AND pr.online_visible
            -- Priceless products are filtered BEFORE the LIMIT: filtering
@@ -2206,13 +2635,24 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           const { variantId, qty } = line
           // Pickup orders reserve ONLY from the pickup branch: reserving
           // elsewhere promised stock at a branch that does not have it.
+          // Only warehouses included in the online store can reserve.
+          const legacyBranches = await tx.query(
+            `SELECT bi.branch_id FROM branch_inventory bi
+             JOIN branches br ON br.id = bi.branch_id AND br.organization_id = $2
+             WHERE bi.variant_id = $1 AND ($3::uuid IS NULL OR bi.branch_id = $3)`,
+            [variantId, orgId, pickupBranchId])
+          for (const b of legacyBranches)
+            await reconcileLegacyBranchStock(tx, b.branch_id, variantId)
           const piles = await tx.query(
-            `SELECT bi.branch_id, bi.quantity FROM branch_inventory bi
-             JOIN branches br ON br.id = bi.branch_id AND br.active AND br.organization_id = $2
-             WHERE bi.variant_id = $1 AND bi.quantity > 0
-               AND ($3::uuid IS NULL OR bi.branch_id = $3)
-             ORDER BY (bi.branch_id = $3) DESC, bi.quantity DESC, br.code
-             FOR UPDATE OF bi`,
+            `SELECT w.branch_id, w.id AS warehouse_id, wi.quantity
+             FROM warehouse_inventory wi
+             JOIN warehouses w ON w.id = wi.warehouse_id AND w.active AND w.include_in_store
+               AND w.organization_id = $2
+             JOIN branches br ON br.id = w.branch_id AND br.active AND br.organization_id = $2
+             WHERE wi.variant_id = $1 AND wi.quantity > 0
+               AND ($3::uuid IS NULL OR w.branch_id = $3)
+             ORDER BY (w.branch_id = $3) DESC, w.priority, wi.quantity DESC, br.code
+             FOR UPDATE OF wi`,
             [variantId, orgId, pickupBranchId])
           const available = piles.reduce((sum: number, r: any) => sum + Number(r.quantity), 0)
           // The error carries the exact correction (variant + available)
@@ -2231,12 +2671,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           for (const pile of piles) {
             if (remaining <= 0) break
             const take = Math.min(remaining, Number(pile.quantity))
-            const dec = await tx.query(
-              `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-               WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3 RETURNING quantity`,
-              [pile.branch_id, variantId, take])
-            if (!dec.length) fail(`المخزون لا يكفي للصنف ${line.productName}`, 409)
-            line.allocations.push({ branchId: pile.branch_id, quantity: take })
+            await adjustWarehouseStock(tx, { branchId: pile.branch_id,
+              warehouseId: pile.warehouse_id, variantId, delta: -take,
+              reservedDelta: take })
+            line.allocations.push({ branchId: pile.branch_id,
+              warehouseId: pile.warehouse_id, quantity: take })
             remaining -= take
           }
         }
@@ -2281,12 +2720,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             [order.id, l.variantId, l.productName, l.size, l.color, l.qty, l.unitPrice, l.unitCost, l.total]))[0]
           for (const a of l.allocations) {
             await tx.query(
-              `INSERT INTO online_order_allocations(order_id, order_item_id, branch_id, variant_id, quantity)
-               VALUES ($1,$2,$3,$4,$5)`, [order.id, item.id, a.branchId, l.variantId, a.quantity])
-            await tx.query(
-              `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id)
-               VALUES ($1,$2,$3,'ONLINE_ORDER',$4,'online_order',$5)`,
-              [orgId, a.branchId, l.variantId, -a.quantity, order.id])
+              `INSERT INTO online_order_allocations(order_id, order_item_id, branch_id, warehouse_id, variant_id, quantity)
+               VALUES ($1,$2,$3,$4,$5,$6)`,
+              [order.id, item.id, a.branchId, a.warehouseId, l.variantId, a.quantity])
+            await stockMovement(tx, { orgId, branchId: a.branchId,
+              warehouseId: a.warehouseId, variantId: l.variantId,
+              type: 'ONLINE_ORDER', quantity: -a.quantity,
+              referenceType: 'online_order', referenceId: order.id,
+              unitCost: l.unitCost })
           }
         }
         return json(publicOnlineOrderJson(await onlineOrderWithItems(tx, order.id)), 201)
@@ -2596,6 +3037,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         await tx.query(
           'INSERT INTO user_branches(organization_id, user_id, branch_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
           [orgId, user.id, rows[0].id])
+        await tx.query(
+          'INSERT INTO warehouses(organization_id, branch_id, name, priority) VALUES ($1,$2,$3,10)',
+          [orgId, rows[0].id, name])
         await audit(tx, user, 'create', 'branch', rows[0].id, { code, name })
         return json(rows[0], 201)
       })
@@ -2648,6 +3092,717 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           `UPDATE branches SET ${sets.join(', ')} WHERE id = $${vals.length - 1} AND organization_id = $${vals.length} RETURNING *`, vals)
         return json(rows[0])
       })
+    }
+
+    // ---- warehouses ------------------------------------------------------
+    // Each warehouse is independent: stock, capital, accounts, stocktake,
+    // movements and daily sales. The drawer stays branch-level; every
+    // pound of sales knows which warehouse's goods it came from.
+    const warehouseJson = (r: any) => ({
+      ...aliasRow(r),
+      branchName: r.branch_name ?? null,
+      isSellable: Boolean(r.is_sellable), includeInStore: Boolean(r.include_in_store),
+      allowNegative: Boolean(r.allow_negative), active: Boolean(r.active),
+      priority: Number(r.priority || 0),
+      variantsCount: Number(r.variants_count || 0),
+      pieces: Number(r.pieces || 0), reserved: Number(r.reserved || 0),
+      ...(isManager ? {
+        costValue: money(r.cost_value), sellValue: money(r.sell_value),
+        todaySales: money(r.today_sales), todayProfit: money(r.today_profit),
+      } : {}),
+      lastStocktakeAt: r.last_stocktake_at || null,
+    })
+    const WAREHOUSE_STATS = `
+      (SELECT COUNT(*)::int FROM warehouse_inventory wi
+        WHERE wi.warehouse_id = w.id AND wi.quantity <> 0) AS variants_count,
+      COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+        WHERE wi.warehouse_id = w.id), 0)::int AS pieces,
+      COALESCE((SELECT SUM(wi.reserved) FROM warehouse_inventory wi
+        WHERE wi.warehouse_id = w.id), 0)::int AS reserved,
+      COALESCE((SELECT SUM(wi.quantity * v.cost_price) FROM warehouse_inventory wi
+        JOIN product_variants v ON v.id = wi.variant_id
+        WHERE wi.warehouse_id = w.id), 0) AS cost_value,
+      COALESCE((SELECT SUM(wi.quantity * v.sell_price) FROM warehouse_inventory wi
+        JOIN product_variants v ON v.id = wi.variant_id
+        WHERE wi.warehouse_id = w.id), 0) AS sell_value,
+      COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE si.warehouse_id = w.id AND s.status = 'completed'
+          AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+            = (now() AT TIME ZONE 'Africa/Cairo')::date), 0)
+      - COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
+        JOIN sale_returns sr ON sr.id = sri.sale_return_id
+        WHERE sri.warehouse_id = w.id AND sr.status = 'completed'
+          AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
+            = (now() AT TIME ZONE 'Africa/Cairo')::date), 0) AS today_sales,
+      COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0))
+          - si.quantity * si.unit_cost)
+        FROM sale_items si JOIN sales s ON s.id = si.sale_id
+        WHERE si.warehouse_id = w.id AND s.status = 'completed'
+          AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+            = (now() AT TIME ZONE 'Africa/Cairo')::date), 0) AS today_profit,
+      (SELECT MAX(completed_at) FROM warehouse_stocktake_sessions st
+        WHERE st.warehouse_id = w.id AND st.status = 'completed') AS last_stocktake_at`
+    if (p === '/warehouses' && method === 'GET') {
+      const all = u.searchParams.get('all') === '1'
+      const targetBranch = u.searchParams.get('branchId') || branchId
+      if (!all && !targetBranch) return err('المستخدم غير مرتبط بفرع', 400)
+      if (targetBranch && !isUuid(targetBranch)) fail('الفرع غير موجود في متجرك', 404)
+      const rows = await db.query(
+        `SELECT w.*, b.name AS branch_name, ${WAREHOUSE_STATS}
+         FROM warehouses w JOIN branches b ON b.id = w.branch_id
+         WHERE w.organization_id = $1 AND ($3 OR w.branch_id = $2)
+         ORDER BY b.code, w.priority, w.created_at, w.id`,
+        [orgId, targetBranch, all])
+      const items = rows.map(warehouseJson)
+      return json({ items, total: items.length,
+        totals: isManager ? {
+          pieces: items.reduce((a: number, x: any) => a + x.pieces, 0),
+          costValue: money(items.reduce((a: number, x: any) => a + (x.costValue || 0), 0)),
+          sellValue: money(items.reduce((a: number, x: any) => a + (x.sellValue || 0), 0)),
+          todaySales: money(items.reduce((a: number, x: any) => a + (x.todaySales || 0), 0)),
+        } : null })
+    }
+    if (p === '/warehouses' && method === 'POST') {
+      if (!isManager) fail('إضافة المخازن للمدير فقط', 403)
+      const targetBranch = isUuid(body.branchId) ? body.branchId : branchId
+      if (!targetBranch) fail('اختر الفرع أولًا')
+      const name = String(body.name || '').trim().slice(0, 80)
+      if (!name) fail('اسم المخزن مطلوب')
+      const code = body.code ? String(body.code).trim().toUpperCase().slice(0, 16) : null
+      const priority = body.priority == null ? 100
+        : strictInt(body.priority, 'أولوية المخزن', { min: 0 })
+      return await db.tx(async (tx) => {
+        const branch = (await tx.query(
+          'SELECT id, active FROM branches WHERE id = $1 AND organization_id = $2',
+          [targetBranch, orgId]))[0]
+        if (!branch) fail('الفرع غير موجود في متجرك', 404)
+        if (user.role !== 'admin' && targetBranch !== user.branch_id) {
+          const access = await tx.query(
+            'SELECT 1 FROM user_branches WHERE user_id = $1 AND branch_id = $2',
+            [user.id, targetBranch])
+          if (!access.length) fail('ليس لديك صلاحية على هذا الفرع', 403)
+        }
+        const dup = await tx.query(
+          'SELECT 1 FROM warehouses WHERE branch_id = $1 AND lower(name) = lower($2) AND active',
+          [targetBranch, name])
+        if (dup.length) fail(`فيه مخزن بنفس الاسم «${name}» في الفرع ده`, 409)
+        const row = (await tx.query(
+          `INSERT INTO warehouses(organization_id, branch_id, name, code, is_sellable,
+             include_in_store, priority, allow_negative)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+          [orgId, targetBranch, name, code, body.isSellable !== false,
+           body.includeInStore !== false, priority, body.allowNegative === true]))[0]
+        await audit(tx, user, 'create', 'warehouse', row.id, { name, branchId: targetBranch })
+        const full = (await tx.query(
+          `SELECT w.*, b.name AS branch_name, ${WAREHOUSE_STATS}
+           FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1`,
+          [row.id]))[0]
+        return json(warehouseJson(full), 201)
+      })
+    }
+    const warehouseMatch = p.match(/^\/warehouses\/([0-9a-f-]{36})$/i)
+    if (warehouseMatch && (method === 'PATCH' || method === 'DELETE')) {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      return await db.tx(async (tx) => {
+        const wh = (await tx.query(
+          'SELECT * FROM warehouses WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+          [warehouseMatch[1], orgId]))[0]
+        if (!wh) fail('المخزن غير موجود في متجرك', 404)
+        if (method === 'DELETE') {
+          const [refs] = await tx.query(
+            `SELECT
+               (SELECT COALESCE(SUM(ABS(quantity)),0)::int FROM warehouse_inventory WHERE warehouse_id = $1) AS stock,
+               (SELECT COUNT(*)::int FROM stock_movements WHERE warehouse_id = $1) AS movements,
+               (SELECT COUNT(*)::int FROM sale_items WHERE warehouse_id = $1)
+               + (SELECT COUNT(*)::int FROM purchase_items WHERE warehouse_id = $1) AS lines`,
+            [wh.id])
+          if (Number(refs.stock) > 0)
+            fail('لا يمكن حذف مخزن فيه بضاعة — حوّل بضاعته لمخزن تاني الأول', 409)
+          if (Number(refs.movements) > 0 || Number(refs.lines) > 0)
+            fail('لا يمكن حذف مخزن له تاريخ (حركات/فواتير) — عطّله بدل الحذف عشان الحسابات تفضل سليمة', 409)
+          const [activeCount] = await tx.query(
+            'SELECT COUNT(*)::int AS n FROM warehouses WHERE branch_id = $1 AND active', [wh.branch_id])
+          if (wh.active && Number(activeCount.n) <= 1)
+            fail('لا يمكن حذف المخزن الوحيد للفرع', 409)
+          await tx.query('DELETE FROM warehouse_stocktake_items WHERE session_id IN (SELECT id FROM warehouse_stocktake_sessions WHERE warehouse_id = $1)', [wh.id])
+          await tx.query('DELETE FROM warehouse_stocktake_sessions WHERE warehouse_id = $1', [wh.id])
+          await tx.query('DELETE FROM warehouse_inventory WHERE warehouse_id = $1', [wh.id])
+          await tx.query('DELETE FROM warehouses WHERE id = $1', [wh.id])
+          await audit(tx, user, 'delete', 'warehouse', wh.id, { name: wh.name })
+          return json({ ok: true })
+        }
+        const sets: string[] = []; const vals: any[] = []
+        if (body.name !== undefined) {
+          const name = String(body.name || '').trim().slice(0, 80)
+          if (!name) fail('اسم المخزن مطلوب')
+          const dup = await tx.query(
+            'SELECT 1 FROM warehouses WHERE branch_id = $1 AND lower(name) = lower($2) AND active AND id <> $3',
+            [wh.branch_id, name, wh.id])
+          if (dup.length) fail(`فيه مخزن بنفس الاسم «${name}» في الفرع ده`, 409)
+          vals.push(name); sets.push(`name = $${vals.length}`)
+        }
+        if (body.code !== undefined) {
+          vals.push(body.code ? String(body.code).trim().toUpperCase().slice(0, 16) : null)
+          sets.push(`code = $${vals.length}`)
+        }
+        for (const [key, col] of [['isSellable', 'is_sellable'],
+            ['includeInStore', 'include_in_store'], ['allowNegative', 'allow_negative']] as const) {
+          if (body[key] !== undefined) {
+            if (typeof body[key] !== 'boolean') fail(`قيمة ${key} لازم تكون true أو false`)
+            vals.push(body[key]); sets.push(`${col} = $${vals.length}`)
+          }
+        }
+        if (body.priority !== undefined) {
+          vals.push(strictInt(body.priority, 'أولوية المخزن', { min: 0 }))
+          sets.push(`priority = $${vals.length}`)
+        }
+        if (body.active !== undefined) {
+          if (typeof body.active !== 'boolean') fail('قيمة active لازم تكون true أو false')
+          if (body.active === false && wh.active) {
+            const [stock] = await tx.query(
+              `SELECT COALESCE(SUM(ABS(quantity)),0)::int AS pieces,
+                      COALESCE(SUM(reserved),0)::int AS reserved
+               FROM warehouse_inventory WHERE warehouse_id = $1`, [wh.id])
+            if (Number(stock.pieces) > 0)
+              fail('لا يمكن تعطيل مخزن فيه بضاعة — حوّل بضاعته لمخزن تاني الأول', 409)
+            if (Number(stock.reserved) > 0)
+              fail('فيه حجوزات متجر على المخزن ده — استنى تنفيذها أو إلغاءها الأول', 409)
+            const [activeCount] = await tx.query(
+              'SELECT COUNT(*)::int AS n FROM warehouses WHERE branch_id = $1 AND active', [wh.branch_id])
+            if (Number(activeCount.n) <= 1)
+              fail('لا يمكن تعطيل المخزن الوحيد للفرع', 409)
+          }
+          vals.push(body.active); sets.push(`active = $${vals.length}`)
+        }
+        if (!sets.length) fail('لا توجد تعديلات')
+        vals.push(wh.id)
+        const rows = await tx.query(
+          `UPDATE warehouses SET ${sets.join(', ')}, updated_at = now()
+           WHERE id = $${vals.length} RETURNING *`, vals)
+        await audit(tx, user, 'update', 'warehouse', wh.id, { name: rows[0].name })
+        const full = (await tx.query(
+          `SELECT w.*, b.name AS branch_name, ${WAREHOUSE_STATS}
+           FROM warehouses w JOIN branches b ON b.id = w.branch_id WHERE w.id = $1`,
+          [wh.id]))[0]
+        return json(warehouseJson(full))
+      })
+    }
+    const warehouseDetailMatch = p.match(/^\/warehouses\/([0-9a-f-]{36})\/(inventory|movements|sales|stocktakes|users|min-quantity)$/i)
+    const loadWarehouseOr404 = async (id: string) => {
+      const row = (await db.query(
+        `SELECT w.*, b.name AS branch_name, ${WAREHOUSE_STATS}
+         FROM warehouses w JOIN branches b ON b.id = w.branch_id
+         WHERE w.id = $1 AND w.organization_id = $2`, [id, orgId]))[0]
+      if (!row) fail('المخزن غير موجود في متجرك', 404)
+      return row
+    }
+    if (warehouseMatch && method === 'GET') {
+      if (!isManager) fail('حسابات المخزن للمدير فقط', 403)
+      const wh = await loadWarehouseOr404(warehouseMatch[1])
+      const fromRaw = u.searchParams.get('from'), toRaw = u.searchParams.get('to')
+      const from = fromRaw ? parseDateInput(fromRaw, null, 'تاريخ بداية الفترة')! : cairoDate()
+      const to = toRaw ? parseDateInput(toRaw, null, 'تاريخ نهاية الفترة')! : cairoDate()
+      if (from > to) fail('تاريخ بداية الفترة بعد تاريخ نهايتها — راجع الفترة')
+      const [accounts] = await db.query(
+        `SELECT
+           COALESCE((SELECT SUM(pi.total - pi.discount_amount) FROM purchase_items pi
+             JOIN purchases pu ON pu.id = pi.purchase_id
+             WHERE pi.warehouse_id = $1 AND pu.status = 'completed'
+               AND (pu.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date), 0) AS purchases,
+           COALESCE((SELECT SUM(pri.total) FROM purchase_return_items pri
+             JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+             WHERE pri.warehouse_id = $1 AND pr.status = 'completed'
+               AND (pr.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date), 0) AS purchase_returns,
+           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $2::date AND $3::date), 0) AS sales_revenue,
+           COALESCE((SELECT SUM(si.quantity * si.unit_cost)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $2::date AND $3::date), 0) AS sales_cogs,
+           COALESCE((SELECT SUM(si.quantity) FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $2::date AND $3::date), 0)::int AS sales_pieces,
+           COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+             WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
+               AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $2::date AND $3::date), 0) AS sale_returns,
+           COALESCE((SELECT SUM(sri.quantity * si.unit_cost) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+             JOIN sale_items si ON si.id = sri.sale_item_id
+             WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
+               AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $2::date AND $3::date), 0) AS sale_returns_cogs,
+           COALESCE((SELECT SUM(i.quantity * COALESCE(i.unit_cost, v.cost_price))
+             FROM stock_transfer_items i JOIN stock_transfers t ON t.id = i.transfer_id
+             JOIN product_variants v ON v.id = i.variant_id
+             WHERE t.to_warehouse_id = $1 AND t.status = 'completed'
+               AND COALESCE(t.completed_at, t.created_at) >= ($2::date::timestamp AT TIME ZONE 'Africa/Cairo')
+               AND COALESCE(t.completed_at, t.created_at) < (($3::date + 1)::timestamp AT TIME ZONE 'Africa/Cairo')), 0) AS transfers_in,
+           COALESCE((SELECT SUM(i.quantity * COALESCE(i.unit_cost, v.cost_price))
+             FROM stock_transfer_items i JOIN stock_transfers t ON t.id = i.transfer_id
+             JOIN product_variants v ON v.id = i.variant_id
+             WHERE t.from_warehouse_id = $1 AND t.status = 'completed'
+               AND COALESCE(t.completed_at, t.created_at) >= ($2::date::timestamp AT TIME ZONE 'Africa/Cairo')
+               AND COALESCE(t.completed_at, t.created_at) < (($3::date + 1)::timestamp AT TIME ZONE 'Africa/Cairo')), 0) AS transfers_out,
+           COALESCE((SELECT SUM(sm.quantity * COALESCE(sm.unit_cost, v.cost_price))
+             FROM stock_movements sm JOIN product_variants v ON v.id = sm.variant_id
+             WHERE sm.warehouse_id = $1 AND sm.type = 'ADJUSTMENT'
+               AND (sm.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date), 0) AS stocktake_diff_value,
+           COALESCE((SELECT SUM(amount) FROM expenses
+             WHERE warehouse_id = $1
+               AND COALESCE(legacy_date::date, (created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $2::date AND $3::date), 0) AS expenses,
+           COALESCE((SELECT SUM(sm.quantity * COALESCE(sm.unit_cost, v.cost_price))
+             FROM stock_movements sm JOIN product_variants v ON v.id = sm.variant_id
+             WHERE sm.warehouse_id = $1
+               AND (sm.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date), 0) AS period_stock_change_value`,
+        [wh.id, from, to])
+      const daily = await db.query(
+        `SELECT d::date AS day,
+           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0)
+           - COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+             WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
+               AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS sales,
+           COALESCE((SELECT SUM(si.quantity) FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0)::int AS pieces
+         FROM generate_series($2::date, $3::date, interval '1 day') d
+         ORDER BY d DESC LIMIT 62`,
+        [wh.id, from, to])
+      const revenue = money(Number(accounts.sales_revenue) - Number(accounts.sale_returns))
+      const cogs = money(Number(accounts.sales_cogs) - Number(accounts.sale_returns_cogs))
+      const currentCapital = money(wh.cost_value)
+      return json({
+        warehouse: warehouseJson(wh), from, to,
+        accounts: {
+          currentCapital, sellValue: money(wh.sell_value),
+          openingCapital: money(currentCapital - Number(accounts.period_stock_change_value)),
+          purchases: money(accounts.purchases),
+          purchaseReturns: money(accounts.purchase_returns),
+          salesRevenue: revenue, salesCogs: cogs,
+          grossProfit: money(revenue - cogs),
+          salesPieces: Number(accounts.sales_pieces || 0),
+          saleReturns: money(accounts.sale_returns),
+          transfersIn: money(accounts.transfers_in),
+          transfersOut: money(accounts.transfers_out),
+          stocktakeDiffValue: money(accounts.stocktake_diff_value),
+          expenses: money(accounts.expenses),
+          netProfit: money(revenue - cogs - Number(accounts.expenses)),
+        },
+        dailySales: daily.map((r: any) => ({
+          date: dateOnly(r.day), sales: money(r.sales), pieces: Number(r.pieces || 0) })),
+      })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'inventory' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      const q = (u.searchParams.get('q') || '').trim()
+      const { page, pageSize, offset } = pageParams(u, 200)
+      const [countRow] = await db.query(
+        `SELECT COUNT(*)::int AS total FROM warehouse_inventory wi
+         JOIN product_variants v ON v.id = wi.variant_id
+         JOIN products pr ON pr.id = v.product_id
+         WHERE wi.warehouse_id = $1
+           AND ($2 = '' OR pr.name ILIKE '%' || $2 || '%' OR v.sku ILIKE '%' || $2 || '%'
+                OR v.barcode = $3)`,
+        [wh.id, escapeLike(q), canonicalBarcode(q)])
+      const rows = await db.query(
+        `SELECT wi.quantity, wi.reserved, wi.min_quantity, wi.first_stocked_at,
+           v.id AS variant_id, v.sku, v.barcode, v.size, v.color,
+           v.cost_price, v.sell_price, v.min_quantity AS variant_min,
+           pr.name AS product_name,
+           (SELECT MAX(COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date))
+            FROM sale_items si JOIN sales s ON s.id = si.sale_id
+            WHERE si.warehouse_id = $1 AND si.variant_id = v.id AND s.status = 'completed') AS last_sale_at,
+           COALESCE((SELECT SUM(wi2.quantity) FROM warehouse_inventory wi2
+             JOIN warehouses w2 ON w2.id = wi2.warehouse_id
+             WHERE wi2.variant_id = v.id AND w2.branch_id = $4 AND w2.id <> $1 AND w2.active), 0)::int AS other_warehouses_qty
+         FROM warehouse_inventory wi
+         JOIN product_variants v ON v.id = wi.variant_id
+         JOIN products pr ON pr.id = v.product_id
+         WHERE wi.warehouse_id = $1
+           AND ($2 = '' OR pr.name ILIKE '%' || $2 || '%' OR v.sku ILIKE '%' || $2 || '%'
+                OR v.barcode = $3)
+         ORDER BY pr.name, v.sku LIMIT $5 OFFSET $6`,
+        [wh.id, escapeLike(q), canonicalBarcode(q), wh.branch_id, pageSize, offset])
+      return json({ warehouse: warehouseJson(wh),
+        items: rows.map((r: any) => ({
+          variantId: r.variant_id, productName: r.product_name, sku: r.sku,
+          barcode: r.barcode, size: r.size, color: r.color,
+          quantity: Number(r.quantity), reserved: Number(r.reserved || 0),
+          minQuantity: r.min_quantity == null ? Number(r.variant_min || 0) : Number(r.min_quantity),
+          costPrice: cost4(r.cost_price), sellPrice: money(r.sell_price),
+          costValue: money(Number(r.quantity) * Number(r.cost_price)),
+          lastSaleAt: r.last_sale_at ? dateOnly(r.last_sale_at) : null,
+          otherWarehousesQty: Number(r.other_warehouses_qty || 0),
+        })), ...pageMeta(Number(countRow.total || 0), page, pageSize) })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'movements' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      const { page, pageSize, offset } = pageParams(u, 200)
+      const [countRow] = await db.query(
+        'SELECT COUNT(*)::int AS total FROM stock_movements WHERE warehouse_id = $1', [wh.id])
+      const rows = await db.query(
+        `SELECT sm.*, v.sku, v.size, v.color, pr.name AS product_name, usr.name AS user_name
+         FROM stock_movements sm
+         JOIN product_variants v ON v.id = sm.variant_id
+         JOIN products pr ON pr.id = v.product_id
+         LEFT JOIN users usr ON usr.id = sm.user_id
+         WHERE sm.warehouse_id = $1 ORDER BY sm.created_at DESC LIMIT $2 OFFSET $3`,
+        [wh.id, pageSize, offset])
+      return json({ warehouse: warehouseJson(wh),
+        items: rows.map((r: any) => ({ ...aliasRow(r),
+          quantity: Number(r.quantity), unitCost: r.unit_cost == null ? null : cost4(r.unit_cost),
+          productName: r.product_name, sku: r.sku, size: r.size, color: r.color,
+          userName: r.user_name || null })),
+        ...pageMeta(Number(countRow.total || 0), page, pageSize) })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'sales' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      const fromRaw = u.searchParams.get('from'), toRaw = u.searchParams.get('to')
+      const from = fromRaw ? parseDateInput(fromRaw, null, 'تاريخ بداية الفترة')! : cairoDate()
+      const to = toRaw ? parseDateInput(toRaw, null, 'تاريخ نهاية الفترة')! : cairoDate()
+      if (from > to) fail('تاريخ بداية الفترة بعد تاريخ نهايتها — راجع الفترة')
+      const rows = await db.query(
+        `SELECT d::date AS day,
+           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS gross,
+           COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+             WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
+               AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS returns,
+           COALESCE((SELECT SUM(si.quantity * si.unit_cost)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS cogs,
+           COALESCE((SELECT SUM(si.quantity) FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0)::int AS pieces,
+           (SELECT COUNT(DISTINCT s.id)::int FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = $1 AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date) AS invoices
+         FROM generate_series($2::date, $3::date, interval '1 day') d ORDER BY d DESC LIMIT 366`,
+        [wh.id, from, to])
+      const items = rows.map((r: any) => ({
+        date: dateOnly(r.day), grossSales: money(r.gross), returns: money(r.returns),
+        netSales: money(Number(r.gross) - Number(r.returns)),
+        cogs: money(r.cogs), profit: money(Number(r.gross) - Number(r.returns) - Number(r.cogs)),
+        pieces: Number(r.pieces || 0), invoices: Number(r.invoices || 0) }))
+      return json({ warehouse: warehouseJson(wh), from, to, items,
+        totals: { netSales: money(items.reduce((a: number, x: any) => a + x.netSales, 0)),
+          profit: money(items.reduce((a: number, x: any) => a + x.profit, 0)),
+          pieces: items.reduce((a: number, x: any) => a + x.pieces, 0) } })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'stocktakes' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      const rows = await db.query(
+        `SELECT st.*, usr.name AS user_name,
+           (SELECT COUNT(*)::int FROM warehouse_stocktake_items i WHERE i.session_id = st.id) AS items_count,
+           (SELECT COUNT(*)::int FROM warehouse_stocktake_items i
+             WHERE i.session_id = st.id AND i.counted_quantity IS NOT NULL) AS counted_count,
+           (SELECT COALESCE(SUM(i.counted_quantity - i.expected_quantity),0)::int
+             FROM warehouse_stocktake_items i
+             WHERE i.session_id = st.id AND i.counted_quantity IS NOT NULL) AS difference
+         FROM warehouse_stocktake_sessions st
+         LEFT JOIN users usr ON usr.id = st.created_by
+         WHERE st.warehouse_id = $1 ORDER BY st.created_at DESC LIMIT 100`, [wh.id])
+      return json({ warehouse: warehouseJson(wh),
+        items: rows.map((r: any) => ({ ...aliasRow(r), userName: r.user_name || null,
+          itemsCount: r.items_count, countedCount: r.counted_count,
+          difference: Number(r.difference || 0) })), total: rows.length })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'stocktakes' && method === 'POST') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      return await db.tx(async (tx) => {
+        const session = (await tx.query(
+          `INSERT INTO warehouse_stocktake_sessions(organization_id, branch_id, warehouse_id, status, notes, created_by)
+           VALUES ($1,$2,$3,'draft',$4,$5) RETURNING *`,
+          [orgId, wh.branch_id, wh.id,
+           typeof body.notes === 'string' ? body.notes.slice(0, 500) : null, user.id]))[0]
+        await tx.query(
+          `INSERT INTO warehouse_stocktake_items(session_id, variant_id, expected_quantity)
+           SELECT $1, variant_id, quantity FROM warehouse_inventory WHERE warehouse_id = $2`,
+          [session.id, wh.id])
+        await audit(tx, user, 'create', 'warehouse_stocktake', session.id, { warehouseId: wh.id })
+        return json({ ...aliasRow(session), warehouseId: wh.id }, 201)
+      })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'min-quantity' && method === 'POST') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      if (!isUuid(body.variantId)) fail('صنف غير صالح')
+      const minQuantity = body.minQuantity == null ? null
+        : strictInt(body.minQuantity, 'حد التنبيه', { min: 0 })
+      await db.query(
+        `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity, min_quantity)
+         VALUES ($1,$2,0,$3)
+         ON CONFLICT (warehouse_id, variant_id) DO UPDATE SET min_quantity = $3, updated_at = now()`,
+        [wh.id, body.variantId, minQuantity])
+      return json({ ok: true, warehouseId: wh.id, variantId: body.variantId, minQuantity })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'users' && method === 'GET') {
+      if (user.role !== 'admin') fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      const rows = await db.query(
+        `SELECT u.id, u.name, u.username, u.role,
+           EXISTS (SELECT 1 FROM user_warehouses uw
+             WHERE uw.user_id = u.id AND uw.warehouse_id = $2) AS assigned
+         FROM users u WHERE u.organization_id = $1 AND u.active ORDER BY u.name`,
+        [orgId, wh.id])
+      return json({ warehouse: warehouseJson(wh), items: rows })
+    }
+    if (warehouseDetailMatch && warehouseDetailMatch[2] === 'users' && method === 'PUT') {
+      if (user.role !== 'admin') fail('صلاحية غير كافية', 403)
+      const wh = await loadWarehouseOr404(warehouseDetailMatch[1])
+      const userIds = Array.isArray(body.userIds) ? body.userIds : []
+      if (userIds.some((id: any) => !isUuid(id))) fail('مستخدم غير صالح')
+      return await db.tx(async (tx) => {
+        await tx.query('DELETE FROM user_warehouses WHERE warehouse_id = $1', [wh.id])
+        for (const uid of userIds) {
+          const ok = await tx.query(
+            'SELECT 1 FROM users WHERE id = $1 AND organization_id = $2', [uid, orgId])
+          if (!ok.length) fail('مستخدم غير موجود في متجرك', 404)
+          await tx.query(
+            `INSERT INTO user_warehouses(organization_id, user_id, warehouse_id)
+             VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [orgId, uid, wh.id])
+        }
+        await audit(tx, user, 'update', 'warehouse_users', wh.id, { count: userIds.length })
+        return json({ ok: true, warehouseId: wh.id, userIds })
+      })
+    }
+    const stocktakeMatch = p.match(/^\/warehouse-stocktakes\/([0-9a-f-]{36})(?:\/(items|complete|cancel))?$/i)
+    if (stocktakeMatch && method === 'GET' && !stocktakeMatch[2]) {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const session = (await db.query(
+        `SELECT st.*, w.name AS warehouse_name FROM warehouse_stocktake_sessions st
+         JOIN warehouses w ON w.id = st.warehouse_id
+         WHERE st.id = $1 AND st.organization_id = $2`, [stocktakeMatch[1], orgId]))[0]
+      if (!session) fail('جلسة الجرد غير موجودة', 404)
+      const items = await db.query(
+        `SELECT i.*, v.sku, v.barcode, v.size, v.color, pr.name AS product_name
+         FROM warehouse_stocktake_items i
+         JOIN product_variants v ON v.id = i.variant_id
+         JOIN products pr ON pr.id = v.product_id
+         WHERE i.session_id = $1 ORDER BY pr.name, v.sku`, [session.id])
+      return json({ ...aliasRow(session), warehouseName: session.warehouse_name,
+        items: items.map((r: any) => ({ variantId: r.variant_id, productName: r.product_name,
+          sku: r.sku, barcode: r.barcode, size: r.size, color: r.color,
+          expectedQuantity: Number(r.expected_quantity),
+          countedQuantity: r.counted_quantity == null ? null : Number(r.counted_quantity),
+          reason: r.reason || null })) })
+    }
+    if (stocktakeMatch && stocktakeMatch[2] === 'items' && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const items = Array.isArray(body.items) ? body.items : []
+      if (!items.length) fail('لا توجد بنود عدّ')
+      return await db.tx(async (tx) => {
+        const session = (await tx.query(
+          'SELECT * FROM warehouse_stocktake_sessions WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+          [stocktakeMatch[1], orgId]))[0]
+        if (!session) fail('جلسة الجرد غير موجودة', 404)
+        if (session.status !== 'draft') fail('جلسة الجرد مقفولة', 409)
+        for (const raw of items) {
+          const it = raw && typeof raw === 'object' ? raw : {}
+          if (!isUuid(it.variantId)) fail('صنف غير صالح')
+          const counted = it.countedQuantity == null ? null
+            : strictInt(it.countedQuantity, 'الكمية المعدودة', { min: 0 })
+          const owned = await tx.query(
+            'SELECT 1 FROM product_variants WHERE id = $1 AND organization_id = $2',
+            [it.variantId, orgId])
+          if (!owned.length) fail('صنف غير موجود في متجرك', 404)
+          await tx.query(
+            `INSERT INTO warehouse_stocktake_items(session_id, variant_id, expected_quantity, counted_quantity, reason)
+             VALUES ($1,$2,COALESCE((SELECT quantity FROM warehouse_inventory
+               WHERE warehouse_id = $4 AND variant_id = $2),0),$3,$5)
+             ON CONFLICT (session_id, variant_id) DO UPDATE SET
+               counted_quantity = EXCLUDED.counted_quantity, reason = EXCLUDED.reason`,
+            [session.id, it.variantId, counted, session.warehouse_id,
+             typeof it.reason === 'string' ? it.reason.slice(0, 300) : null])
+        }
+        return json({ ok: true, saved: items.length })
+      })
+    }
+    if (stocktakeMatch && (stocktakeMatch[2] === 'complete' || stocktakeMatch[2] === 'cancel')
+        && method === 'POST') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      return await db.tx(async (tx) => {
+        const session = (await tx.query(
+          'SELECT * FROM warehouse_stocktake_sessions WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+          [stocktakeMatch[1], orgId]))[0]
+        if (!session) fail('جلسة الجرد غير موجودة', 404)
+        if (session.status !== 'draft') fail('جلسة الجرد مقفولة', 409)
+        if (stocktakeMatch[2] === 'cancel') {
+          await tx.query(
+            "UPDATE warehouse_stocktake_sessions SET status = 'cancelled' WHERE id = $1",
+            [session.id])
+          return json({ ok: true, status: 'cancelled' })
+        }
+        const items = await tx.query(
+          `SELECT i.*, v.cost_price FROM warehouse_stocktake_items i
+           JOIN product_variants v ON v.id = i.variant_id
+           WHERE i.session_id = $1 AND i.counted_quantity IS NOT NULL
+           ORDER BY i.variant_id FOR UPDATE OF i`, [session.id])
+        if (!items.length) fail('لا توجد أصناف معدودة لاعتمادها')
+        const results: any[] = []
+        for (const i of items) {
+          const cur = (await tx.query(
+            'SELECT quantity FROM warehouse_inventory WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE',
+            [session.warehouse_id, i.variant_id]))[0]
+          const before = Number(cur?.quantity || 0)
+          const actual = Number(i.counted_quantity)
+          if (actual !== before) {
+            await adjustWarehouseStock(tx, { branchId: session.branch_id,
+              warehouseId: session.warehouse_id, variantId: i.variant_id,
+              delta: actual - before, allowNegative: true })
+            await stockMovement(tx, { orgId, branchId: session.branch_id,
+              warehouseId: session.warehouse_id, variantId: i.variant_id,
+              type: 'ADJUSTMENT', quantity: actual - before,
+              referenceType: 'stocktake', referenceId: session.id,
+              userId: user.id, unitCost: cost4(i.cost_price) })
+          }
+          results.push({ variantId: i.variant_id, before, actual,
+            difference: actual - before })
+        }
+        await tx.query(
+          `UPDATE warehouse_stocktake_sessions SET status = 'completed', completed_at = now()
+           WHERE id = $1`, [session.id])
+        await audit(tx, user, 'complete', 'warehouse_stocktake', session.id,
+          { warehouseId: session.warehouse_id, counted: items.length })
+        return json({ ok: true, status: 'completed', counted: items.length, items: results })
+      })
+    }
+    if (p === '/warehouses/alerts' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const bad = needBranch(); if (bad) return bad
+      const low = await db.query(
+        `SELECT w.id AS warehouse_id, w.name AS warehouse_name, v.id AS variant_id,
+           v.sku, v.size, v.color, pr.name AS product_name, wi.quantity,
+           COALESCE(wi.min_quantity, v.min_quantity) AS min_quantity,
+           COALESCE((SELECT SUM(wi2.quantity) FROM warehouse_inventory wi2
+             JOIN warehouses w2 ON w2.id = wi2.warehouse_id
+             WHERE wi2.variant_id = v.id AND w2.branch_id = $2 AND w2.id <> w.id AND w2.active), 0)::int AS elsewhere_qty,
+           (SELECT w3.name FROM warehouse_inventory wi3
+             JOIN warehouses w3 ON w3.id = wi3.warehouse_id
+             WHERE wi3.variant_id = v.id AND w3.branch_id = $2 AND w3.id <> w.id
+               AND w3.active AND wi3.quantity > 0
+             ORDER BY wi3.quantity DESC LIMIT 1) AS elsewhere_name
+         FROM warehouse_inventory wi
+         JOIN warehouses w ON w.id = wi.warehouse_id AND w.active
+         JOIN product_variants v ON v.id = wi.variant_id
+         JOIN products pr ON pr.id = v.product_id
+         WHERE w.organization_id = $1 AND w.branch_id = $2
+           AND wi.quantity <= COALESCE(wi.min_quantity, v.min_quantity)
+         ORDER BY wi.quantity, pr.name LIMIT 200`, [orgId, branchId])
+      const pending = await db.query(
+        `SELECT t.id, t.status, t.created_at, fw.name AS from_warehouse_name,
+           tw.name AS to_warehouse_name,
+           (SELECT COALESCE(SUM(quantity),0)::int FROM stock_transfer_items i WHERE i.transfer_id = t.id) AS pieces
+         FROM stock_transfers t
+         LEFT JOIN warehouses fw ON fw.id = t.from_warehouse_id
+         LEFT JOIN warehouses tw ON tw.id = t.to_warehouse_id
+         WHERE t.organization_id = $1 AND t.status IN ('draft','approved','shipped')
+           AND (t.from_branch_id = $2 OR t.to_branch_id = $2)
+         ORDER BY t.created_at LIMIT 100`, [orgId, branchId])
+      const stale = await db.query(
+        `SELECT w.id, w.name,
+           (SELECT MAX(completed_at) FROM warehouse_stocktake_sessions st
+             WHERE st.warehouse_id = w.id AND st.status = 'completed') AS last_stocktake_at
+         FROM warehouses w
+         WHERE w.organization_id = $1 AND w.branch_id = $2 AND w.active
+           AND NOT EXISTS (SELECT 1 FROM warehouse_stocktake_sessions st
+             WHERE st.warehouse_id = w.id AND st.status = 'completed'
+               AND st.completed_at >= now() - interval '30 days')`,
+        [orgId, branchId])
+      return json({
+        lowStock: low.map((r: any) => ({ warehouseId: r.warehouse_id,
+          warehouseName: r.warehouse_name, variantId: r.variant_id,
+          productName: r.product_name, sku: r.sku, size: r.size, color: r.color,
+          quantity: Number(r.quantity), minQuantity: Number(r.min_quantity || 0),
+          elsewhereQty: Number(r.elsewhere_qty || 0), elsewhereName: r.elsewhere_name || null })),
+        pendingTransfers: pending.map((r: any) => ({ id: r.id, status: r.status,
+          createdAt: r.created_at, fromWarehouseName: r.from_warehouse_name,
+          toWarehouseName: r.to_warehouse_name, pieces: Number(r.pieces || 0) })),
+        staleStocktakes: stale.map((r: any) => ({ warehouseId: r.id, warehouseName: r.name,
+          lastStocktakeAt: r.last_stocktake_at || null })),
+      })
+    }
+    if (p === '/reports/warehouses' && method === 'GET') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const bad = needBranch(); if (bad) return bad
+      const fromRaw = u.searchParams.get('from'), toRaw = u.searchParams.get('to')
+      const from = fromRaw ? parseDateInput(fromRaw, null, 'تاريخ بداية الفترة')! : cairoDate()
+      const to = toRaw ? parseDateInput(toRaw, null, 'تاريخ نهاية الفترة')! : cairoDate()
+      if (from > to) fail('تاريخ بداية الفترة بعد تاريخ نهايتها — راجع الفترة')
+      const rows = await db.query(
+        `SELECT w.id, w.name, w.branch_id, w.is_sellable, w.include_in_store, w.active,
+           COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+             WHERE wi.warehouse_id = w.id), 0)::int AS pieces,
+           COALESCE((SELECT SUM(wi.quantity * v.cost_price) FROM warehouse_inventory wi
+             JOIN product_variants v ON v.id = wi.variant_id
+             WHERE wi.warehouse_id = w.id), 0) AS cost_value,
+           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = w.id AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $3::date AND $4::date), 0)
+           - COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+             WHERE sri.warehouse_id = w.id AND sr.status = 'completed'
+               AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $3::date AND $4::date), 0) AS net_sales,
+           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0))
+               - si.quantity * si.unit_cost)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE si.warehouse_id = w.id AND s.status = 'completed'
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                 BETWEEN $3::date AND $4::date), 0) AS gross_profit,
+           COALESCE((SELECT SUM(pi.total - pi.discount_amount) FROM purchase_items pi
+             JOIN purchases pu ON pu.id = pi.purchase_id
+             WHERE pi.warehouse_id = w.id AND pu.status = 'completed'
+               AND (pu.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $3::date AND $4::date), 0) AS purchases
+         FROM warehouses w
+         WHERE w.organization_id = $1 AND w.branch_id = $2
+         ORDER BY w.priority, w.created_at`,
+        [orgId, branchId, from, to])
+      const warehouses = rows.map((r: any) => ({ id: r.id, name: r.name,
+        branchId: r.branch_id, isSellable: Boolean(r.is_sellable),
+        includeInStore: Boolean(r.include_in_store), active: Boolean(r.active),
+        pieces: Number(r.pieces || 0), costValue: money(r.cost_value),
+        netSales: money(r.net_sales), grossProfit: money(r.gross_profit),
+        purchases: money(r.purchases) }))
+      const [branchTotals] = await db.query(
+        `SELECT
+           COALESCE((SELECT SUM(total) FROM sales WHERE branch_id = $1 AND status = 'completed'
+             AND COALESCE(legacy_date::date, (created_at AT TIME ZONE 'Africa/Cairo')::date)
+               BETWEEN $2::date AND $3::date), 0) AS gross,
+           COALESCE((SELECT SUM(total) FROM sale_returns WHERE branch_id = $1 AND status = 'completed'
+             AND COALESCE(legacy_date::date, (created_at AT TIME ZONE 'Africa/Cairo')::date)
+               BETWEEN $2::date AND $3::date), 0) AS returns`,
+        [branchId, from, to])
+      return json({ from, to, branchId, warehouses,
+        totals: { pieces: warehouses.reduce((a: number, x: any) => a + x.pieces, 0),
+          costValue: money(warehouses.reduce((a: number, x: any) => a + x.costValue, 0)),
+          netSales: money(warehouses.reduce((a: number, x: any) => a + x.netSales, 0)),
+          grossProfit: money(warehouses.reduce((a: number, x: any) => a + x.grossProfit, 0)),
+          purchases: money(warehouses.reduce((a: number, x: any) => a + x.purchases, 0)) },
+        branchNetSales: money(Number(branchTotals.gross) - Number(branchTotals.returns)) })
     }
 
     if (p === '/users' && method === 'GET') {
@@ -2733,6 +3888,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       // metadata, no snake_case duplicates). The full shape stays for the
       // products/purchases/stocktake screens that edit those fields.
       const light = u.searchParams.get('fields') === 'light'
+      const warehouseFilter = u.searchParams.get('warehouseId') || ''
+      if (warehouseFilter && !isUuid(warehouseFilter)) fail('المخزن غير موجود في متجرك', 404)
+      if (warehouseFilter) {
+        const wh = await db.query(
+          'SELECT 1 FROM warehouses WHERE id = $1 AND organization_id = $2 AND branch_id = $3',
+          [warehouseFilter, orgId, branchId])
+        if (!wh.length) fail('المخزن غير موجود في هذا الفرع', 404)
+      }
       const qLike = escapeLike(q)
       const qBarcode = canonicalBarcode(q)
       const [countRow] = await db.query(
@@ -2749,7 +3912,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              'saleUnit', v.sale_unit, 'saleUnitFactor', v.sale_unit_factor,
              'quarterDozenPrice', v.quarter_dozen_price,
              'halfDozenPrice', v.half_dozen_price, 'dozenPrice', v.dozen_price,
-             'quantity', COALESCE(bi.quantity, 0))`
+             'quantity', CASE WHEN $9::uuid IS NOT NULL
+               THEN COALESCE((SELECT wi.quantity FROM warehouse_inventory wi
+                 WHERE wi.warehouse_id = $9 AND wi.variant_id = v.id), 0)
+               ELSE COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+                 JOIN warehouses w ON w.id = wi.warehouse_id
+                 WHERE wi.variant_id = v.id AND w.branch_id = $1
+                   AND w.active AND w.is_sellable), 0) END)`
         : `json_build_object(
              'id', v.id, 'sku', v.sku, 'barcode', v.barcode, 'size', v.size, 'color', v.color,
              'costPrice', v.cost_price, 'sellPrice', v.sell_price, 'minQuantity', v.min_quantity,
@@ -2757,7 +3926,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              'purchaseUnitFactor', v.purchase_unit_factor, 'saleUnit', v.sale_unit,
              'saleUnitFactor', v.sale_unit_factor, 'quarterDozenPrice', v.quarter_dozen_price,
              'halfDozenPrice', v.half_dozen_price, 'dozenPrice', v.dozen_price,
-             'quantity', COALESCE(bi.quantity, 0))`
+             'quantity', CASE WHEN $9::uuid IS NULL THEN COALESCE(bi.quantity, 0)
+               ELSE COALESCE((SELECT wi.quantity FROM warehouse_inventory wi
+                 WHERE wi.warehouse_id = $9 AND wi.variant_id = v.id), 0) END,
+             'branchQuantity', COALESCE(bi.quantity, 0),
+             'warehouseStock', COALESCE((SELECT json_agg(json_build_object(
+                 'warehouseId', w.id, 'warehouseName', w.name, 'quantity', wi.quantity,
+                 'reserved', wi.reserved) ORDER BY w.priority, w.created_at)
+               FROM warehouse_inventory wi JOIN warehouses w ON w.id = wi.warehouse_id
+               WHERE wi.variant_id = v.id AND w.branch_id = $1 AND w.active), '[]'::json))`
       const productCols = light
         ? 'pr.id, pr.name, pr.image, pr.category_id, pr.brand_id, pr.online_visible'
         : `pr.id, pr.name, pr.description, pr.category_id, pr.brand_id, pr.gender,
@@ -2781,7 +3958,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          GROUP BY pr.id, c.name, b.name
          ORDER BY pr.name, pr.id LIMIT $3 OFFSET $5`,
         [branchId, qBarcode, pageSize, orgId, cursor ? 0 : offset,
-         cursor ? cursor[0] : null, cursor ? cursor[1] : null, qLike],
+         cursor ? cursor[0] : null, cursor ? cursor[1] : null, qLike,
+         warehouseFilter || null],
       )
       const items = rows.map((r: any) => ({
         id: r.id, name: r.name,
@@ -2867,13 +4045,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              v.dozenPrice == null || v.dozenPrice === '' ? null : strictPrice(v.dozenPrice, 'سعر الدستة')],
           ))[0]
           const qty = strictInt(v.quantity, 'الكمية الافتتاحية', { min: 0, fallback: 0 })
-          await tx.query(
-            'INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)',
-            [branchId, variant.id, qty])
-          if (qty > 0) await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, user_id)
-             VALUES ($1,$2,$3,'OPENING_STOCK',$4,'product',$5)`, [orgId, branchId, variant.id, qty, user.id])
-          out.push({ ...variant, quantity: qty })
+          const wh = await resolveWarehouse(tx, orgId, branchId!,
+            v.warehouseId ?? body.warehouseId)
+          await adjustWarehouseStock(tx, { branchId: branchId!, warehouseId: wh.id,
+            variantId: variant.id, delta: qty })
+          if (qty > 0) await stockMovement(tx, { orgId, branchId: branchId!,
+            warehouseId: wh.id, variantId: variant.id, type: 'OPENING_STOCK',
+            quantity: qty, referenceType: 'product', userId: user.id,
+            unitCost: cost4(variant.cost_price) })
+          out.push({ ...variant, quantity: qty, warehouseId: wh.id })
         }
         await audit(tx, user, 'create', 'product', product.id, { name })
         return json({ ...product, variants: out }, 201)
@@ -3500,7 +4680,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const isDraft = body.status === 'draft'
       // Merge only identical variant+pack factor: a dozen line must keep its
       // pack price instead of collapsing into piece pricing.
-      const merged = new Map<string, { variantId: string; qty: number; factor: number; unit: string }>()
+      const merged = new Map<string, { variantId: string; qty: number; factor: number; unit: string; warehouseId: string | null }>()
       for (const it of items) {
         if (!it || typeof it !== 'object' || !isUuid(it.variantId)) fail('صنف غير صالح في الفاتورة')
         // strictInt refuses boolean/array coercion (true->1 piece,
@@ -3514,10 +4694,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           ? it.unit.trim().slice(0, 32)
           : factor === 12 ? 'dozen' : factor === 6 ? 'half_dozen'
             : factor === 3 ? 'quarter_dozen' : 'piece'
-        const key = `${it.variantId}::${factor}::${unit}`
+        if (it.warehouseId != null && it.warehouseId !== '' && !isUuid(it.warehouseId))
+          fail('المخزن غير موجود في متجرك', 404)
+        const warehouseId = isUuid(it.warehouseId) ? it.warehouseId : null
+        const key = `${it.variantId}::${factor}::${unit}::${warehouseId || ''}`
         const cur = merged.get(key)
         if (cur) cur.qty += qty
-        else merged.set(key, { variantId: it.variantId, qty, factor, unit })
+        else merged.set(key, { variantId: it.variantId, qty, factor, unit, warehouseId })
       }
 
       // A promoted manager who has not upgraded their credential yet
@@ -3568,15 +4751,17 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           if (prev.length) {
             if (!isManager && prev[0].user_id !== user.id) fail('صلاحية غير كافية', 403)
             const prevItems = await tx.query(
-              `SELECT si.*, v.sku, v.size, v.color, pr.name AS product_name
+              `SELECT si.*, v.sku, v.size, v.color, pr.name AS product_name, w.name AS warehouse_name
                FROM sale_items si JOIN product_variants v ON v.id = si.variant_id
-               JOIN products pr ON pr.id = v.product_id WHERE si.sale_id = $1`, [prev[0].id])
+               JOIN products pr ON pr.id = v.product_id
+               LEFT JOIN warehouses w ON w.id = si.warehouse_id WHERE si.sale_id = $1`, [prev[0].id])
             const prevCustomer = prev[0].customer_id
               ? (await tx.query('SELECT name, phone FROM customers WHERE id = $1', [prev[0].customer_id]))[0]
               : null
             return json({ ...aliasRow(prev[0]), duplicate: true, customer: prevCustomer || null,
               payments: await salePaymentsOf(tx, prev[0].id),
               items: prevItems.map((r: any) => ({ id: r.id, variantId: r.variant_id, quantity: Number(r.quantity),
+                warehouseId: r.warehouse_id || null, warehouseName: r.warehouse_name || null,
                 unit: r.unit || 'piece', factor: Number(r.unit_factor || 1),
                 unitPrice: Number(r.unit_price), total: Number(r.total),
                 variant: { sku: r.sku, size: r.size, color: r.color, product: { name: r.product_name } } })) })
@@ -3604,20 +4789,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         // Prices and cost come from the database, never from the client.
         let subtotal = 0
         const lines: any[] = []
-        for (const { variantId, qty, factor, unit } of [...merged.values()].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
+        for (const { variantId, qty, factor, unit, warehouseId } of [...merged.values()].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
           const v = (await tx.query(
             `SELECT v.*, pr.name AS product_name FROM product_variants v
              JOIN products pr ON pr.id = v.product_id WHERE v.id = $1 AND v.organization_id = $2`,
             [variantId, orgId]))[0]
           if (!v) fail('صنف غير موجود في متجرك', 404)
-          if (!isDraft) {
-            const dec = await tx.query(
-              `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-               WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3
-               RETURNING quantity`,
-              [branchId, variantId, qty])
-            if (!dec.length) fail(`المخزون لا يكفي للصنف ${v.sku}`, 409)
-          }
           const packPrice = factor === 3 ? v.quarter_dozen_price
             : factor === 6 ? v.half_dozen_price
             : factor === 12 ? v.dozen_price : null
@@ -3629,7 +4806,20 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               : money((Number(v.sell_price) / saleFactor) * qty)
           const unitPrice = Math.round((lineTotal / qty) * 10000) / 10000
           subtotal = money(subtotal + lineTotal)
-          lines.push({ variantId, qty, factor, unit, unitPrice, unitCost: money(v.cost_price), total: lineTotal, sku: v.sku, size: v.size, color: v.color, productName: v.product_name })
+          // The branch invoice mixes warehouses: each line records its
+          // source warehouse and deducts from that warehouse only. A
+          // variant held in several warehouses splits by priority.
+          const allocations = isDraft
+            ? [await resolveWarehouse(tx, orgId, branchId!, warehouseId, { sellable: true })
+                .then((wh) => ({ warehouseId: wh.id, warehouseName: wh.name, qty }))]
+            : await allocateWarehouseStock(tx, { orgId, branchId: branchId!,
+                variantId, qty, warehouseId, sellable: true, sku: v.sku })
+          const shares = splitLineTotal(lineTotal, allocations, qty)
+          allocations.forEach((a, idx) => lines.push({
+            variantId, qty: a.qty, factor, unit, unitPrice,
+            unitCost: cost4(v.cost_price), total: shares[idx],
+            warehouseId: a.warehouseId, warehouseName: a.warehouseName,
+            sku: v.sku, size: v.size, color: v.color, productName: v.product_name }))
         }
         if (discount < 0 || discount > subtotal) fail('خصم غير صالح')
         if (!isManager && !isDraft && subtotal > 0 && discount / subtotal > 0.05 && !managerApprovedBy) {
@@ -3672,14 +4862,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }
         for (const l of lines) {
           const inserted = await tx.query(
-            `INSERT INTO sale_items(sale_id, variant_id, quantity, unit_price, unit_cost, total, unit, unit_factor)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-            [sale.id, l.variantId, l.qty, l.unitPrice, l.unitCost, l.total, l.unit, l.factor])
+            `INSERT INTO sale_items(sale_id, variant_id, warehouse_id, quantity, unit_price, unit_cost, total, unit, unit_factor)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+            [sale.id, l.variantId, l.warehouseId, l.qty, l.unitPrice, l.unitCost, l.total, l.unit, l.factor])
           l.id = inserted[0]?.id
-          if (!isDraft) await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'SALE',$4,'sale',$5,$6)`,
-            [orgId, branchId, l.variantId, -l.qty, sale.id, user.id])
+          if (!isDraft) await stockMovement(tx, { orgId, branchId: branchId!,
+            warehouseId: l.warehouseId, variantId: l.variantId, type: 'SALE',
+            quantity: -l.qty, referenceType: 'sale', referenceId: sale.id,
+            userId: user.id, unitCost: l.unitCost })
         }
         await insertSalePayments(tx, orgId, branchId!, sale.id, isDraft ? [] : payment.allocations)
         if (!isDraft && payment.cash > 0) {
@@ -3698,6 +4888,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           : null
         return json({ ...aliasRow(sale), change, customer: customer || null, payments: payment.allocations,
           items: lines.map((l: any) => ({ id: l.id, variantId: l.variantId, quantity: l.qty,
+            warehouseId: l.warehouseId, warehouseName: l.warehouseName,
             unit: l.unit, factor: l.factor,
             unitPrice: l.unitPrice, ...(isManager ? { unitCost: l.unitCost } : {}), total: l.total,
             variant: { sku: l.sku, size: l.size, color: l.color, product: { name: l.productName } } })) }, 201)
@@ -3731,13 +4922,16 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const out = []
       for (const r of rows) {
         const its = await db.query(
-          `SELECT pi.*, v.sku, v.barcode, v.size, v.color, v.sell_price, pr.name AS product_name
+          `SELECT pi.*, v.sku, v.barcode, v.size, v.color, v.sell_price, pr.name AS product_name,
+             w.name AS warehouse_name
            FROM purchase_items pi JOIN product_variants v ON v.id = pi.variant_id
-           JOIN products pr ON pr.id = v.product_id WHERE pi.purchase_id = $1`, [r.id])
+           JOIN products pr ON pr.id = v.product_id
+           LEFT JOIN warehouses w ON w.id = pi.warehouse_id WHERE pi.purchase_id = $1`, [r.id])
         out.push({ ...aliasRow(r), taxAmount: money(r.tax_amount), taxRate: Number(r.tax_rate || 0),
           remaining: money(Math.max(0, Number(r.total) - Number(r.returned_amount || 0) - Number(r.paid || 0))),
           supplier: { id: r.supplier_id, name: r.supplier_name || '' },
           paymentMethod: r.payment_method || 'cash', items: its.map((i: any) => ({ id: i.id, variantId: i.variant_id, quantity: Number(i.quantity),
+            warehouseId: i.warehouse_id || null, warehouseName: i.warehouse_name || null,
             enteredQuantity: i.entered_quantity == null ? Number(i.quantity) : Number(i.entered_quantity), unit: i.unit || 'piece', unitFactor: Number(i.unit_factor || 1),
             unitCost: Number(i.unit_cost), grossUnitCost: Number(i.gross_unit_cost ?? i.unit_cost),
             discountAmount: Number(i.discount_amount || 0), total: Number(i.total),
@@ -3780,9 +4974,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           fail('كمية الشراء لا تطابق الوحدة المختارة')
         const enteredUnitCost = strictPrice(it.unitCost, 'تكلفة الشراء')
         const lineTotal = money(enteredQty * enteredUnitCost)
-        const unitCost = money(lineTotal / qty)
+        // Piece cost keeps 4 decimals (a 100-EGP dozen is 8.3333/piece).
+        const unitCost = cost4(lineTotal / qty)
         subtotal = money(subtotal + lineTotal)
+        if (it.warehouseId != null && it.warehouseId !== '' && !isUuid(it.warehouseId))
+          fail('المخزن غير موجود في متجرك', 404)
         lines.push({ variantId: it.variantId, qty, unitCost, total: lineTotal, enteredQty,
+          warehouseId: isUuid(it.warehouseId) ? it.warehouseId : (isUuid(body.warehouseId) ? body.warehouseId : null),
           unit: typeof it.unit === 'string' && it.unit ? it.unit.slice(0, 32) : 'piece', factor })
       }
       if (discount < 0 || discount > subtotal) fail('خصم غير صالح')
@@ -3797,11 +4995,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           // reused key used to return the old invoice as success while the
           // new stock/debt never landed (mirrors the transfer guard).
           const prevItems = await tx.query(
-            'SELECT variant_id, quantity, total FROM purchase_items WHERE purchase_id = $1', [prev[0].id])
-          const lineKey = (variantId: string, qty: number, total: number) =>
-            `${String(variantId).toLowerCase()}:${qty}:${money(total)}`
+            'SELECT variant_id, warehouse_id, quantity, total FROM purchase_items WHERE purchase_id = $1', [prev[0].id])
+          const lineKey = (variantId: string, qty: number, total: number, warehouseId?: string | null) =>
+            `${String(variantId).toLowerCase()}:${qty}:${money(total)}:${warehouseId ? String(warehouseId).toLowerCase() : ''}`
           const prevLines = prevItems.map((r: any) =>
-            lineKey(r.variant_id, Number(r.quantity), Number(r.total))).sort()
+            lineKey(r.variant_id, Number(r.quantity), Number(r.total), r.warehouse_id)).sort()
           const samePayload = prev[0].status === 'completed'
             && String(prev[0].supplier_id).toLowerCase() === String(body.supplierId).toLowerCase()
             && money(prev[0].discount) === discount
@@ -3809,7 +5007,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             && (taxRateInput == null || Number(prev[0].tax_rate || 0) === taxRateInput)
             && (prev[0].supplier_invoice_no || null) === supplierInvoiceNo
             && prevLines.length === lines.length
-            && lines.map((l: any) => lineKey(l.variantId, l.qty, l.total)).sort()
+            && lines.map((l: any) => lineKey(l.variantId, l.qty, l.total,
+                l.warehouseId || prevItems.find((r: any) =>
+                  String(r.variant_id).toLowerCase() === String(l.variantId).toLowerCase())?.warehouse_id)).sort()
               .every((line: string, idx: number) => line === prevLines[idx])
           // paid may have grown via later supplier payments, so only the
           // initial payment (if any) is comparable.
@@ -3858,7 +5058,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         lines.forEach((l: any, idx: number) => {
           l.grossUnitCost = l.unitCost
           l.discountAmount = discountShares[idx] / 100
-          l.unitCost = money((l.total - l.discountAmount) / l.qty)
+          l.unitCost = cost4((l.total - l.discountAmount) / l.qty)
         })
         if (paid < 0 || paid > total) fail('مبلغ مدفوع غير صالح')
         const paymentMethod = ['cash','card','transfer'].includes(body.paymentMethod) ? body.paymentMethod : 'cash'
@@ -3884,18 +5084,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            body.notes || null, idempotencyKey, session?.id || null, dueDate, supplierInvoiceNo],
         ))[0]
         for (const l of lines) {
+          // Each purchase line lands in its own warehouse, which carries
+          // that line's cost in its capital.
+          const wh = await resolveWarehouse(tx, orgId, branchId!, l.warehouseId)
+          l.warehouseId = wh.id; l.warehouseName = wh.name
           await tx.query(
-            `INSERT INTO purchase_items(purchase_id, variant_id, quantity, unit_cost, gross_unit_cost, discount_amount, total, entered_quantity, unit, unit_factor)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [purchase.id, l.variantId, l.qty, l.unitCost, l.grossUnitCost, l.discountAmount, l.total, l.enteredQty, l.unit, l.factor])
-          await tx.query(
-            `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
-             ON CONFLICT (branch_id, variant_id)
-             DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity, updated_at = now()`,
-            [branchId, l.variantId, l.qty])
-          await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'PURCHASE',$4,'purchase',$5,$6)`,
-            [orgId, branchId, l.variantId, l.qty, purchase.id, user.id])
+            `INSERT INTO purchase_items(purchase_id, variant_id, warehouse_id, quantity, unit_cost, gross_unit_cost, discount_amount, total, entered_quantity, unit, unit_factor)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [purchase.id, l.variantId, wh.id, l.qty, l.unitCost, l.grossUnitCost, l.discountAmount, l.total, l.enteredQty, l.unit, l.factor])
+          await adjustWarehouseStock(tx, { branchId: branchId!, warehouseId: wh.id,
+            variantId: l.variantId, delta: l.qty })
+          await stockMovement(tx, { orgId, branchId: branchId!, warehouseId: wh.id,
+            variantId: l.variantId, type: 'PURCHASE', quantity: l.qty,
+            referenceType: 'purchase', referenceId: purchase.id,
+            userId: user.id, unitCost: l.unitCost })
           // Weighted-average cost. Prior stock is total-after minus this
           // line. When prior stock was zero/negative (oversold), every
           // remaining unit came from this purchase, so cost is exactly the
@@ -3907,7 +5108,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             `UPDATE product_variants SET cost_price = CASE
                WHEN (SELECT COALESCE(SUM(bi.quantity),0) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4) - $3::int > 0
                THEN ROUND(((cost_price * ((SELECT COALESCE(SUM(bi.quantity),0) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4) - $3::int))
-                     + $2::numeric * $3::int) / (SELECT SUM(bi.quantity) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4), 2)
+                     + $2::numeric * $3::int) / (SELECT SUM(bi.quantity) FROM branch_inventory bi JOIN branches br ON br.id = bi.branch_id WHERE bi.variant_id = $1 AND br.organization_id = $4), 4)
                ELSE $2::numeric END, updated_at = now() WHERE id = $1 AND organization_id = $4`,
             [l.variantId, l.unitCost, l.qty, orgId])
         }
@@ -3936,7 +5137,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           ...(cashGuard.overdraft > 0
             ? { overdraft: cashGuard.overdraft, availableBefore: cashGuard.available } : {}),
           remaining: money(Math.max(0, total - paid)),
-          items: lines.map((l: any) => ({ variantId: l.variantId, quantity: l.qty, enteredQuantity: l.enteredQty, unit: l.unit, unitFactor: l.factor, unitCost: l.unitCost, grossUnitCost: l.grossUnitCost, discountAmount: l.discountAmount, total: l.total })) }, 201)
+          items: lines.map((l: any) => ({ variantId: l.variantId, warehouseId: l.warehouseId, warehouseName: l.warehouseName, quantity: l.qty, enteredQuantity: l.enteredQty, unit: l.unit, unitFactor: l.factor, unitCost: l.unitCost, grossUnitCost: l.grossUnitCost, discountAmount: l.discountAmount, total: l.total })) }, 201)
       })
     }
 
@@ -4116,19 +5317,20 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         ))[0]
         for (const line of priced.lines) {
           const item = saleItems.find((row: any) => row.id === line.id)
+          // The return goes back to the warehouse the piece was sold from.
+          const whId = item.warehouse_id
+            || (await branchWarehouse(tx, orgId, branchId!)).id
           await tx.query(
-            `INSERT INTO sale_return_items(sale_return_id, sale_item_id, variant_id, quantity, unit_price, total)
-             VALUES ($1,$2,$3,$4,$5,$6)`,
-            [ret.id, line.id, item.variant_id, line.quantity, line.unitPrice, line.total])
-          await tx.query(
-            `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
-             ON CONFLICT (branch_id, variant_id)
-             DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity, updated_at = now()`,
-            [branchId, item.variant_id, line.quantity])
-          await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'SALE_RETURN',$4,'sale_return',$5,$6)`,
-            [orgId, branchId, item.variant_id, line.quantity, ret.id, user.id])
+            `INSERT INTO sale_return_items(sale_return_id, sale_item_id, variant_id, warehouse_id, quantity, unit_price, total)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [ret.id, line.id, item.variant_id, whId, line.quantity, line.unitPrice, line.total])
+          await adjustWarehouseStock(tx, { branchId: branchId!, warehouseId: whId,
+            variantId: item.variant_id, delta: line.quantity })
+          await stockMovement(tx, { orgId, branchId: branchId!, warehouseId: whId,
+            variantId: item.variant_id, type: 'SALE_RETURN',
+            quantity: line.quantity, referenceType: 'sale_return',
+            referenceId: ret.id, userId: user.id,
+            unitCost: cost4(item.unit_cost) })
         }
         for (const portion of portions) {
           await tx.query(
@@ -4336,12 +5538,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               sessionId: expenseType === 'shift' ? session?.id : null,
               amount, confirmOverdraft: body.confirmOverdraft })
           : { available: 0, overdraft: 0 }
+        const expenseWarehouse = body.warehouseId
+          ? await resolveWarehouse(tx, orgId, branchId!, body.warehouseId) : null
         const rows = await tx.query(
-          `INSERT INTO expenses(organization_id, branch_id, category, amount, note, user_id, register_session_id, legacy_date, expense_type, period_month, payment_method, created_at, idempotency_key)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,($8::text::date + time '12:00') AT TIME ZONE 'Africa/Cairo',$12)
+          `INSERT INTO expenses(organization_id, branch_id, warehouse_id, category, amount, note, user_id, register_session_id, legacy_date, expense_type, period_month, payment_method, created_at, idempotency_key)
+           VALUES ($1,$2,$13,$3,$4,$5,$6,$7,$8,$9,$10,$11,($8::text::date + time '12:00') AT TIME ZONE 'Africa/Cairo',$12)
            ON CONFLICT (organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
            RETURNING *`,
-          [orgId, branchId, category, amount, body.note || null, user.id, session?.id || null, date, expenseType, date.slice(0,7), paymentMethod, idempotencyKey])
+          [orgId, branchId, category, amount, body.note || null, user.id, session?.id || null, date, expenseType, date.slice(0,7), paymentMethod, idempotencyKey, expenseWarehouse?.id || null])
         if (!rows.length) {
           // Same-key twin won the insert race; its row is the expense.
           const winner = await prevExpense()
@@ -4851,15 +6055,17 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if (!isManager && sale.user_id !== user.id) fail('صلاحية غير كافية', 403)
       const rets = await db.query(`SELECT sr.*, COALESCE(json_agg(json_build_object('saleItemId',sri.sale_item_id,'quantity',sri.quantity,'total',sri.total)) FILTER (WHERE sri.id IS NOT NULL),'[]') AS ret_items FROM sale_returns sr LEFT JOIN sale_return_items sri ON sri.sale_return_id=sr.id WHERE sr.sale_id=$1 AND sr.status='completed' GROUP BY sr.id`, [sale.id])
       const items = await db.query(
-        `SELECT si.*, v.sku, v.size, v.color, pr.name AS product_name
+        `SELECT si.*, v.sku, v.size, v.color, pr.name AS product_name, w.name AS warehouse_name
          FROM sale_items si JOIN product_variants v ON v.id = si.variant_id
-         JOIN products pr ON pr.id = v.product_id WHERE si.sale_id = $1`, [sale.id])
+         JOIN products pr ON pr.id = v.product_id
+         LEFT JOIN warehouses w ON w.id = si.warehouse_id WHERE si.sale_id = $1`, [sale.id])
       return json({ ...aliasRow(sale), payments: await salePaymentsOf(db, sale.id),
         laterPayments: await laterPaymentsOf(db, sale.id),
         priorRefunds: await priorRefundsOf(db, sale.id),
         customer: sale.customer_id ? { name: sale.customer_name || '', phone: sale.customer_phone || null, balance: money(sale.customer_balance) } : null,
         user: { name: sale.user_name || '' }, returns: rets.map((r:any)=>({ ...aliasRow(r), items: r.ret_items })),
         items: items.map((r: any) => ({ id: r.id, variantId: r.variant_id, quantity: Number(r.quantity),
+          warehouseId: r.warehouse_id || null, warehouseName: r.warehouse_name || null,
           unit: r.unit || 'piece', factor: Number(r.unit_factor || 1),
           product_name: r.product_name, sku: r.sku,
           unitPrice: Number(r.unit_price), ...(isManager ? { unitCost: Number(r.unit_cost) } : {}), total: Number(r.total),
@@ -4883,14 +6089,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          ORDER BY sr.created_at DESC LIMIT $3 OFFSET $4`, [branchId, search, pageSize, offset, isManager, user.id])
       const out = []
       for (const r of rows) {
-        const its = await db.query(`SELECT sri.*, v.sku, v.size, v.color, pr.name AS product_name FROM sale_return_items sri JOIN product_variants v ON v.id=sri.variant_id JOIN products pr ON pr.id=v.product_id WHERE sri.sale_return_id=$1`, [r.id])
+        const its = await db.query(`SELECT sri.*, v.sku, v.size, v.color, pr.name AS product_name, w.name AS warehouse_name FROM sale_return_items sri JOIN product_variants v ON v.id=sri.variant_id JOIN products pr ON pr.id=v.product_id LEFT JOIN warehouses w ON w.id=sri.warehouse_id WHERE sri.sale_return_id=$1`, [r.id])
         const portions = await db.query(
           'SELECT method, amount FROM sale_return_refunds WHERE sale_return_id = $1 ORDER BY amount DESC', [r.id])
         out.push({ ...aliasRow(r), total: money(r.total),
           portions: portions.map((x: any) => ({ method: x.method, amount: money(x.amount) })),
           sale: { invoiceNo: r.invoice_no || '' },
           customer: r.customer_id ? { name: r.customer_name || '' } : null,
-          items: its.map((i:any)=>({ id:i.id, saleItemId:i.sale_item_id, variantId:i.variant_id, quantity:Number(i.quantity), unitPrice:Number(i.unit_price), total:Number(i.total), variant:{ sku:i.sku, size:i.size, color:i.color, product:{ name:i.product_name } } })) })
+          items: its.map((i:any)=>({ id:i.id, saleItemId:i.sale_item_id, variantId:i.variant_id, warehouseId:i.warehouse_id||null, warehouseName:i.warehouse_name||null, quantity:Number(i.quantity), unitPrice:Number(i.unit_price), total:Number(i.total), variant:{ sku:i.sku, size:i.size, color:i.color, product:{ name:i.product_name } } })) })
       }
       return json({ items: out, ...pageMeta(Number(returnsCount.total || 0), page, pageSize) })
     }
@@ -4969,9 +6175,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         const it = raw && typeof raw === 'object' ? raw : {}
         if (!isUuid(it.variantId)) fail('صنف غير صالح')
         const variantId = String(it.variantId).toLowerCase()
-        if (seenVariants.has(variantId)) fail('صنف مكرر في بنود الجرد — راجع العدّ قبل الاعتماد', 409)
-        seenVariants.add(variantId)
-        return { ...it, variantId }
+        const whId = it.warehouseId ?? body.warehouseId ?? null
+        if (whId != null && whId !== '' && !isUuid(whId)) fail('المخزن غير موجود في متجرك', 404)
+        const seenKey = `${variantId}::${whId ? String(whId).toLowerCase() : ''}`
+        if (seenVariants.has(seenKey)) fail('صنف مكرر في بنود الجرد — راجع العدّ قبل الاعتماد', 409)
+        seenVariants.add(seenKey)
+        return { ...it, variantId, warehouseId: isUuid(whId) ? whId : null }
       })
       // Deterministic lock order: a stocktake racing a transfer/sale on
       // the same rows must queue, not deadlock on opposite row order.
@@ -5004,15 +6213,26 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           fail('بنود الجرد غير متسقة (الفعلي لا يساوي المتوقع + التغيّر) — حدّث الصفحة وراجع العدّ', 409)
       }
       return await db.tx(async (tx) => {
+        // Stocktake is per warehouse: counting one warehouse never
+        // touches another, and uncounted variants are never zeroed.
+        const activeWarehouses = await tx.query(
+          'SELECT id, name FROM warehouses WHERE organization_id = $1 AND branch_id = $2 AND active ORDER BY priority, created_at',
+          [orgId, branchId])
+        if (!body.warehouseId && items.some((it: any) => !it.warehouseId)
+            && activeWarehouses.length > 1)
+          fail('الفرع فيه أكتر من مخزن — اختر المخزن اللي بتجرده الأول', 409)
+        const sessions = new Map<string, string>()
+        const results: any[] = []
         for (const it of items) {
           const owned = await tx.query(
-            'SELECT 1 FROM product_variants WHERE id = $1 AND organization_id = $2', [it.variantId, orgId])
+            'SELECT cost_price FROM product_variants WHERE id = $1 AND organization_id = $2', [it.variantId, orgId])
           if (!owned.length) fail('صنف غير موجود في متجرك', 404)
+          const wh = await resolveWarehouse(tx, orgId, branchId!, it.warehouseId)
           const hasDelta = it.quantityChange !== undefined && it.quantityChange !== null
           const delta = hasDelta ? strictInt(it.quantityChange, 'تغيّر الكمية') : 0
           const cur = (await tx.query(
-            `SELECT quantity FROM branch_inventory WHERE branch_id=$1 AND variant_id=$2 FOR UPDATE`,
-            [branchId, it.variantId]))[0]
+            `SELECT quantity FROM warehouse_inventory WHERE warehouse_id=$1 AND variant_id=$2 FOR UPDATE`,
+            [wh.id, it.variantId]))[0]
           const before = Number(cur?.quantity || 0)
           if (it.expectedQuantity != null && Number(it.expectedQuantity) !== before)
             fail('تغيّر المخزون أثناء الجرد (بيع/حركة جديدة). حدّث الصفحة وراجع الأصناف قبل الاعتماد.', 409)
@@ -5020,18 +6240,36 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             : hasDelta ? before + delta
             : it.quantity != null ? strictInt(it.quantity, 'الكمية', { min: 0 }) : before
           if (actual < 0) fail('تغيّر الكمية هيخلي المخزون سالب — راجع العدّ قبل الاعتماد', 409)
+          if (!sessions.has(wh.id)) {
+            const session = (await tx.query(
+              `INSERT INTO warehouse_stocktake_sessions(organization_id, branch_id, warehouse_id, status, notes, created_by, completed_at)
+               VALUES ($1,$2,$3,'completed',$4,$5,now()) RETURNING id`,
+              [orgId, branchId, wh.id,
+               typeof body.notes === 'string' ? body.notes.slice(0, 500) : null, user.id]))[0]
+            sessions.set(wh.id, session.id)
+          }
           await tx.query(
-            `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
-             ON CONFLICT (branch_id, variant_id)
-             DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = now()`,
-            [branchId, it.variantId, actual])
-          if (actual !== before) await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, user_id)
-             VALUES ($1,$2,$3,'ADJUSTMENT',$4,'stocktake',$5)`,
-            [orgId, branchId, it.variantId, actual - before, user.id])
+            `INSERT INTO warehouse_stocktake_items(session_id, variant_id, expected_quantity, counted_quantity, reason)
+             VALUES ($1,$2,$3,$4,$5)`,
+            [sessions.get(wh.id), it.variantId, before, actual,
+             typeof it.reason === 'string' ? it.reason.slice(0, 300) : null])
+          if (actual !== before) {
+            await adjustWarehouseStock(tx, { branchId: branchId!, warehouseId: wh.id,
+              variantId: it.variantId, delta: actual - before, allowNegative: true })
+            await stockMovement(tx, { orgId, branchId: branchId!, warehouseId: wh.id,
+              variantId: it.variantId, type: 'ADJUSTMENT',
+              quantity: actual - before, referenceType: 'stocktake',
+              referenceId: sessions.get(wh.id)!, userId: user.id,
+              unitCost: cost4(owned[0].cost_price) })
+          }
+          results.push({ variantId: it.variantId, warehouseId: wh.id,
+            warehouseName: wh.name, before, actual, difference: actual - before })
         }
-        await audit(tx, user, 'stocktake', 'inventory', null, { count: items.length })
-        return json({ ok: true, count: items.length, applied: items.length })
+        await audit(tx, user, 'stocktake', 'inventory', null,
+          { count: items.length, warehouses: [...sessions.keys()] })
+        return json({ ok: true, count: items.length, applied: items.length,
+          sessions: [...sessions.entries()].map(([warehouseId, id]) => ({ id, warehouseId })),
+          items: results })
       })
     }
 
@@ -5139,6 +6377,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         if (Number(refs.sales)>0 || Number(refs.purchases)>0 || Number(refs.transfers)>0
           || Number(refs.online_orders)>0 || Number(refs.returns)>0)
           fail('لا يمكن حذف منتج له سجلات (فواتير/تحويلات بين الفروع/طلبات متجر/مرتجعات) حتى لا تضيع السجلات.',409)
+        await tx.query(`DELETE FROM warehouse_inventory WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1)`,[productMatch[1]])
+        await tx.query(`DELETE FROM warehouse_stocktake_items WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1)`,[productMatch[1]])
         await tx.query(`DELETE FROM branch_inventory WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1)`,[productMatch[1]])
         await tx.query(`DELETE FROM stock_movements WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id=$1)`,[productMatch[1]])
         await tx.query('DELETE FROM products WHERE id=$1 AND organization_id=$2',[productMatch[1],orgId])
@@ -5188,6 +6428,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             if (Number(refs.sales)>0 || Number(refs.purchases)>0 || Number(refs.transfers)>0
               || Number(refs.online_orders)>0 || Number(refs.returns)>0)
               fail('لا يمكن حذف مقاس/لون له سجلات (فواتير/تحويلات/طلبات متجر/مرتجعات) حتى لا تضيع السجلات.',409)
+            await tx.query('DELETE FROM warehouse_inventory WHERE variant_id=$1',[old.id])
+            await tx.query('DELETE FROM warehouse_stocktake_items WHERE variant_id=$1',[old.id])
             await tx.query('DELETE FROM branch_inventory WHERE variant_id=$1',[old.id])
             await tx.query('DELETE FROM stock_movements WHERE variant_id=$1',[old.id])
             await tx.query('DELETE FROM product_variants WHERE id=$1',[old.id])
@@ -5235,10 +6477,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
                 [orgId,productMatch[1],sku,...common]))[0]
               const qty=strictInt(v.quantity,'الكمية الافتتاحية',{min:0,fallback:0})
-              await tx.query('INSERT INTO branch_inventory(branch_id,variant_id,quantity) VALUES ($1,$2,$3)',[branchId,variant.id,qty])
-              if (qty>0) await tx.query(
-                `INSERT INTO stock_movements(organization_id,branch_id,variant_id,type,quantity,reference_type,user_id)
-                 VALUES ($1,$2,$3,'OPENING_STOCK',$4,'product',$5)`,[orgId,branchId,variant.id,qty,user.id])
+              const wh=await resolveWarehouse(tx,orgId,branchId!,v.warehouseId ?? body.warehouseId)
+              await adjustWarehouseStock(tx,{branchId:branchId!,warehouseId:wh.id,variantId:variant.id,delta:qty})
+              if (qty>0) await stockMovement(tx,{orgId,branchId:branchId!,warehouseId:wh.id,
+                variantId:variant.id,type:'OPENING_STOCK',quantity:qty,
+                referenceType:'product',userId:user.id})
             }
           }
         }
@@ -5274,15 +6517,20 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         // restored a cost a piastre off the true prior cost.
         const voidCostByVariant = new Map<string, { qty: number, value: number }>()
         for (const i of its) {
-          const dec = await tx.query(
-            `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-             WHERE branch_id=$1 AND variant_id=$2 AND quantity >= $3 RETURNING quantity`,
-            [pu.branch_id, i.variant_id, i.quantity])
-          if (!dec.length) fail('لا يمكن الإلغاء: جزء من الكمية اتباع بالفعل', 409)
-          await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'PURCHASE_RETURN',$4,'purchase',$5,$6)`,
-            [orgId, pu.branch_id, i.variant_id, -Number(i.quantity), pu.id, user.id])
+          const whId = i.warehouse_id
+            || (await branchWarehouse(tx, orgId, pu.branch_id)).id
+          try {
+            await adjustWarehouseStock(tx, { branchId: pu.branch_id, warehouseId: whId,
+              variantId: i.variant_id, delta: -Number(i.quantity) })
+          } catch (e: any) {
+            if (e instanceof HttpError && e.status === 409)
+              fail('لا يمكن الإلغاء: جزء من الكمية اتباع بالفعل من مخزنه', 409)
+            throw e
+          }
+          await stockMovement(tx, { orgId, branchId: pu.branch_id, warehouseId: whId,
+            variantId: i.variant_id, type: 'PURCHASE_RETURN',
+            quantity: -Number(i.quantity), referenceType: 'purchase',
+            referenceId: pu.id, userId: user.id, unitCost: cost4(i.unit_cost) })
           const agg = voidCostByVariant.get(i.variant_id) || { qty: 0, value: 0 }
           agg.qty += Number(i.quantity)
           agg.value += Number(i.quantity) * Number(i.unit_cost)
@@ -5512,15 +6760,18 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              WHERE purchase_id=$1 AND status='completed'`, [pu.id])
           taxTotal = money(Math.max(0, Number(pu.tax_amount || 0) - Number(priorTax?.tax || 0)))
         }
-        const decByVariant = new Map<string, number>()
-        for (const l of lines)
-          decByVariant.set(l.item.variant_id, (decByVariant.get(l.item.variant_id) || 0) + l.qty)
-        for (const [variantId, qty] of decByVariant) {
-          const dec = await tx.query(
-            `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-             WHERE branch_id=$1 AND variant_id=$2 AND quantity >= $3 RETURNING quantity`,
-            [pu.branch_id, variantId, qty])
-          if (!dec.length) fail('المخزون في فرع الفاتورة لا يكفي لمرتجع الشراء — لو البضاعة في فرع تاني حوّلها لفرع الفاتورة الأول وبعدين اعمل المرتجع', 409)
+        // Deduct from the warehouse each purchase line landed in.
+        for (const l of lines) {
+          l.warehouseId = l.item.warehouse_id
+            || (await branchWarehouse(tx, orgId, pu.branch_id)).id
+          try {
+            await adjustWarehouseStock(tx, { branchId: pu.branch_id,
+              warehouseId: l.warehouseId, variantId: l.item.variant_id, delta: -l.qty })
+          } catch (e: any) {
+            if (e instanceof HttpError && e.status === 409)
+              fail('المخزون في مخزن الفاتورة لا يكفي لمرتجع الشراء — لو البضاعة اتنقلت لمخزن تاني حوّلها لمخزن الفاتورة الأول وبعدين اعمل المرتجع', 409)
+            throw e
+          }
         }
         const branch = (await tx.query('SELECT code FROM branches WHERE id=$1', [pu.branch_id]))[0]
         const returnNo = await nextInvoiceNo(tx, pu.branch_id, branch?.code || 'MAIN', 'purchase_return', 'PR')
@@ -5549,13 +6800,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         const returnCostByVariant = new Map<string, { qty: number, value: number }>()
         for (const l of lines) {
           await tx.query(
-            `INSERT INTO purchase_return_items(purchase_return_id, purchase_item_id, variant_id, quantity, unit_cost, total)
-             VALUES ($1,$2,$3,$4,$5,$6)`,
-            [ret.id, l.item.id, l.item.variant_id, l.qty, Number(l.item.unit_cost), l.lineTotal])
-          await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'PURCHASE_RETURN',$4,'purchase_return',$5,$6)`,
-            [orgId, pu.branch_id, l.item.variant_id, -l.qty, ret.id, user.id])
+            `INSERT INTO purchase_return_items(purchase_return_id, purchase_item_id, variant_id, warehouse_id, quantity, unit_cost, total)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [ret.id, l.item.id, l.item.variant_id, l.warehouseId, l.qty, cost4(l.item.unit_cost), l.lineTotal])
+          await stockMovement(tx, { orgId, branchId: pu.branch_id,
+            warehouseId: l.warehouseId, variantId: l.item.variant_id,
+            type: 'PURCHASE_RETURN', quantity: -l.qty,
+            referenceType: 'purchase_return', referenceId: ret.id,
+            userId: user.id, unitCost: cost4(l.item.unit_cost) })
           const agg = returnCostByVariant.get(l.item.variant_id) || { qty: 0, value: 0 }
           agg.qty += l.qty
           agg.value += l.qty * Number(l.item.unit_cost)
@@ -5601,15 +6853,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           if (sale.status === 'completed') {
             const its = await tx.query('SELECT * FROM sale_items WHERE sale_id=$1', [sale.id])
             for (const i of its) {
-              await tx.query(
-                `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
-                 ON CONFLICT (branch_id, variant_id)
-                 DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity, updated_at = now()`,
-                [sale.branch_id, i.variant_id, i.quantity])
-              await tx.query(
-                `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-                 VALUES ($1,$2,$3,'SALE_RETURN',$4,'sale',$5,$6)`,
-                [orgId, sale.branch_id, i.variant_id, Number(i.quantity), sale.id, user.id])
+              const whId = i.warehouse_id
+                || (await branchWarehouse(tx, orgId, sale.branch_id)).id
+              await adjustWarehouseStock(tx, { branchId: sale.branch_id,
+                warehouseId: whId, variantId: i.variant_id, delta: Number(i.quantity) })
+              await stockMovement(tx, { orgId, branchId: sale.branch_id,
+                warehouseId: whId, variantId: i.variant_id, type: 'SALE_RETURN',
+                quantity: Number(i.quantity), referenceType: 'sale',
+                referenceId: sale.id, userId: user.id, unitCost: cost4(i.unit_cost) })
             }
             // Settlement: refund everything actually collected toward this
             // invoice — the initial tender plus later customer payments
@@ -5717,7 +6968,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             const total = matched ? money(matched.total) : money(price * qty)
             subtotal = money(subtotal + total)
             lines.push({ variantId: raw.variantId, qty, price,
-              cost: matched ? money(matched.unit_cost) : money(v.cost_price), total,
+              warehouseId: isUuid(raw.warehouseId) ? raw.warehouseId
+                : (matched?.warehouse_id || null),
+              cost: matched ? cost4(matched.unit_cost) : cost4(v.cost_price), total,
               unit: matched ? (matched.unit || 'piece') : 'piece',
               factor: matched ? Math.max(1, Math.trunc(Number(matched.unit_factor) || 1)) : 1 })
           }
@@ -5745,8 +6998,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           if (date && date > cairoDate()) fail('تاريخ الفاتورة لا يمكن أن يكون في المستقبل')
           // reverse old effects
           for (const i of oldItems) {
-            await tx.query(`INSERT INTO branch_inventory(branch_id,variant_id,quantity) VALUES ($1,$2,$3) ON CONFLICT (branch_id,variant_id) DO UPDATE SET quantity=branch_inventory.quantity+EXCLUDED.quantity, updated_at=now()`, [sale.branch_id, i.variant_id, i.quantity])
-            await tx.query(`INSERT INTO stock_movements(organization_id,branch_id,variant_id,type,quantity,reference_type,reference_id,user_id) VALUES ($1,$2,$3,'SALE_RETURN',$4,'sale_edit',$5,$6)`, [orgId, sale.branch_id, i.variant_id, Number(i.quantity), sale.id, user.id])
+            const whId = i.warehouse_id
+              || (await branchWarehouse(tx, orgId, sale.branch_id)).id
+            await adjustWarehouseStock(tx, { branchId: sale.branch_id, warehouseId: whId,
+              variantId: i.variant_id, delta: Number(i.quantity) })
+            await stockMovement(tx, { orgId, branchId: sale.branch_id, warehouseId: whId,
+              variantId: i.variant_id, type: 'SALE_RETURN', quantity: Number(i.quantity),
+              referenceType: 'sale_edit', referenceId: sale.id, userId: user.id,
+              unitCost: cost4(i.unit_cost) })
           }
           if (sale.customer_id) {
             const receivable = Math.max(0, money(Number(sale.total) - Number(sale.paid)))
@@ -5798,10 +7057,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           }
           await tx.query('DELETE FROM sale_items WHERE sale_id=$1', [sale.id])
           for (const l of lines) {
-            await tx.query(`INSERT INTO sale_items(sale_id,variant_id,quantity,unit_price,unit_cost,total,unit,unit_factor) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [sale.id, l.variantId, l.qty, l.price, l.cost, l.total, l.unit, l.factor])
-            const dec = await tx.query(`UPDATE branch_inventory SET quantity=quantity-$3, updated_at=now() WHERE branch_id=$1 AND variant_id=$2 AND quantity>=$3 RETURNING quantity`, [sale.branch_id, l.variantId, l.qty])
-            if (!dec.length) fail('المخزون لا يكفي بعد التعديل', 409)
-            await tx.query(`INSERT INTO stock_movements(organization_id,branch_id,variant_id,type,quantity,reference_type,reference_id,user_id) VALUES ($1,$2,$3,'SALE',$4,'sale_edit',$5,$6)`, [orgId, sale.branch_id, l.variantId, -l.qty, sale.id, user.id])
+            const allocations = await allocateWarehouseStock(tx, { orgId,
+              branchId: sale.branch_id, variantId: l.variantId, qty: l.qty,
+              warehouseId: l.warehouseId, sellable: true })
+            const shares = splitLineTotal(l.total, allocations, l.qty)
+            for (let idx = 0; idx < allocations.length; idx++) {
+              const a = allocations[idx]
+              await tx.query(`INSERT INTO sale_items(sale_id,variant_id,warehouse_id,quantity,unit_price,unit_cost,total,unit,unit_factor) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+                [sale.id, l.variantId, a.warehouseId, a.qty, l.price, l.cost, shares[idx], l.unit, l.factor])
+              await stockMovement(tx, { orgId, branchId: sale.branch_id,
+                warehouseId: a.warehouseId, variantId: l.variantId, type: 'SALE',
+                quantity: -a.qty, referenceType: 'sale_edit', referenceId: sale.id,
+                userId: user.id, unitCost: l.cost })
+            }
           }
           const receivable = money(Math.max(0, total - paid))
           if (receivable > 0 && customerId) await tx.query('UPDATE customers SET balance=balance+$2, updated_at=now() WHERE id=$1 AND organization_id=$3', [customerId, receivable, orgId])
@@ -6543,6 +7811,17 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       return await db.tx(async(tx)=>{
         let created=0,updated=0,skipped=0
         const importErrors: Array<{ row: number; sku: string; error: string }> = []
+        // Imported quantities land in one named warehouse; with several
+        // warehouses the target must be explicit, never guessed.
+        const importWarehouse = await resolveWarehouse(tx, orgId, branchId!, body.warehouseId)
+        if (!body.warehouseId) {
+          const whCount = await tx.query(
+            'SELECT COUNT(*)::int AS n FROM warehouses WHERE organization_id=$1 AND branch_id=$2 AND active',
+            [orgId, branchId])
+          if (Number(whCount[0].n) > 1 && (updateQuantities
+              || rowsIn.some((r: any) => Number(r?.quantity || 0) > 0)))
+            fail('الفرع فيه أكتر من مخزن — اختر مخزن الاستيراد الأول', 409)
+        }
         // Plan limit at import time (single-product create already checks):
         // count current products once inside the tx, then refuse the whole
         // import atomically when a NEW product would pass max_products.
@@ -6671,13 +7950,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                  quarter_dozen_price=$15,half_dozen_price=$16,dozen_price=$17,updated_at=now() WHERE id=$1`,
               [variantId,...rowVals])
             if (updateQuantities) {
-              const inv=(await tx.query(`SELECT quantity FROM branch_inventory WHERE branch_id=$1 AND variant_id=$2 FOR UPDATE`,[branchId,variantId]))[0]
+              const inv=(await tx.query(`SELECT quantity FROM warehouse_inventory WHERE warehouse_id=$1 AND variant_id=$2 FOR UPDATE`,[importWarehouse.id,variantId]))[0]
               const oldQty=Number(inv?.quantity||0)
-              await tx.query(`INSERT INTO branch_inventory(branch_id,variant_id,quantity) VALUES ($1,$2,$3)
-                ON CONFLICT(branch_id,variant_id) DO UPDATE SET quantity=EXCLUDED.quantity,updated_at=now()`,[branchId,variantId,qty])
-              if (qty!==oldQty) await tx.query(
-                `INSERT INTO stock_movements(organization_id,branch_id,variant_id,type,quantity,reference_type,user_id) VALUES ($1,$2,$3,'ADJUSTMENT',$4,'excel_import',$5)`,
-                [orgId,branchId,variantId,qty-oldQty,user.id])
+              if (qty!==oldQty) {
+                await adjustWarehouseStock(tx,{branchId:branchId!,warehouseId:importWarehouse.id,
+                  variantId,delta:qty-oldQty,allowNegative:true})
+                await stockMovement(tx,{orgId,branchId:branchId!,warehouseId:importWarehouse.id,
+                  variantId,type:'ADJUSTMENT',quantity:qty-oldQty,
+                  referenceType:'excel_import',userId:user.id})
+              }
             }
           }
           // Duplicate size/color of the same product hits
@@ -6733,10 +8014,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                  base_unit,purchase_unit,purchase_unit_factor,sale_unit,sale_unit_factor,quarter_dozen_price,half_dozen_price,dozen_price)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
               [orgId,product.id,sku,...vals]))[0]
-            await tx.query(`INSERT INTO branch_inventory(branch_id,variant_id,quantity) VALUES ($1,$2,$3)`,[branchId,variant.id,qty])
-            if (qty>0) await tx.query(
-              `INSERT INTO stock_movements(organization_id,branch_id,variant_id,type,quantity,reference_type,user_id) VALUES ($1,$2,$3,'OPENING_STOCK',$4,'excel_import',$5)`,
-              [orgId,branchId,variant.id,qty,user.id])
+            await adjustWarehouseStock(tx,{branchId:branchId!,warehouseId:importWarehouse.id,
+              variantId:variant.id,delta:qty})
+            if (qty>0) await stockMovement(tx,{orgId,branchId:branchId!,
+              warehouseId:importWarehouse.id,variantId:variant.id,type:'OPENING_STOCK',
+              quantity:qty,referenceType:'excel_import',userId:user.id})
             created++
           }
         }
@@ -6824,10 +8106,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              FROM online_order_items i WHERE i.order_id = o.id), '[]') AS items,
            COALESCE((SELECT json_agg(json_build_object(
              'branch_id', a.branch_id, 'branch_name', br.name,
+             'warehouse_id', a.warehouse_id, 'warehouse_name', w2.name,
              'variant_id', a.variant_id, 'product_name', i2.product_name,
              'quantity', a.quantity) ORDER BY br.name, i2.product_name)
              FROM online_order_allocations a
              JOIN branches br ON br.id = a.branch_id
+             LEFT JOIN warehouses w2 ON w2.id = a.warehouse_id
              JOIN online_order_items i2 ON i2.id = a.order_item_id
              WHERE a.order_id = o.id), '[]') AS allocations
          FROM online_orders o
@@ -7271,15 +8555,23 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       return json({ from, to, branches, totals })
     }
     if (p === '/stock-transfers' && method === 'POST') {
-      if (!isManager) fail('التحويل بين الفروع للمدير فقط', 403)
-      assertFeature(tenant, 'transfers', 'التحويل بين الفروع')
-      // Postgres UUIDs are case-insensitive: normalize before comparing,
-      // or the same branch/variant slips past under a different case.
-      const fromBranchId = isUuid(body.fromBranchId) ? String(body.fromBranchId).toLowerCase() : null
-      const toBranchId = isUuid(body.toBranchId) ? String(body.toBranchId).toLowerCase() : null
-      if (!fromBranchId || !toBranchId || fromBranchId === toBranchId)
+      if (!isManager) fail('التحويل بين المخازن للمدير فقط', 403)
+      assertFeature(tenant, 'transfers', 'التحويل بين المخازن')
+      // Postgres UUIDs are case-insensitive: normalize before comparing.
+      const norm = (v: unknown) => isUuid(v) ? String(v).toLowerCase() : null
+      let fromBranchId = norm(body.fromBranchId)
+      let toBranchId = norm(body.toBranchId)
+      const fromWarehouseId = norm(body.fromWarehouseId)
+      const toWarehouseId = norm(body.toWarehouseId)
+      if ((body.fromWarehouseId && !fromWarehouseId) || (body.toWarehouseId && !toWarehouseId))
+        fail('المخزن غير موجود في متجرك', 404)
+      if (fromWarehouseId && toWarehouseId && fromWarehouseId === toWarehouseId)
+        fail('اختر مخزنين مختلفين للتحويل')
+      if (!fromWarehouseId && !toWarehouseId
+          && (!fromBranchId || !toBranchId || fromBranchId === toBranchId))
         fail('اختر فرعين مختلفين للتحويل')
       if (body.notes != null && typeof body.notes !== 'string') fail('ملاحظات التحويل غير صالحة')
+      const requestedStatus = body.status === 'draft' ? 'draft' : 'completed'
       const items = Array.isArray(body.items) ? body.items : []
       if (!items.length) fail('لا توجد أصناف للتحويل')
       const merged = new Map<string, number>()
@@ -7294,14 +8586,28 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const idempotencyKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey
         ? body.idempotencyKey.slice(0, 128) : null
       return await db.tx(async (tx) => {
+        // Resolve warehouses first (they carry their branch); branch-only
+        // requests (legacy UI) use each branch's first warehouse.
+        const loadWarehouse = async (wid: string | null, bid: string | null) => {
+          if (wid) {
+            const row = (await tx.query(
+              'SELECT * FROM warehouses WHERE id = $1 AND organization_id = $2', [wid, orgId]))[0]
+            if (!row) fail('المخزن غير موجود في متجرك', 404)
+            if (bid && row.branch_id !== bid)
+              fail('المخزن لا يتبع الفرع المختار', 409)
+            return row
+          }
+          return branchWarehouse(tx, orgId, bid!)
+        }
+        const fromWh = await loadWarehouse(fromWarehouseId, fromBranchId)
+        const toWh = await loadWarehouse(toWarehouseId, toBranchId)
+        fromBranchId = fromWh.branch_id; toBranchId = toWh.branch_id
+        if (fromWh.id === toWh.id) fail('اختر مخزنين مختلفين للتحويل')
         for (const bid of [fromBranchId, toBranchId]) {
           const branch = (await tx.query(
             'SELECT id, active FROM branches WHERE id = $1 AND organization_id = $2', [bid, orgId]))[0]
           if (!branch) fail('فرع غير موجود في متجرك', 404)
-          // Into a disabled branch: never. Out of one: yes — that is the
-          // escape hatch, otherwise deactivating a branch strands its
-          // stock forever (no sale, no stocktake, no transfer).
-          if (bid === toBranchId && !branch.active)
+          if (bid === toBranchId && bid !== fromBranchId && !branch.active)
             fail('الفرع المستقبِل معطّل — فعّله أولًا أو اختر فرعًا آخر', 409)
           if (user.role !== 'admin' && bid !== user.branch_id) {
             const access = await tx.query(
@@ -7309,21 +8615,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             if (!access.length) fail('ليس لديك صلاحية على أحد فرعي التحويل', 403)
           }
         }
+        if (!toWh.active) fail(`مخزن «${toWh.name}» موقوف — لا يمكن التحويل إليه`, 409)
         if (idempotencyKey) {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [orgId + ':transfer:' + idempotencyKey])
           const prev = await tx.query(
             'SELECT * FROM stock_transfers WHERE organization_id = $1 AND idempotency_key = $2',
             [orgId, idempotencyKey])
           if (prev.length) {
-            // Same key must mean same transfer. A different payload under
-            // a reused key used to return the old transfer as success
-            // while the new pieces never moved.
             const prevItems = await tx.query(
               'SELECT variant_id, quantity FROM stock_transfer_items WHERE transfer_id = $1', [prev[0].id])
             const prevMerged = new Map(prevItems.map((r: any) =>
               [String(r.variant_id).toLowerCase(), Number(r.quantity)]))
-            const samePayload = String(prev[0].from_branch_id).toLowerCase() === fromBranchId
-              && String(prev[0].to_branch_id).toLowerCase() === toBranchId
+            const samePayload = String(prev[0].from_warehouse_id || '').toLowerCase() === String(fromWh.id).toLowerCase()
+              && String(prev[0].to_warehouse_id || '').toLowerCase() === String(toWh.id).toLowerCase()
               && prevMerged.size === merged.size
               && [...merged.entries()].every(([vid, qty]) => prevMerged.get(vid) === qty)
             if (!samePayload)
@@ -7333,87 +8637,193 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           }
         }
         const sortedLines = [...merged.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-        const skuByVariant = new Map<string, string>()
-        for (const [variantId] of sortedLines) {
-          const v = (await tx.query(
-            'SELECT id, sku FROM product_variants WHERE id = $1 AND organization_id = $2',
-            [variantId, orgId]))[0]
-          if (!v) fail('صنف غير موجود في متجرك', 404)
-          skuByVariant.set(variantId, v.sku)
-        }
-        // Lock BOTH branches' inventory rows in one deterministic
-        // (branch_id, variant_id) order: opposite transfers (A→B and B→A)
-        // used to lock source-then-destination in opposite order and
-        // deadlock. Placeholder rows make destination rows lockable; a
-        // failed transfer rolls them back.
-        for (const bid of [fromBranchId, toBranchId])
-          for (const [variantId] of sortedLines)
-            await tx.query(
-              `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,0)
-               ON CONFLICT (branch_id, variant_id) DO NOTHING`, [bid, variantId])
-        const locked = await tx.query(
-          `SELECT branch_id, variant_id, quantity FROM branch_inventory
-           WHERE branch_id = ANY($1::uuid[]) AND variant_id = ANY($2::uuid[])
-           ORDER BY branch_id, variant_id FOR UPDATE`,
-          [[fromBranchId, toBranchId], sortedLines.map(([vid]) => vid)])
-        const lockedQty = new Map(locked.map((r: any) =>
-          [`${String(r.branch_id).toLowerCase()}:${String(r.variant_id).toLowerCase()}`, Number(r.quantity)]))
-        // Validate every line before moving anything: no partial transfers.
         const lines: any[] = []
         for (const [variantId, qty] of sortedLines) {
-          const sku = skuByVariant.get(variantId)
-          const available = lockedQty.get(`${fromBranchId}:${variantId}`) || 0
-          if (available < qty)
-            throw new HttpError(`المخزون لا يكفي للتحويل: ${sku} متاح ${available} والمطلوب ${qty}`,
-              409, { code: 'INSUFFICIENT_STOCK', variantId, requested: qty, available })
-          lines.push({ variantId, qty, sku })
+          const v = (await tx.query(
+            'SELECT id, sku, cost_price FROM product_variants WHERE id = $1 AND organization_id = $2',
+            [variantId, orgId]))[0]
+          if (!v) fail('صنف غير موجود في متجرك', 404)
+          lines.push({ variantId, qty, sku: v.sku, unitCost: cost4(v.cost_price) })
+        }
+        if (requestedStatus === 'completed') {
+          // Lock both warehouses' rows in deterministic order; validate
+          // every line before moving anything (no partial transfers).
+          for (const wh of [fromWh, toWh])
+            for (const l of lines)
+              await tx.query(
+                `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity) VALUES ($1,$2,0)
+                 ON CONFLICT (warehouse_id, variant_id) DO NOTHING`, [wh.id, l.variantId])
+          const locked = await tx.query(
+            `SELECT warehouse_id, variant_id, quantity FROM warehouse_inventory
+             WHERE warehouse_id = ANY($1::uuid[]) AND variant_id = ANY($2::uuid[])
+             ORDER BY warehouse_id, variant_id FOR UPDATE`,
+            [[fromWh.id, toWh.id], lines.map((l) => l.variantId)])
+          const qtyOf = (wid: string, vid: string) => Number(locked.find((r: any) =>
+            String(r.warehouse_id).toLowerCase() === String(wid).toLowerCase()
+            && String(r.variant_id).toLowerCase() === vid)?.quantity || 0)
+          for (const l of lines) {
+            const available = qtyOf(fromWh.id, l.variantId)
+            if (available < l.qty)
+              throw new HttpError(`المخزون لا يكفي للتحويل: ${l.sku} متاح ${available} في مخزن «${fromWh.name}» والمطلوب ${l.qty}`,
+                409, { code: 'INSUFFICIENT_STOCK', variantId: l.variantId, requested: l.qty, available })
+          }
         }
         const transfer = (await tx.query(
-          `INSERT INTO stock_transfers(organization_id, from_branch_id, to_branch_id, status, notes, idempotency_key, created_by, completed_at)
-           VALUES ($1,$2,$3,'completed',$4,$5,$6,now()) RETURNING *`,
-          [orgId, fromBranchId, toBranchId, body.notes || null, idempotencyKey, user.id]))[0]
+          `INSERT INTO stock_transfers(organization_id, from_branch_id, to_branch_id,
+             from_warehouse_id, to_warehouse_id, status, notes, idempotency_key, created_by, completed_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+          [orgId, fromBranchId, toBranchId, fromWh.id, toWh.id, requestedStatus,
+           body.notes || null, idempotencyKey, user.id,
+           requestedStatus === 'completed' ? new Date() : null]))[0]
         for (const l of lines) {
-          const dec = await tx.query(
-            `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-             WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3 RETURNING quantity`,
-            [fromBranchId, l.variantId, l.qty])
-          if (!dec.length) fail(`المخزون لا يكفي للتحويل: ${l.sku}`, 409)
           await tx.query(
-            `INSERT INTO branch_inventory(branch_id, variant_id, quantity, first_stocked_at)
-             VALUES ($1,$2,$3,now())
-             ON CONFLICT (branch_id, variant_id)
-             DO UPDATE SET quantity = branch_inventory.quantity + EXCLUDED.quantity,
-               first_stocked_at = COALESCE(branch_inventory.first_stocked_at, now()),
-               updated_at = now()`,
-            [toBranchId, l.variantId, l.qty])
-          await tx.query(
-            'INSERT INTO stock_transfer_items(transfer_id, variant_id, quantity) VALUES ($1,$2,$3)',
-            [transfer.id, l.variantId, l.qty])
-          await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'TRANSFER_OUT',$4,'stock_transfer',$5,$6)`,
-            [orgId, fromBranchId, l.variantId, -l.qty, transfer.id, user.id])
-          await tx.query(
-            `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-             VALUES ($1,$2,$3,'TRANSFER_IN',$4,'stock_transfer',$5,$6)`,
-            [orgId, toBranchId, l.variantId, l.qty, transfer.id, user.id])
+            `INSERT INTO stock_transfer_items(transfer_id, variant_id, quantity, unit_cost, received_quantity)
+             VALUES ($1,$2,$3,$4,$5)`,
+            [transfer.id, l.variantId, l.qty, l.unitCost,
+             requestedStatus === 'completed' ? l.qty : null])
+          if (requestedStatus === 'completed') {
+            // Goods move at cost: capital shifts between warehouses,
+            // no profit is created.
+            await adjustWarehouseStock(tx, { branchId: fromBranchId!, warehouseId: fromWh.id,
+              variantId: l.variantId, delta: -l.qty })
+            await adjustWarehouseStock(tx, { branchId: toBranchId!, warehouseId: toWh.id,
+              variantId: l.variantId, delta: l.qty })
+            await stockMovement(tx, { orgId, branchId: fromBranchId!, warehouseId: fromWh.id,
+              variantId: l.variantId, type: 'TRANSFER_OUT', quantity: -l.qty,
+              referenceType: 'stock_transfer', referenceId: transfer.id,
+              userId: user.id, unitCost: l.unitCost })
+            await stockMovement(tx, { orgId, branchId: toBranchId!, warehouseId: toWh.id,
+              variantId: l.variantId, type: 'TRANSFER_IN', quantity: l.qty,
+              referenceType: 'stock_transfer', referenceId: transfer.id,
+              userId: user.id, unitCost: l.unitCost })
+          }
         }
         await audit(tx, user, 'create', 'stock_transfer', transfer.id,
-          { fromBranchId, toBranchId, items: lines.length })
-        return json({ ...aliasRow(transfer), items: lines }, 201)
+          { fromWarehouseId: fromWh.id, toWarehouseId: toWh.id, items: lines.length, status: requestedStatus })
+        return json({ ...aliasRow(transfer),
+          fromWarehouseName: fromWh.name, toWarehouseName: toWh.name, items: lines }, 201)
+      })
+    }
+    const transferActionMatch = p.match(/^\/stock-transfers\/([0-9a-f-]{36})$/i)
+    if (transferActionMatch && method === 'PATCH') {
+      if (!isManager) fail('صلاحية غير كافية', 403)
+      const action = String(body.action || '')
+      if (!['approve', 'ship', 'receive', 'cancel'].includes(action))
+        fail('إجراء تحويل غير معروف')
+      return await db.tx(async (tx) => {
+        const transfer = (await tx.query(
+          'SELECT * FROM stock_transfers WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+          [transferActionMatch[1], orgId]))[0]
+        if (!transfer) fail('التحويل غير موجود', 404)
+        const items = await tx.query(
+          'SELECT * FROM stock_transfer_items WHERE transfer_id = $1 ORDER BY variant_id', [transfer.id])
+        const fromWhId = transfer.from_warehouse_id
+          || (await branchWarehouse(tx, orgId, transfer.from_branch_id)).id
+        const toWhId = transfer.to_warehouse_id
+          || (await branchWarehouse(tx, orgId, transfer.to_branch_id)).id
+        const moveOut = async () => {
+          for (const i of items) {
+            try {
+              await adjustWarehouseStock(tx, { branchId: transfer.from_branch_id,
+                warehouseId: fromWhId, variantId: i.variant_id, delta: -Number(i.quantity) })
+            } catch (e: any) {
+              if (e instanceof HttpError && e.status === 409)
+                fail('المخزون في مخزن المصدر لا يكفي لشحن التحويل', 409)
+              throw e
+            }
+            await stockMovement(tx, { orgId, branchId: transfer.from_branch_id,
+              warehouseId: fromWhId, variantId: i.variant_id, type: 'TRANSFER_OUT',
+              quantity: -Number(i.quantity), referenceType: 'stock_transfer',
+              referenceId: transfer.id, userId: user.id, unitCost: cost4(i.unit_cost) })
+          }
+        }
+        let nextStatus = transfer.status
+        if (action === 'approve') {
+          if (transfer.status !== 'draft') fail('الاعتماد للمسودات فقط', 409)
+          nextStatus = 'approved'
+        } else if (action === 'ship') {
+          if (!['draft', 'approved'].includes(transfer.status))
+            fail('الشحن لمسودة أو تحويل معتمد فقط', 409)
+          await moveOut()
+          nextStatus = 'shipped'
+        } else if (action === 'receive') {
+          if (!['draft', 'approved', 'shipped'].includes(transfer.status))
+            fail('الاستلام لتحويل لم يكتمل فقط', 409)
+          if (transfer.status !== 'shipped') await moveOut()
+          const receivedIn = Array.isArray(body.items) ? body.items : []
+          const receivedMap = new Map<string, number>()
+          for (const raw of receivedIn) {
+            const it = raw && typeof raw === 'object' ? raw : {}
+            const key = isUuid(it.variantId) ? String(it.variantId).toLowerCase()
+              : isUuid(it.itemId) ? String(it.itemId).toLowerCase() : ''
+            if (!key) fail('بند استلام غير صالح')
+            receivedMap.set(key, strictInt(it.receivedQuantity ?? it.quantity,
+              'كمية الاستلام', { min: 0 }))
+          }
+          for (const i of items) {
+            const received = receivedMap.get(String(i.variant_id).toLowerCase())
+              ?? receivedMap.get(String(i.id).toLowerCase())
+              ?? Number(i.quantity)
+            if (received > Number(i.quantity))
+              fail('كمية الاستلام أكبر من كمية التحويل', 409)
+            await tx.query(
+              'UPDATE stock_transfer_items SET received_quantity = $2 WHERE id = $1',
+              [i.id, received])
+            if (received > 0) {
+              await adjustWarehouseStock(tx, { branchId: transfer.to_branch_id,
+                warehouseId: toWhId, variantId: i.variant_id, delta: received })
+              await stockMovement(tx, { orgId, branchId: transfer.to_branch_id,
+                warehouseId: toWhId, variantId: i.variant_id, type: 'TRANSFER_IN',
+                quantity: received, referenceType: 'stock_transfer',
+                referenceId: transfer.id, userId: user.id, unitCost: cost4(i.unit_cost) })
+            }
+            i.received_quantity = received
+          }
+          nextStatus = 'completed'
+        } else if (action === 'cancel') {
+          if (['completed', 'cancelled'].includes(transfer.status))
+            fail('لا يمكن إلغاء تحويل مكتمل أو ملغى', 409)
+          if (transfer.status === 'shipped') {
+            // Goods come back to the source warehouse.
+            for (const i of items) {
+              await adjustWarehouseStock(tx, { branchId: transfer.from_branch_id,
+                warehouseId: fromWhId, variantId: i.variant_id, delta: Number(i.quantity) })
+              await stockMovement(tx, { orgId, branchId: transfer.from_branch_id,
+                warehouseId: fromWhId, variantId: i.variant_id, type: 'TRANSFER_IN',
+                quantity: Number(i.quantity), referenceType: 'stock_transfer',
+                referenceId: transfer.id, userId: user.id, unitCost: cost4(i.unit_cost) })
+            }
+          }
+          nextStatus = 'cancelled'
+        }
+        const rows = await tx.query(
+          `UPDATE stock_transfers SET status = $2,
+             shipped_at = CASE WHEN $2 = 'shipped' THEN now() ELSE shipped_at END,
+             received_at = CASE WHEN $2 = 'completed' THEN now() ELSE received_at END,
+             completed_at = CASE WHEN $2 = 'completed' THEN now() ELSE completed_at END
+           WHERE id = $1 RETURNING *`, [transfer.id, nextStatus])
+        await audit(tx, user, action, 'stock_transfer', transfer.id, { status: nextStatus })
+        return json({ ...aliasRow(rows[0]), items: items.map((i: any) => ({
+          id: i.id, variantId: i.variant_id, quantity: Number(i.quantity),
+          receivedQuantity: i.received_quantity == null ? null : Number(i.received_quantity),
+          unitCost: cost4(i.unit_cost) })) })
       })
     }
     if (p === '/stock-transfers' && method === 'GET') {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const rows = await db.query(
         `SELECT t.*, fb.code AS from_code, fb.name AS from_name, tb.code AS to_code, tb.name AS to_name,
+           fw.name AS from_warehouse_name, tw.name AS to_warehouse_name,
            (SELECT COUNT(*)::int FROM stock_transfer_items i WHERE i.transfer_id = t.id) AS items_count,
            (SELECT COALESCE(SUM(quantity),0)::int FROM stock_transfer_items i WHERE i.transfer_id = t.id) AS total_quantity
          FROM stock_transfers t
          JOIN branches fb ON fb.id = t.from_branch_id
          JOIN branches tb ON tb.id = t.to_branch_id
+         LEFT JOIN warehouses fw ON fw.id = t.from_warehouse_id
+         LEFT JOIN warehouses tw ON tw.id = t.to_warehouse_id
          WHERE t.organization_id = $1 ORDER BY t.created_at DESC LIMIT 100`, [orgId])
-      return json({ items: rows.map((r: any) => ({ ...aliasRow(r), itemsCount: r.items_count, totalQuantity: r.total_quantity })),
+      return json({ items: rows.map((r: any) => ({ ...aliasRow(r), itemsCount: r.items_count, totalQuantity: r.total_quantity,
+          fromWarehouseName: r.from_warehouse_name, toWarehouseName: r.to_warehouse_name })),
         total: rows.length })
     }
     const transferMatch = p.match(/^\/stock-transfers\/([0-9a-f-]{36})$/i)
@@ -7428,6 +8838,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          JOIN products pr ON pr.id = v.product_id WHERE i.transfer_id = $1`, [transfer.id])
       return json({ ...aliasRow(transfer), items: items.map((r: any) => ({
         id: r.id, variantId: r.variant_id, quantity: Number(r.quantity),
+        receivedQuantity: r.received_quantity == null ? null : Number(r.received_quantity),
+        unitCost: cost4(r.unit_cost),
         sku: r.sku, size: r.size, color: r.color, productName: r.product_name })) })
     }
 
@@ -7992,9 +9404,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             const stockChecked = new Set<string>()
             for (const { variantId, qty, factor, unit, clientPrice } of [...merged.values()].sort((a, b) => a.variantId.localeCompare(b.variantId) || a.factor - b.factor)) {
               const v = (await tx.query(
-                `SELECT v.*, pr.name AS product_name, COALESCE(bi.quantity, 0) AS available
+                `SELECT v.*, pr.name AS product_name,
+                   COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+                     JOIN warehouses w ON w.id = wi.warehouse_id
+                     WHERE wi.variant_id = v.id AND w.branch_id = $3
+                       AND w.active AND w.is_sellable), 0) AS available
                  FROM product_variants v JOIN products pr ON pr.id = v.product_id
-                 LEFT JOIN branch_inventory bi ON bi.variant_id = v.id AND bi.branch_id = $3
                  WHERE v.id = $1 AND v.organization_id = $2`,
                 [variantId, orgId, targetBranchId]))[0]
               if (!v) {
@@ -8024,7 +9439,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                     available: Number(v.available), clientPrice, serverPrice, factor, unit })
               }
               subtotal = money(subtotal + lineTotal)
-              lines.push({ variantId, qty, factor, unit, unitPrice: serverPrice, unitCost: money(v.cost_price),
+              lines.push({ variantId, qty, factor, unit, unitPrice: serverPrice, unitCost: cost4(v.cost_price),
                 total: lineTotal, sku: v.sku })
             }
             if (conflicts.length)
@@ -8112,31 +9527,31 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                payment.change, payment.primary, note, `sync:${key}`.slice(0, 256),
                legacyDate && legacyDate !== cairoDate() ? legacyDate : null]))[0]
             for (const l of lines) {
-              if (allowNegative) {
-                await tx.query(
-                  `INSERT INTO branch_inventory(branch_id, variant_id, quantity) VALUES ($1,$2,$3)
-                   ON CONFLICT (branch_id, variant_id)
-                   DO UPDATE SET quantity = branch_inventory.quantity - $4, updated_at = now()`,
-                  [targetBranchId, l.variantId, -l.qty, l.qty])
-              } else {
-                const dec = await tx.query(
-                  `UPDATE branch_inventory SET quantity = quantity - $3, updated_at = now()
-                   WHERE branch_id = $1 AND variant_id = $2 AND quantity >= $3 RETURNING quantity`,
-                  [targetBranchId, l.variantId, l.qty])
-                if (!dec.length)
+              let allocations
+              try {
+                allocations = await allocateWarehouseStock(tx, { orgId,
+                  branchId: targetBranchId, variantId: l.variantId, qty: l.qty,
+                  sellable: true, allowNegative, sku: l.sku })
+              } catch (e: any) {
+                if (e instanceof HttpError && e.status === 409)
                   throw new HttpError('تعارض مخزون أثناء المزامنة', 409, {
                     syncConflicts: [{ variantId: l.variantId, reason: 'insufficient_stock',
                       requested: l.qty, available: null, clientPrice: null, serverPrice: l.unitPrice }],
                   })
+                throw e
               }
-              await tx.query(
-                `INSERT INTO sale_items(sale_id, variant_id, quantity, unit_price, unit_cost, total, unit, unit_factor)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-                [sale.id, l.variantId, l.qty, l.unitPrice, l.unitCost, l.total, l.unit, l.factor])
-              await tx.query(
-                `INSERT INTO stock_movements(organization_id, branch_id, variant_id, type, quantity, reference_type, reference_id, user_id)
-                 VALUES ($1,$2,$3,'SALE',$4,'offline_sync',$5,$6)`,
-                [orgId, targetBranchId, l.variantId, -l.qty, sale.id, user.id])
+              const shares = splitLineTotal(l.total, allocations, l.qty)
+              for (let idx = 0; idx < allocations.length; idx++) {
+                const a = allocations[idx]
+                await tx.query(
+                  `INSERT INTO sale_items(sale_id, variant_id, warehouse_id, quantity, unit_price, unit_cost, total, unit, unit_factor)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+                  [sale.id, l.variantId, a.warehouseId, a.qty, l.unitPrice, l.unitCost, shares[idx], l.unit, l.factor])
+                await stockMovement(tx, { orgId, branchId: targetBranchId,
+                  warehouseId: a.warehouseId, variantId: l.variantId, type: 'SALE',
+                  quantity: -a.qty, referenceType: 'offline_sync',
+                  referenceId: sale.id, userId: user.id, unitCost: l.unitCost })
+              }
             }
             await insertSalePayments(tx, orgId, targetBranchId, sale.id, payment.allocations)
             if (payment.cash > 0) {

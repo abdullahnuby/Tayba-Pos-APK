@@ -300,8 +300,9 @@ export function backupLimits() {
 // branches are upserted (never deleted: users/sessions point at them) and
 // sales.online_order_id is back-filled after online_orders exist.
 export const BACKUP_TABLES = [
-  'branches', 'categories', 'brands', 'settings', 'online_order_sequences',
-  'customers', 'suppliers', 'products', 'product_variants', 'branch_inventory',
+  'branches', 'warehouses', 'categories', 'brands', 'settings', 'online_order_sequences',
+  'customers', 'suppliers', 'products', 'product_variants', 'warehouse_inventory',
+  'warehouse_stocktake_sessions', 'warehouse_stocktake_items', 'branch_inventory',
   'document_sequences', 'register_sessions', 'recurring_expenses',
   'stock_transfers', 'stock_transfer_items', 'purchases', 'purchase_items',
   'sales', 'sale_items', 'sale_payments', 'online_orders', 'online_order_items',
@@ -320,7 +321,7 @@ const BACKUP_TABLE_SET = new Set<string>(BACKUP_TABLES)
 const FORBIDDEN_TABLES = new Set([
   'organizations', 'subscription_plans', 'subscriptions', 'payment_transactions',
   'sessions', 'drive_connections', 'drive_oauth_states', 'users', 'user_branches',
-  'organization_onboarding', 'audit_logs', 'error_logs', 'backup_records',
+  'organization_onboarding', 'audit_logs', 'error_logs', 'backup_records', 'user_warehouses',
   'backup_snapshots', 'login_attempts', 'eta_documents', 'hardware_jobs',
 ])
 
@@ -329,6 +330,7 @@ const FORBIDDEN_TABLES = new Set([
 // backup are rejected instead of being written blindly.
 const COLUMN_SPECS: Record<BackupTable, string> = {
   branches: 'id:uuid! code:text! name:text! address:text phone:text active:boolean! created_at:timestamptz! organization_id:uuid!',
+  warehouses: 'id:uuid! organization_id:uuid! branch_id:uuid! name:text! code:text is_sellable:boolean! include_in_store:boolean! priority:integer! allow_negative:boolean! active:boolean! created_at:timestamptz! updated_at:timestamptz!',
   categories: 'id:uuid! name:text! created_at:timestamptz! organization_id:uuid!',
   brands: 'id:uuid! name:text! created_at:timestamptz! organization_id:uuid!',
   settings: 'key:text! value:text! organization_id:uuid!',
@@ -337,26 +339,29 @@ const COLUMN_SPECS: Record<BackupTable, string> = {
   suppliers: 'id:uuid! name:text! phone:text address:text notes:text balance:numeric! created_at:timestamptz! updated_at:timestamptz! organization_id:uuid!',
   products: 'id:uuid! name:text! description:text category_id:uuid! brand_id:uuid gender:text season:text material:text image:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid! online_visible:boolean!',
   product_variants: 'id:uuid! product_id:uuid! sku:text! barcode:text size:text color:text material:text cost_price:numeric! sell_price:numeric! min_quantity:integer! base_unit:text! purchase_unit:text! purchase_unit_factor:integer! sale_unit:text! sale_unit_factor:integer! quarter_dozen_price:numeric half_dozen_price:numeric dozen_price:numeric created_at:timestamptz! updated_at:timestamptz! reorder_qty:integer! organization_id:uuid!',
+  warehouse_inventory: 'warehouse_id:uuid! variant_id:uuid! quantity:integer! reserved:integer! min_quantity:integer first_stocked_at:timestamptz updated_at:timestamptz!',
+  warehouse_stocktake_sessions: 'id:uuid! organization_id:uuid! branch_id:uuid! warehouse_id:uuid! status:text! notes:text created_by:uuid created_at:timestamptz! completed_at:timestamptz',
+  warehouse_stocktake_items: 'session_id:uuid! variant_id:uuid! expected_quantity:integer! counted_quantity:integer reason:text',
   branch_inventory: 'branch_id:uuid! variant_id:uuid! quantity:integer! updated_at:timestamptz! first_stocked_at:timestamptz',
   document_sequences: 'branch_id:uuid! document_type:text! date_key:text! current_value:integer!',
   register_sessions: 'id:uuid! branch_id:uuid! user_id:uuid! opened_at:timestamptz! closed_at:timestamptz opening_float:numeric! closing_float:numeric expected_cash:numeric difference:numeric status:text! notes:text cash_sales:numeric card_sales:numeric transfer_sales:numeric organization_id:uuid!',
   recurring_expenses: 'id:uuid! branch_id:uuid name:text! category:text! amount:numeric! frequency:text! day_of_month:integer start_date:text end_date:text active:boolean! note:text last_generated_period:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid payment_method:text!',
-  stock_transfers: 'id:uuid! organization_id:uuid! from_branch_id:uuid! to_branch_id:uuid! status:text! notes:text idempotency_key:text created_by:uuid created_at:timestamptz! completed_at:timestamptz',
-  stock_transfer_items: 'id:uuid! transfer_id:uuid! variant_id:uuid! quantity:integer!',
+  stock_transfers: 'id:uuid! organization_id:uuid! from_branch_id:uuid! to_branch_id:uuid! status:text! notes:text idempotency_key:text created_by:uuid created_at:timestamptz! completed_at:timestamptz from_warehouse_id:uuid to_warehouse_id:uuid shipped_at:timestamptz received_at:timestamptz',
+  stock_transfer_items: 'id:uuid! transfer_id:uuid! variant_id:uuid! quantity:integer! unit_cost:numeric received_quantity:integer',
   purchases: 'id:uuid! branch_id:uuid! invoice_no:text! supplier_id:uuid! user_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! status:text! notes:text idempotency_key:text created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric register_session_id:uuid organization_id:uuid! due_date:date supplier_invoice_no:text returned_amount:numeric!',
-  purchase_items: 'id:uuid! purchase_id:uuid! variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric! entered_quantity:numeric unit:text unit_factor:integer gross_unit_cost:numeric discount_amount:numeric!',
+  purchase_items: 'id:uuid! purchase_id:uuid! variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric! entered_quantity:numeric unit:text unit_factor:integer gross_unit_cost:numeric discount_amount:numeric! warehouse_id:uuid',
   sales: 'id:uuid! branch_id:uuid! invoice_no:text! user_id:uuid customer_id:uuid register_session_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! change_amount:numeric! payment_method:text! status:text! void_reason:text notes:text idempotency_key:text manager_approved:boolean! created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric created_role:text organization_id:uuid! online_order_id:uuid source:text! delivery_fee:numeric! tax_inclusive:boolean!',
-  sale_items: 'id:uuid! sale_id:uuid! variant_id:uuid! quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric! unit:text unit_factor:integer',
+  sale_items: 'id:uuid! sale_id:uuid! variant_id:uuid! quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric! unit:text unit_factor:integer warehouse_id:uuid',
   sale_payments: 'id:uuid! organization_id:uuid branch_id:uuid sale_id:uuid! method:text! amount:numeric! created_at:timestamptz!',
   online_orders: 'id:uuid! organization_id:uuid! branch_id:uuid customer_id:uuid order_no:text! status:text! fulfillment:text! payment_method:text! customer_name:text! customer_phone:text! customer_phone_normalized:text city:text address:text notes:text subtotal:numeric! delivery_fee:numeric! total:numeric! stock_reserved:boolean! idempotency_key:text created_at:timestamptz! updated_at:timestamptz! delivered_at:timestamptz sale_id:uuid pickup_branch_id:uuid reservation_expires_at:timestamptz order_ip_hash:text cancel_reason:text returned_at:timestamptz tax_rate:numeric tax_amount:numeric tax_inclusive:boolean',
   online_order_items: 'id:uuid! order_id:uuid! variant_id:uuid! product_name:text! size:text color:text quantity:integer! unit_price:numeric! unit_cost:numeric! total:numeric!',
-  online_order_allocations: 'id:uuid! order_id:uuid! order_item_id:uuid! branch_id:uuid! variant_id:uuid! quantity:integer!',
+  online_order_allocations: 'id:uuid! order_id:uuid! order_item_id:uuid! branch_id:uuid! variant_id:uuid! quantity:integer! warehouse_id:uuid',
   offline_sale_sync: 'organization_id:uuid! device_id:text! idempotency_key:text! payload_hash:text branch_id:uuid sale_id:uuid! applied_by:uuid created_at:timestamptz!',
   sale_returns: 'id:uuid! branch_id:uuid! return_no:text! sale_id:uuid! customer_id:uuid user_id:uuid register_session_id:uuid total:numeric! reason:text notes:text refund_method:text! status:text! idempotency_key:text created_at:timestamptz! legacy_date:text subtotal:numeric manager_approved:boolean! organization_id:uuid!',
-  sale_return_items: 'id:uuid! sale_return_id:uuid! sale_item_id:uuid variant_id:uuid! quantity:integer! unit_price:numeric! total:numeric!',
+  sale_return_items: 'id:uuid! sale_return_id:uuid! sale_item_id:uuid variant_id:uuid! quantity:integer! unit_price:numeric! total:numeric! warehouse_id:uuid',
   sale_return_refunds: 'id:uuid! organization_id:uuid branch_id:uuid sale_return_id:uuid! method:text! amount:numeric! created_at:timestamptz!',
   purchase_returns: 'id:uuid! branch_id:uuid return_no:text! purchase_id:uuid! supplier_id:uuid legacy_date:text total:numeric! reason:text notes:text status:text! idempotency_key:text created_at:timestamptz! organization_id:uuid tax_amount:numeric! refund_method:text! refund_amount:numeric! user_id:uuid register_session_id:uuid',
-  purchase_return_items: 'id:uuid! purchase_return_id:uuid! purchase_item_id:uuid variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric!',
+  purchase_return_items: 'id:uuid! purchase_return_id:uuid! purchase_item_id:uuid variant_id:uuid! quantity:integer! unit_cost:numeric! total:numeric! warehouse_id:uuid',
   customer_payments: 'id:uuid! branch_id:uuid customer_id:uuid! user_id:uuid register_session_id:uuid amount:numeric! method:text! notes:text idempotency_key:text created_at:timestamptz! sale_id:uuid sale_return_id:uuid legacy_date:text organization_id:uuid status:text! reversed_at:timestamptz reversal_reason:text',
   supplier_payments: 'id:uuid! branch_id:uuid supplier_id:uuid! user_id:uuid amount:numeric! method:text! notes:text idempotency_key:text created_at:timestamptz! purchase_id:uuid purchase_return_id:uuid legacy_date:text organization_id:uuid status:text! reversed_at:timestamptz reversal_reason:text register_session_id:uuid',
   supplier_payment_allocations: 'id:uuid! organization_id:uuid supplier_payment_id:uuid! purchase_id:uuid! amount:numeric! created_at:timestamptz!',
@@ -364,8 +369,8 @@ const COLUMN_SPECS: Record<BackupTable, string> = {
   customer_ledger: 'id:uuid! customer_id:uuid! entry_type:text! reference_type:text reference_id:uuid debit:numeric! credit:numeric! note:text created_at:timestamptz! organization_id:uuid',
   supplier_ledger: 'id:uuid! supplier_id:uuid! entry_type:text! reference_type:text reference_id:uuid debit:numeric! credit:numeric! note:text created_at:timestamptz! organization_id:uuid',
   cash_ledger: 'id:uuid! branch_id:uuid register_session_id:uuid user_id:uuid entry_type:text! reference_type:text reference_id:uuid amount_in:numeric! amount_out:numeric! note:text idempotency_key:text created_at:timestamptz! organization_id:uuid account:text!',
-  stock_movements: 'id:uuid! branch_id:uuid! variant_id:uuid! type:text! quantity:integer! reference_type:text reference_id:uuid user_id:uuid created_at:timestamptz! organization_id:uuid!',
-  expenses: 'id:uuid! branch_id:uuid category:text! amount:numeric! note:text user_id:uuid register_session_id:uuid created_at:timestamptz! legacy_date:text expense_type:text recurring_expense_id:uuid period_month:text organization_id:uuid payment_method:text! idempotency_key:text',
+  stock_movements: 'id:uuid! branch_id:uuid! variant_id:uuid! type:text! quantity:integer! reference_type:text reference_id:uuid user_id:uuid created_at:timestamptz! organization_id:uuid! warehouse_id:uuid unit_cost:numeric',
+  expenses: 'id:uuid! branch_id:uuid category:text! amount:numeric! note:text user_id:uuid register_session_id:uuid created_at:timestamptz! legacy_date:text expense_type:text recurring_expense_id:uuid period_month:text organization_id:uuid payment_method:text! idempotency_key:text warehouse_id:uuid',
   budgets: 'id:uuid! branch_id:uuid period_month:text! category:text! planned_amount:numeric! note:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid',
   owner_transactions: 'id:uuid! branch_id:uuid type:text! amount:numeric! legacy_date:text note:text user_id:uuid created_at:timestamptz! organization_id:uuid payment_method:text!',
   customer_requests: 'id:uuid! branch_id:uuid! user_id:uuid customer_id:uuid query:text! size:text color:text bought_alternative:boolean! status:text! created_at:timestamptz! updated_at:timestamptz! organization_id:uuid customer_name:text customer_phone:text closed_at:timestamptz closed_by:uuid',
@@ -382,6 +387,8 @@ const PRIMARY_KEYS: Partial<Record<BackupTable, string[]>> = {
   settings: ['organization_id', 'key'],
   online_order_sequences: ['organization_id', 'date_key'],
   branch_inventory: ['branch_id', 'variant_id'],
+  warehouse_inventory: ['warehouse_id', 'variant_id'],
+  warehouse_stocktake_items: ['session_id', 'variant_id'],
   document_sequences: ['branch_id', 'document_type', 'date_key'],
   offline_sale_sync: ['organization_id', 'device_id', 'idempotency_key'],
 }
@@ -392,6 +399,7 @@ const primaryKeyOf = (t: BackupTable) => PRIMARY_KEYS[t] ?? ['id']
 // present inside the backup itself.
 const FOREIGN_KEYS: Partial<Record<BackupTable, Array<[string, string]>>> = {
   branches: [['organization_id', 'organizations']],
+  warehouses: [['branch_id', 'branches'], ['organization_id', 'organizations']],
   categories: [['organization_id', 'organizations']],
   brands: [['organization_id', 'organizations']],
   settings: [['organization_id', 'organizations']],
@@ -400,26 +408,29 @@ const FOREIGN_KEYS: Partial<Record<BackupTable, Array<[string, string]>>> = {
   suppliers: [['organization_id', 'organizations']],
   products: [['brand_id', 'brands'], ['category_id', 'categories'], ['organization_id', 'organizations']],
   product_variants: [['organization_id', 'organizations'], ['product_id', 'products']],
+  warehouse_inventory: [['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
+  warehouse_stocktake_sessions: [['branch_id', 'branches'], ['created_by', 'users'], ['organization_id', 'organizations'], ['warehouse_id', 'warehouses']],
+  warehouse_stocktake_items: [['session_id', 'warehouse_stocktake_sessions'], ['variant_id', 'product_variants']],
   branch_inventory: [['branch_id', 'branches'], ['variant_id', 'product_variants']],
   document_sequences: [['branch_id', 'branches']],
   register_sessions: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users']],
   recurring_expenses: [['branch_id', 'branches'], ['organization_id', 'organizations']],
-  stock_transfers: [['created_by', 'users'], ['from_branch_id', 'branches'], ['organization_id', 'organizations'], ['to_branch_id', 'branches']],
+  stock_transfers: [['created_by', 'users'], ['from_branch_id', 'branches'], ['from_warehouse_id', 'warehouses'], ['organization_id', 'organizations'], ['to_branch_id', 'branches'], ['to_warehouse_id', 'warehouses']],
   stock_transfer_items: [['transfer_id', 'stock_transfers'], ['variant_id', 'product_variants']],
   purchases: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['supplier_id', 'suppliers'], ['user_id', 'users']],
-  purchase_items: [['purchase_id', 'purchases'], ['variant_id', 'product_variants']],
+  purchase_items: [['purchase_id', 'purchases'], ['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
   sales: [['branch_id', 'branches'], ['customer_id', 'customers'], ['online_order_id', 'online_orders'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['user_id', 'users']],
-  sale_items: [['sale_id', 'sales'], ['variant_id', 'product_variants']],
+  sale_items: [['sale_id', 'sales'], ['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
   sale_payments: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['sale_id', 'sales']],
   online_orders: [['branch_id', 'branches'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['pickup_branch_id', 'branches'], ['sale_id', 'sales']],
   online_order_items: [['order_id', 'online_orders'], ['variant_id', 'product_variants']],
-  online_order_allocations: [['branch_id', 'branches'], ['order_id', 'online_orders'], ['order_item_id', 'online_order_items'], ['variant_id', 'product_variants']],
+  online_order_allocations: [['branch_id', 'branches'], ['order_id', 'online_orders'], ['order_item_id', 'online_order_items'], ['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
   offline_sale_sync: [['applied_by', 'users'], ['branch_id', 'branches'], ['organization_id', 'organizations'], ['sale_id', 'sales']],
   sale_returns: [['branch_id', 'branches'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['sale_id', 'sales'], ['user_id', 'users']],
-  sale_return_items: [['sale_item_id', 'sale_items'], ['sale_return_id', 'sale_returns'], ['variant_id', 'product_variants']],
+  sale_return_items: [['sale_item_id', 'sale_items'], ['sale_return_id', 'sale_returns'], ['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
   sale_return_refunds: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['sale_return_id', 'sale_returns']],
   purchase_returns: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['purchase_id', 'purchases'], ['register_session_id', 'register_sessions'], ['supplier_id', 'suppliers'], ['user_id', 'users']],
-  purchase_return_items: [['purchase_item_id', 'purchase_items'], ['purchase_return_id', 'purchase_returns'], ['variant_id', 'product_variants']],
+  purchase_return_items: [['purchase_item_id', 'purchase_items'], ['purchase_return_id', 'purchase_returns'], ['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
   customer_payments: [['branch_id', 'branches'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['sale_id', 'sales'], ['sale_return_id', 'sale_returns'], ['user_id', 'users']],
   supplier_payments: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['purchase_id', 'purchases'], ['purchase_return_id', 'purchase_returns'], ['register_session_id', 'register_sessions'], ['supplier_id', 'suppliers'], ['user_id', 'users']],
   supplier_payment_allocations: [['organization_id', 'organizations'], ['purchase_id', 'purchases'], ['supplier_payment_id', 'supplier_payments']],
@@ -427,8 +438,8 @@ const FOREIGN_KEYS: Partial<Record<BackupTable, Array<[string, string]>>> = {
   customer_ledger: [['customer_id', 'customers'], ['organization_id', 'organizations']],
   supplier_ledger: [['organization_id', 'organizations'], ['supplier_id', 'suppliers']],
   cash_ledger: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['register_session_id', 'register_sessions'], ['user_id', 'users']],
-  stock_movements: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users'], ['variant_id', 'product_variants']],
-  expenses: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['recurring_expense_id', 'recurring_expenses'], ['register_session_id', 'register_sessions'], ['user_id', 'users']],
+  stock_movements: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users'], ['variant_id', 'product_variants'], ['warehouse_id', 'warehouses']],
+  expenses: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['recurring_expense_id', 'recurring_expenses'], ['register_session_id', 'register_sessions'], ['user_id', 'users'], ['warehouse_id', 'warehouses']],
   budgets: [['branch_id', 'branches'], ['organization_id', 'organizations']],
   owner_transactions: [['branch_id', 'branches'], ['organization_id', 'organizations'], ['user_id', 'users']],
   customer_requests: [['branch_id', 'branches'], ['closed_by', 'users'], ['customer_id', 'customers'], ['organization_id', 'organizations'], ['user_id', 'users']],
@@ -436,6 +447,8 @@ const FOREIGN_KEYS: Partial<Record<BackupTable, Array<[string, string]>>> = {
 // Child tables without organization_id: ownership comes from the parent row.
 const CHILD_PARENT: Partial<Record<BackupTable, [string, BackupTable]>> = {
   branch_inventory: ['branch_id', 'branches'],
+  warehouse_inventory: ['warehouse_id', 'warehouses'],
+  warehouse_stocktake_items: ['session_id', 'warehouse_stocktake_sessions'],
   document_sequences: ['branch_id', 'branches'],
   sale_items: ['sale_id', 'sales'],
   purchase_items: ['purchase_id', 'purchases'],
@@ -716,14 +729,22 @@ export function verifyShopBackup(
       throw new RestoreError('بصمة النسخة (checksum) غير مطابقة — الملف تالف أو متعدل')
   }
   const tables = {} as Record<BackupTable, any[]>
+  // Backups from before the warehouse system (0020) have no warehouse
+  // tables: they restore with branch stock, and the next request's
+  // warehouse ensure migrates each branch into its single warehouse.
+  const WAREHOUSE_TABLES = new Set(['warehouses', 'warehouse_inventory',
+    'warehouse_stocktake_sessions', 'warehouse_stocktake_items'])
   for (const table of BACKUP_TABLES) {
-    if (!(table in backup.tables))
+    if (!(table in backup.tables)) {
+      if (WAREHOUSE_TABLES.has(table)) { tables[table] = []; continue }
       throw new RestoreError(`جدول ${table} ناقص من النسخة — النسخة جزئية ومرفوضة`)
+    }
     tables[table] = backup.tables[table]
   }
   if (!isPlainObject(backup.counts))
     throw new RestoreError('النسخة من غير عدّادات جداول — النسخة جزئية ومرفوضة')
   for (const table of BACKUP_TABLES) {
+    if (backup.counts[table] === undefined && WAREHOUSE_TABLES.has(table)) continue
     if (backup.counts[table] !== tables[table].length)
       throw new RestoreError(`عدد صفوف ${table} في النسخة لا يطابق المسجل — النسخة مرفوضة`)
   }
@@ -744,7 +765,7 @@ export function verifyShopBackup(
 // Ownership predicate for export/delete: rows of this shop, plus legacy
 // rows whose organization_id is still NULL but whose parent belongs to
 // this shop (pre-multi-tenant leftovers). Rows of another shop never match.
-const ORG_PARENTS = new Set(['branches', 'categories', 'brands', 'customers',
+const ORG_PARENTS = new Set(['branches', 'warehouses', 'categories', 'brands', 'customers',
   'suppliers', 'products', 'product_variants', 'register_sessions',
   'recurring_expenses', 'stock_transfers', 'purchases', 'sales', 'online_orders',
   'sale_returns', 'purchase_returns', 'customer_payments', 'supplier_payments', 'users'])
@@ -1066,6 +1087,8 @@ export async function restoreShopBackup(
 
       // Delete current shop data, children first, explicitly per table —
       // never relying on cascade (RESTRICT FKs to variants/sales/...).
+      await tx.query('DELETE FROM user_warehouses WHERE organization_id = $1', [organizationId])
+        .catch(() => undefined)
       for (const table of [...BACKUP_TABLES].reverse()) {
         if (table === 'branches') continue
         await tx.query(`DELETE FROM "${table}" t WHERE ${ownRowPredicate(table)}`, [organizationId])
@@ -1076,6 +1099,58 @@ export async function restoreShopBackup(
         if (table === 'branches') { restored[table] = verified.tables.branches.length; continue }
         restored[table] = await insertRows(table, verified.tables[table])
       }
+      // Pre-warehouse backup: each branch's restored stock enters one
+      // warehouse named after the branch (migration 0020 rules).
+      await tx.query(
+        `INSERT INTO warehouses(organization_id, branch_id, name, priority)
+         SELECT b.organization_id, b.id, b.name, 10 FROM branches b
+         WHERE b.organization_id = $1
+           AND NOT EXISTS (SELECT 1 FROM warehouses w WHERE w.branch_id = b.id)`,
+        [organizationId])
+      await tx.query(
+        `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity, first_stocked_at)
+         SELECT w.id, bi.variant_id, bi.quantity, bi.first_stocked_at
+         FROM branch_inventory bi
+         JOIN branches b ON b.id = bi.branch_id AND b.organization_id = $1
+         JOIN LATERAL (SELECT id FROM warehouses WHERE branch_id = bi.branch_id
+           ORDER BY priority, created_at, id LIMIT 1) w ON true
+         ON CONFLICT (warehouse_id, variant_id) DO NOTHING`, [organizationId])
+      // Historical lines from a pre-warehouse backup belong to their
+      // branch's (single, migrated) warehouse — same as migration 0020.
+      const firstWh = (branchExpr: string) =>
+        `(SELECT w.id FROM warehouses w WHERE w.branch_id = ${branchExpr}
+          ORDER BY w.priority, w.created_at, w.id LIMIT 1)`
+      await tx.query(
+        `UPDATE sale_items si SET warehouse_id = ${firstWh('s.branch_id')}
+         FROM sales s WHERE s.id = si.sale_id AND s.organization_id = $1
+           AND si.warehouse_id IS NULL`, [organizationId])
+      await tx.query(
+        `UPDATE purchase_items pi SET warehouse_id = ${firstWh('pu.branch_id')}
+         FROM purchases pu WHERE pu.id = pi.purchase_id AND pu.organization_id = $1
+           AND pi.warehouse_id IS NULL`, [organizationId])
+      await tx.query(
+        `UPDATE sale_return_items sri SET warehouse_id = ${firstWh('sr.branch_id')}
+         FROM sale_returns sr WHERE sr.id = sri.sale_return_id
+           AND sr.organization_id = $1 AND sri.warehouse_id IS NULL`, [organizationId])
+      await tx.query(
+        `UPDATE purchase_return_items pri SET warehouse_id = ${firstWh('pr.branch_id')}
+         FROM purchase_returns pr WHERE pr.id = pri.purchase_return_id
+           AND pr.organization_id = $1 AND pri.warehouse_id IS NULL`, [organizationId])
+      await tx.query(
+        `UPDATE stock_movements sm SET warehouse_id = ${firstWh('sm.branch_id')}
+         WHERE sm.organization_id = $1 AND sm.warehouse_id IS NULL`, [organizationId])
+      await tx.query(
+        `UPDATE online_order_allocations oa SET warehouse_id = ${firstWh('oa.branch_id')}
+         FROM online_orders oo
+         WHERE oo.id = oa.order_id AND oo.organization_id = $1
+           AND oa.warehouse_id IS NULL`, [organizationId])
+      await tx.query(
+        `UPDATE stock_transfers t SET
+           from_warehouse_id = COALESCE(t.from_warehouse_id, ${firstWh('t.from_branch_id')}),
+           to_warehouse_id = COALESCE(t.to_warehouse_id, ${firstWh('t.to_branch_id')})
+         WHERE t.organization_id = $1
+           AND (t.from_warehouse_id IS NULL OR t.to_warehouse_id IS NULL)`,
+        [organizationId])
       // Close the sales<->online_orders cycle now that both sides exist.
       for (const sale of verified.tables.sales) {
         if (!sale.online_order_id) continue

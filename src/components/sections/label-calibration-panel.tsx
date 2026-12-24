@@ -187,7 +187,10 @@ export function LabelCalibrationPanel({ calibration: cal, labelSize, onChange, p
                     <span className="truncate font-mono font-bold" style={{ fontSize: fontPx(7) }}>{code || sample.sku}</span>
                     <span className="font-extrabold leading-tight" style={{ fontSize: fontPx(9.5) }}>{formatEGP(sample.sellPrice)} جنيه</span>
                   </div>
-                  <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(8.5) }}>{[sample.productName, sample.size, sample.color].filter(Boolean).join(' ')}</div>
+                  <div className="flex items-center justify-center" style={{ gap: 1.5 * scale }}>
+                    <div className="min-w-0 truncate font-extrabold leading-tight" style={{ fontSize: fontPx(8.5) }}>{[sample.productName, sample.color].filter(Boolean).join(' ')}</div>
+                    {sample.size && <span className="size-badge-preview shrink-0 rounded border border-black font-black leading-tight" style={{ fontSize: fontPx(8.5), padding: `0 ${1.2 * scale}px` }}>{sample.size}</span>}
+                  </div>
                 </> : <>
                 <div className="truncate font-extrabold leading-tight" style={{ fontSize: fontPx(9) }}>{sample.productName}</div>
                 <div className="truncate leading-tight text-[#333]" style={{ fontSize: fontPx(7) }}>{sample.size || 'مقاس عام'}{sample.color ? ` · ${sample.color}` : ''}</div>

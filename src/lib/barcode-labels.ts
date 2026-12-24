@@ -508,17 +508,23 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
     const frame = options?.testPattern ? '<div class="test-frame"></div>' : ''
     // Easy Store 3.5×2.5 design: barcode on top, code + price under
     // it on one line, product name (with size) at the bottom.
+    const hasPrice = Number.isFinite(Number(item.sellPrice)) && Number(item.sellPrice) > 0
     if (easyStore) {
       const code = normalizeBarcode(item.barcode) || item.sku
-      const price = `${formatEGP(item.sellPrice)} جنيه`
+      const price = hasPrice ? `${formatEGP(item.sellPrice)} جنيه` : 'بدون سعر'
+      const priceHtml = escapeHtml(price)
       const fit = (text: string, base: number, min: number, chars: number) =>
         Math.max(min, Math.min(base, base * chars / Math.max(chars, text.length)))
-      const nameLine = [item.productName, item.size, item.color].filter(Boolean).join(' ')
+      const nameLine = [item.productName, item.color].filter(Boolean).join(' ')
+      const nameFont = fit([nameLine, item.size].filter(Boolean).join(' '), 8.5, 5, 18)
+      const sizeBadge = item.size
+        ? `<span class="size-badge" style="font-size:${nameFont}px">${escapeHtml(item.size)}</span>`
+        : ''
       return `
       <div class="label"><div class="label-inner">${frame}
         ${bars}
-        <div class="code-price"><span class="code" style="font-size:${fit(code, 8, 5, 13)}px">${escapeHtml(code)}</span><span class="price" style="font-size:${fit(price, 9, 5.5, 12)}px">${escapeHtml(price)}</span></div>
-        <div class="name" style="font-size:${fit(nameLine, 8.5, 5, 18)}px">${escapeHtml(nameLine)}</div>
+        <div class="code-price"><span class="code" style="font-size:${fit(code, 8, 5, 13)}px">${escapeHtml(code)}</span><span class="price" style="font-size:${fit(price, 9, 5.5, 12)}px">${priceHtml}</span></div>
+        <div class="name-row"><div class="name" style="font-size:${nameFont}px">${escapeHtml(nameLine)}</div>${sizeBadge}</div>
       </div></div>`
     }
     return `
@@ -526,13 +532,13 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
         <div class="name">${escapeHtml(item.productName)}</div>
         <div class="meta">${escapeHtml(item.size || 'مقاس عام')}${item.color ? ` · ${escapeHtml(item.color)}` : ''}</div>
         ${bars}
-        <div class="price">${formatEGP(item.sellPrice)} جنيه</div>
+        <div class="price">${hasPrice ? `${formatEGP(item.sellPrice)} جنيه` : 'بدون سعر'}</div>
         <div class="meta">${escapeHtml(item.sku)}</div>
       </div></div>`
   })).join('')
 
   if (size.id === 'a4') {
-    return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:8mm;color:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.label{border:1px solid #ccc;border-radius:2mm;padding:3mm;text-align:center;break-inside:avoid}.name{font-weight:800;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:9px;color:#444}.bars{margin:2mm 4mm}.bars svg{width:100%;height:11mm;display:block;background:#fff}.price{font-weight:800;font-size:13px}@media screen and (max-width:640px){body{padding:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.label{min-width:0;padding:8px 6px}.bars{margin:6px 2px}}@media print{@page{size:A4;margin:5mm}body{padding:0}}</style></head><body>${defs}<div class="grid">${labels}</div></body></html>`
+    return `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><style>body{font-family:Arial;margin:0;padding:8mm;color:#111}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.label{border:1px solid #ccc;border-radius:2mm;padding:3mm;text-align:center;break-inside:avoid}.name{unicode-bidi:plaintext;font-weight:800;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:9px;color:#444}.bars{margin:2mm 4mm}.bars svg{width:100%;height:11mm;display:block;background:#fff}.price{font-weight:800;font-size:13px}@media screen and (max-width:640px){body{padding:8px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.label{min-width:0;padding:8px 6px}.bars{margin:6px 2px}}@media print{@page{size:A4;margin:5mm}body{padding:0}}</style></head><body>${defs}<div class="grid">${labels}</div></body></html>`
   }
 
   // One label = one page, anchored to the page's top-left corner.
@@ -569,5 +575,5 @@ export function buildBarcodeLabelsHtml(items: BarcodeLabelItem[], labelSize: Lab
   // scale transform stays.
   const padding = `${mm(cal.marginYMm)}mm ${mm(cal.marginXMm)}mm`
   const page = rollLabelPageMm(labelSize, calibration)
-  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><title>ملصق باركود</title><style>@page{size:${mm(page.w)}mm ${mm(page.h)}mm;margin:0}@page kayan-label{size:${mm(page.w)}mm ${mm(page.h)}mm;margin:0}html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}@media print{html,body{width:${mm(page.w)}mm;max-width:${mm(page.w)}mm}}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;display:flex;align-items:center;justify-content:center;page:kayan-label;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{flex:0 0 auto;width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(${mm(cal.offsetXMm)}mm,${mm(cal.offsetYMm)}mm) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}@media screen{body{background:#e5e7eb;padding:6mm 0;min-height:100dvh;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center}.label{background:#fff;margin:0 auto 4mm;border:1px solid #ccc}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}.code-price{display:flex;justify-content:center;align-items:baseline;gap:4mm;direction:ltr}.code{font-family:monospace;font-weight:700;font-size:${px(7)}px;white-space:nowrap}.name-row{display:flex;align-items:center;justify-content:center;gap:1.5mm;direction:rtl}.name-row .name{min-width:0}.size-badge{flex-shrink:0;border:0.35mm solid #111;border-radius:1mm;padding:0 1.2mm;font-weight:900;line-height:1.25}</style></head><body>${defs}${labels}</body></html>`
+  return `<!doctype html><html dir="ltr" lang="ar"><head><meta charset="utf-8"><title>ملصق باركود</title><style>@page{size:${mm(page.w)}mm ${mm(page.h)}mm;margin:0}@page kayan-label{size:${mm(page.w)}mm ${mm(page.h)}mm;margin:0}html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}@media print{html,body{width:${mm(page.w)}mm;max-width:${mm(page.w)}mm}}body{font-family:Arial;color:#111;direction:ltr}.label{direction:rtl;position:relative;display:flex;align-items:center;justify-content:center;page:kayan-label;width:calc(${mm(cal.widthMm)}mm - 0.4mm);height:calc(${mm(cal.heightMm)}mm - 0.4mm);margin:0 auto 0 0;box-sizing:border-box;overflow:hidden;break-inside:avoid;page-break-inside:avoid;break-after:page;page-break-after:always}.label-inner{flex:0 0 auto;width:calc(${mm(contentW)}mm - 0.4mm);height:calc(${mm(contentH)}mm - 0.4mm);transform:translate(${mm(cal.offsetXMm)}mm,${mm(cal.offsetYMm)}mm) rotate(${cal.rotation}deg) scale(${mm(cal.contentScale)});padding:${padding};box-sizing:border-box;text-align:center;display:flex;flex-direction:column;justify-content:center}.label:last-child{break-after:auto;page-break-after:auto}.test-frame{position:absolute;inset:0.6mm;border:0.35mm solid #000;border-radius:1.5mm;pointer-events:none}@media screen{body{background:#e5e7eb;padding:6mm 0;min-height:100dvh;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center}.label{background:#fff;margin:0 auto 4mm;border:1px solid #ccc}}.name{font-weight:800;font-size:${px(compact ? 8.5 : roomy ? 11 : 9)}px;unicode-bidi:plaintext;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{font-size:${px(roomy ? 7.5 : 7)}px;color:#333;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bars{margin:${standard ? '.3mm 1.5mm' : '.4mm 1mm'}}.bars svg{width:100%;height:${mm(cal.barcodeHeightMm)}mm;display:block;background:#fff}.price{font-weight:800;font-size:${px(compact ? 9.5 : roomy ? 12 : 10)}px;line-height:1.1}.code-price{display:flex;justify-content:center;align-items:baseline;gap:4mm;direction:ltr}.code{font-family:monospace;font-weight:700;font-size:${px(7)}px;white-space:nowrap}.name-row{display:flex;align-items:center;justify-content:center;gap:1.5mm;direction:rtl}.name-row .name{min-width:0}.size-badge{flex-shrink:0;border:0.35mm solid #111;border-radius:1mm;padding:0 1.2mm;font-weight:900;line-height:1.25}</style></head><body>${defs}${labels}</body></html>`
 }

@@ -21,7 +21,7 @@ import { ProductExcelTools } from './ProductExcelTools'
 import { KayanPageHeader } from '@/components/kayan-brand'
 import { EmptyState } from '@/components/empty-state'
 
-interface Variant { id?: string; regenerateBarcode?: boolean; sku: string; barcode?: string|null; size?: string|null; color?: string|null; material?: string|null; costPrice:number; sellPrice:number; quantity:number; minQuantity:number; reorderQty:number; baseUnit:string; purchaseUnit:string; purchaseUnitFactor:number; saleUnit:string; saleUnitFactor:number; quarterDozenPrice?: number|null; halfDozenPrice?: number|null; dozenPrice?: number|null }
+interface Variant { id?: string; regenerateBarcode?: boolean; sku: string; barcode?: string|null; size?: string|null; color?: string|null; material?: string|null; costPrice:number; sellPrice:number; quantity:number; minQuantity:number; reorderQty:number; baseUnit:string; purchaseUnit:string; purchaseUnitFactor:number; saleUnit:string; saleUnitFactor:number; quarterDozenPrice?: number|null; halfDozenPrice?: number|null; dozenPrice?: number|null; branchQuantity?: number; warehouseStock?: Array<{warehouseId:string;warehouseName:string;quantity:number;reserved:number}> }
 interface Product { id:string; name:string; description?:string|null; categoryId:string; category?:{id:string;name:string}; brandId?:string|null; brand?:{id:string;name:string}|null; gender?:string|null; season?:string|null; material?:string|null; image?:string|null; variants:Variant[] }
 interface Category { id:string; name:string }
 interface Brand { id:string; name:string }
@@ -457,8 +457,8 @@ function BrandRow({
   )
 }
 export function ProductsSection() {
-  const qc=useQueryClient(); const [search,setSearch]=useState(''); const [categoryFilter,setCategoryFilter]=useState('all'); const [lowStockOnly,setLowStockOnly]=useState(false); const [open,setOpen]=useState(false); const [editing,setEditing]=useState<Product|null>(null); const [form,setForm]=useState<any>(blankProduct()); const [expanded,setExpanded]=useState<string|null>(null); const [variantOpen,setVariantOpen]=useState(0); const [settingsOpen,setSettingsOpen]=useState(false); const [newCategory,setNewCategory]=useState(''); const [newBrand,setNewBrand]=useState(''); const [showExtraInfo,setShowExtraInfo]=useState(false); const [showCodes,setShowCodes]=useState(false); const [showWholesale,setShowWholesale]=useState(false); const [showUnits,setShowUnits]=useState(false); const [quickCategoryOpen,setQuickCategoryOpen]=useState(false); const [quickCategoryName,setQuickCategoryName]=useState('')
-  const {data:productsData,isLoading}=useQuery<{items:Product[];total:number}>({queryKey:['products'],queryFn:async()=>{const {fetchAllPages}=await import('@/lib/pagination');return fetchAllPages<Product>('/api/products',{pageSize:500})}}); const products=(Array.isArray(productsData?.items)?productsData.items:[]).map(p=>({...p,variants:Array.isArray(p.variants)?p.variants:[]}))
+  const qc=useQueryClient(); const [search,setSearch]=useState(''); const [categoryFilter,setCategoryFilter]=useState('all'); const [lowStockOnly,setLowStockOnly]=useState(false); const [open,setOpen]=useState(false); const [editing,setEditing]=useState<Product|null>(null); const [form,setForm]=useState<any>(blankProduct()); const [expanded,setExpanded]=useState<string|null>(null); const [variantOpen,setVariantOpen]=useState(0); const [settingsOpen,setSettingsOpen]=useState(false); const [newCategory,setNewCategory]=useState(''); const [newBrand,setNewBrand]=useState(''); const [showExtraInfo,setShowExtraInfo]=useState(false); const [showCodes,setShowCodes]=useState(false); const [showWholesale,setShowWholesale]=useState(false); const [showUnits,setShowUnits]=useState(false); const [warehouseFilter,setWarehouseFilter]=useState('all'); const [quickCategoryOpen,setQuickCategoryOpen]=useState(false); const [quickCategoryName,setQuickCategoryName]=useState('')
+  const {data:warehousesData}=useQuery<{items:Array<{id:string;name:string;active:boolean}>}>({queryKey:['warehouses'],queryFn:async()=>{const r=await fetch('/api/warehouses');return r.ok?r.json():{items:[]}}}); const warehouseOptions=(warehousesData?.items??[]).filter(w=>w.active); const {data:productsData,isLoading}=useQuery<{items:Product[];total:number}>({queryKey:['products',warehouseFilter],queryFn:async()=>{const {fetchAllPages}=await import('@/lib/pagination');return fetchAllPages<Product>(warehouseFilter==='all'?'/api/products':`/api/products?warehouseId=${warehouseFilter}`,{pageSize:500})}}); const products=(Array.isArray(productsData?.items)?productsData.items:[]).map(p=>({...p,variants:Array.isArray(p.variants)?p.variants:[]}))
   useEffect(()=>{const h=()=>{for(const key of ['products','dashboard-stats','products-for-purchases','products-stocktake','print-products'])qc.invalidateQueries({queryKey:[key]})};window.addEventListener('tayba-products-imported',h);return()=>window.removeEventListener('tayba-products-imported',h)},[qc])
   const {data:categories=[]}=useQuery<Category[]>({queryKey:['categories'],queryFn:async()=>{const j=await (await fetch('/api/categories')).json().catch(()=>[]);return Array.isArray(j)?j:(Array.isArray(j?.items)?j.items:[])}}); const {data:brands=[]}=useQuery<Brand[]>({queryKey:['brands'],queryFn:async()=>{const j=await (await fetch('/api/brands')).json().catch(()=>[]);return Array.isArray(j)?j:(Array.isArray(j?.items)?j.items:[])}}); const {data:storeSettings}=useQuery<Record<string,string>>({queryKey:['store-settings'],queryFn:async()=>{const r=await fetch('/api/store-settings');return r.ok?r.json():{}},retry:false}); const sizePresets=parseSizePresets(storeSettings?.sizePresets)
   const safeProducts = useMemo(() => products.map(p => ({ ...p, variants: Array.isArray(p.variants) ? p.variants : [] })), [products])
@@ -499,7 +499,7 @@ export function ProductsSection() {
 
     <Card className="kayan-search-shell">
       <CardContent className="p-3">
-        <div className="grid grid-cols-2 gap-2 lg:grid-cols-[minmax(0,1fr)_220px_auto]">
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-[minmax(0,1fr)_200px_200px_auto]">
           <div className="relative col-span-2 lg:col-auto">
             <Search className="absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" />
             <Input className="h-11 rounded-xl border border-[#cbd8ea] bg-white ps-10 placeholder:text-[#52657d] placeholder:font-semibold text-sm font-bold shadow-none focus-visible:ring-2" placeholder="ابحث باسم المنتج أو SKU أو الباركود" value={search} onChange={e => setSearch(e.target.value)} />
@@ -507,6 +507,10 @@ export function ProductsSection() {
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
             <SelectTrigger className="h-10 rounded-xl border-[#cbd8ea] bg-white text-xs font-bold"><SelectValue placeholder="كل التصنيفات" /></SelectTrigger>
             <SelectContent><SelectItem value="all">كل التصنيفات</SelectItem>{categories.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
+          </Select>
+          <Select value={warehouseFilter} onValueChange={setWarehouseFilter}>
+            <SelectTrigger className="h-10 rounded-xl border-[#cbd8ea] bg-white text-xs font-bold"><SelectValue placeholder="كل المخازن" /></SelectTrigger>
+            <SelectContent><SelectItem value="all">كل المخازن (إجمالي الفرع)</SelectItem>{warehouseOptions.map(w => <SelectItem key={w.id} value={w.id}>مخزن {w.name}</SelectItem>)}</SelectContent>
           </Select>
           <button type="button" onClick={() => setLowStockOnly(v => !v)} className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border px-2 text-[11px] font-black transition ${lowStockOnly ? 'border-destructive bg-destructive/10 text-destructive' : 'bg-card text-muted-foreground hover:text-foreground'}`}>
             <AlertTriangle className="size-4" /> منخفض المخزون فقط
@@ -565,6 +569,7 @@ export function ProductsSection() {
                         <div key={v.id} className="rounded-2xl border bg-card p-3 shadow-sm">
                           <div className="flex items-center justify-between gap-2"><div className="font-black">{v.size || 'مقاس عام'}{v.color ? ` · ${v.color}` : ''}</div><Badge className="bg-primary text-primary-foreground">{v.quantity} {unitLabel(v.baseUnit)}</Badge></div>
                           <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]"><div className="rounded-lg bg-secondary p-2">التكلفة <b className="block mt-0.5">{formatEGP(v.costPrice)} ج</b></div><div className="rounded-lg bg-secondary p-2">البيع <b className="block mt-0.5">{formatEGP(v.sellPrice)} ج</b></div></div>
+                          {(v.warehouseStock?.length ?? 0) > 0 && <div className="mt-2 flex flex-wrap gap-1">{v.warehouseStock!.map(w => <span key={w.warehouseId} className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-black text-primary">{w.warehouseName}: {w.quantity}</span>)}</div>}
                           <div className="mt-2 truncate font-mono text-[9px] text-muted-foreground">SKU: {v.sku}{v.barcode ? ` · ${v.barcode}` : ''}</div>
                         </div>
                       ))}

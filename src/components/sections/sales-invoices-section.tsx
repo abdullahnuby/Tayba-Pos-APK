@@ -36,7 +36,7 @@ interface InvoiceRow {
 
 interface InvoiceItem {
   id: string; variantId: string; quantity: number; unitPrice: number; unitCost: number; total: number
-  sku?: string; product_name?: string; variant?: { sku?: string | null; size?: string | null; color?: string | null; product?: { name?: string | null } | null }
+  sku?: string; product_name?: string; warehouseName?: string | null; variant?: { sku?: string | null; size?: string | null; color?: string | null; product?: { name?: string | null } | null }
 }
 
 interface InvoiceDetail extends InvoiceRow {
@@ -283,7 +283,7 @@ export function SalesInvoicesSection() {
               <div className="space-y-1.5">
                 {(Array.isArray(d.items)?d.items:[]).map(it => (
                   <div key={it.id} className="flex min-w-0 items-center justify-between gap-3 rounded-xl border p-2.5 text-sm">
-                    <div className="min-w-0"><b className="break-words">{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
+                    <div className="min-w-0"><b className="break-words">{it.product_name || it.variant?.product?.name || 'صنف'}</b><div className="text-xs text-muted-foreground">{it.sku || it.variant?.sku || '—'}{it.variant?.size ? ` · ${escapeHtml(it.variant.size)}` : ''}{it.variant?.color ? ` · ${escapeHtml(it.variant.color)}` : ''} {it.warehouseName ? ` · مخزن ${it.warehouseName}` : ''} · {it.quantity} × {money(it.unitPrice)}</div></div>
                     <b className="shrink-0">{money(it.total)}</b>
                   </div>
                 ))}

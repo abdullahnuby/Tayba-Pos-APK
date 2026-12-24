@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer } from 'lucide-react'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer, Warehouse } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -35,6 +35,7 @@ import { PwaInstallButton } from '@/components/pwa-install'
 // reports/accounting/settings (recharts, xlsx, …) and vice versa.
 const DashboardSection = lazy(() => import('@/components/sections/dashboard-section').then(m => ({ default: m.DashboardSection })))
 const ProductsSection = lazy(() => import('@/components/sections/products-section').then(m => ({ default: m.ProductsSection })))
+const WarehousesSection = lazy(() => import('@/components/sections/warehouses-section').then(m => ({ default: m.WarehousesSection })))
 const PurchasesSection = lazy(() => import('@/components/sections/purchases-section').then(m => ({ default: m.PurchasesSection })))
 const SalesSection = lazy(() => import('@/components/sections/sales-section').then(m => ({ default: m.SalesSection })))
 const SuppliersSection = lazy(() => import('@/components/sections/suppliers-section').then(m => ({ default: m.SuppliersSection })))
@@ -73,6 +74,7 @@ const NAV_ICONS: Partial<Record<SectionKey, NavItem['icon']>> = {
   products: Package,
   purchases: ShoppingCart,
   'stock-adjustments': ClipboardList,
+  warehouses: Warehouse,
   returns: RotateCcw,
   'sales-invoices': Receipt,
   customers: User,
@@ -155,6 +157,7 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
     case 'returns': return <ReturnsSection />
     case 'sales-invoices': return <SalesInvoicesSection />
     case 'register': return <RegisterSection user={user} />
+    case 'warehouses': return <WarehousesSection />
     case 'stock-adjustments': return <StockAdjustmentsSection />
     case 'reports': return <ReportsSection />
     case 'accounting': return <AccountingSection />

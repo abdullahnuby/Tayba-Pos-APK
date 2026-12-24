@@ -328,7 +328,7 @@ describe('lock ordering (opposite transfers / stocktake)', () => {
     // PGlite is a single connection, so a true two-transaction deadlock
     // cannot run here; assert the ordering mechanism exists in source.
     const src = readFileSync(path.join(process.cwd(), 'server/app.ts'), 'utf8')
-    expect(src).toContain('ORDER BY branch_id, variant_id FOR UPDATE')
+    expect(src).toContain('ORDER BY warehouse_id, variant_id FOR UPDATE')
     expect(src).toMatch(/stock-adjustments[\s\S]{0,4000}sort\(\(a: any, b: any\) => a\.variantId\.localeCompare\(b\.variantId\)\)/)
   })
 })

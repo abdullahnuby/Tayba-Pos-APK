@@ -36,6 +36,7 @@ const SESSION_KEY = 'kayan-barcode-stocktake-v1'
 export function StockAdjustmentsSection() {
   const qc = useQueryClient()
   const [mode, setMode] = useState<'stocktake'|'opening'>('stocktake')
+  const [warehouseId, setWarehouseId] = useState('')
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [diffOnly, setDiffOnly] = useState(false)
@@ -64,7 +65,10 @@ export function StockAdjustmentsSection() {
     return () => window.removeEventListener('kayan-selected-branch-changed', on)
   }, [])
 
-  const { data, isLoading } = useQuery<{items:Product[];total:number}>({ queryKey:['products-stocktake'], queryFn: async () => { const { fetchAllPages } = await import('@/lib/pagination'); return fetchAllPages<Product>('/api/products', { pageSize: 500 }) } })
+  const { data: warehousesData } = useQuery<{items:Array<{id:string;name:string;active:boolean}>}>({ queryKey:['warehouses'], queryFn: async () => { const r = await fetch('/api/warehouses'); return r.ok ? r.json() : { items: [] } } })
+  const warehouseOptions = (warehousesData?.items ?? []).filter(w => w.active)
+  const effectiveWarehouseId = warehouseId || warehouseOptions[0]?.id || ''
+  const { data, isLoading } = useQuery<{items:Product[];total:number}>({ queryKey:['products-stocktake', effectiveWarehouseId], enabled: !!effectiveWarehouseId, queryFn: async () => { const { fetchAllPages } = await import('@/lib/pagination'); return fetchAllPages<Product>(`/api/products?warehouseId=${effectiveWarehouseId}`, { pageSize: 500 }) } })
   const { data: categories = [] } = useQuery<Category[]>({ queryKey:['categories'], queryFn: async () => { const j = await (await fetch('/api/categories')).json().catch(() => []); return Array.isArray(j) ? j : (Array.isArray(j?.items) ? j.items : []) } })
   // The count session is stored per EFFECTIVE branch — the branch picked
   // in the header switcher (which scopes the stock API calls), falling
@@ -75,7 +79,7 @@ export function StockAdjustmentsSection() {
   const { data: me } = useQuery<{user?:{branch_id?:string; branchId?:string}}>({ queryKey:['auth-me-stocktake'], queryFn: async () => { const r = await fetch('/api/auth/me'); return r.ok ? r.json() : {} } })
   const branchKey = (/^[0-9a-f-]{36}$/i.test(selectedBranchId) ? selectedBranchId : '')
     || me?.user?.branch_id || me?.user?.branchId || (me ? 'local' : '')
-  const sessionKey = branchKey ? `${SESSION_KEY}:${branchKey}` : ''
+  const sessionKey = branchKey && effectiveWarehouseId ? `${SESSION_KEY}:${branchKey}:${effectiveWarehouseId}` : ''
 
   useEffect(() => {
     if (!sessionKey || loadedSessionKeyRef.current === sessionKey) return
@@ -128,7 +132,7 @@ export function StockAdjustmentsSection() {
   const mutation = useMutation({
     mutationFn: async () => {
       const items = stocktakeApprovalItems(variants, effective, mode, reason)
-      const r = await fetch('/api/stock-adjustments', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ bulk:true, mode, items }) })
+      const r = await fetch('/api/stock-adjustments', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ bulk:true, mode, warehouseId: effectiveWarehouseId || undefined, items }) })
       const j = await r.json()
       if (!r.ok) throw new Error(j.error || 'فشل اعتماد الجرد')
       return j
@@ -231,6 +235,12 @@ export function StockAdjustmentsSection() {
 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center gap-2">
+      {warehouseOptions.length > 1 && (
+        <Select value={effectiveWarehouseId} onValueChange={setWarehouseId}>
+          <SelectTrigger className="h-11 w-full font-black sm:w-[220px]"><SelectValue placeholder="اختر المخزن" /></SelectTrigger>
+          <SelectContent>{warehouseOptions.map(w => <SelectItem key={w.id} value={w.id}>مخزن {w.name}</SelectItem>)}</SelectContent>
+        </Select>
+      )}
       <div className="ms-auto flex gap-2">
         <Button variant={mode === 'stocktake' ? 'default' : 'outline'} onClick={() => setMode('stocktake')}><ClipboardCheck/> جرد جديد</Button>
         <Button variant={mode === 'opening' ? 'default' : 'outline'} onClick={() => setMode('opening')}>رصيد افتتاحي</Button>
@@ -243,7 +253,7 @@ export function StockAdjustmentsSection() {
           <div className="min-w-0">
             <h3 className="flex items-center gap-2 text-lg font-black"><ScanBarcode className="size-5 text-primary"/> الجرد بالباركود</h3>
             <p className="text-xs font-bold leading-5 text-muted-foreground">
-              امسح كل قطعة مرة واحدة بالكاميرا أو قارئ الباركود، والعدّ بيقارن بمخزون الفرع الحالي.
+              امسح كل قطعة مرة واحدة بالكاميرا أو قارئ الباركود، والعدّ بيقارن بمخزون المخزن المختار بس، وباقي المخازن مش هتتلمس.
               الصنف اللي ما اتعدّش مش هيتلمس عند الاعتماد.
             </p>
           </div>
