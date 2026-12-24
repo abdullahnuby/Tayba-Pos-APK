@@ -23,7 +23,12 @@ export function formatEGPArabic(value: number | undefined | null): string {
 
 function safeDate(value: Date | string | number | null | undefined): Date | null {
   if (value == null || value === '') return null
-  const d = value instanceof Date ? value : new Date(value)
+  // A date-only value (an admin-edited invoice date) is a calendar day,
+  // not midnight UTC: parse at local noon so no timezone shifts the day.
+  const d = value instanceof Date ? value
+    : typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      ? new Date(`${value}T12:00:00`)
+      : new Date(value)
   return Number.isNaN(d.getTime()) ? null : d
 }
 
@@ -34,6 +39,7 @@ export function formatDate(date: Date | string | number | null | undefined): str
 }
 
 export function formatDateTime(date: Date | string | number | null | undefined): string {
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) return formatDate(date)
   const d = safeDate(date)
   if (!d) return '—'
   return d.toLocaleString('ar-EG', {

@@ -238,6 +238,15 @@ describe('scenario2 sales fixes', () => {
     expect(edited.status, JSON.stringify(edited.data)).toBe(200)
     const [row] = await db.query('SELECT legacy_date FROM sales WHERE id=$1', [sale.data.id])
     expect(String(row.legacy_date).slice(0, 10)).toBe('2026-12-01')
+    // The admin must SEE the new date: detail + list read the edited
+    // invoice date, not the original created_at (reported 2026-12-24:
+    // «بيقولي تم ومش بيتغير»).
+    expect(String(edited.data.date).slice(0, 10)).toBe('2026-12-01')
+    const detail = await call('GET', `/api/sales/${sale.data.id}`)
+    expect(String(detail.data.date).slice(0, 10)).toBe('2026-12-01')
+    const inPeriod = await call('GET', '/api/sales?status=completed&from=2026-12-01&to=2026-12-01')
+    expect(inPeriod.data.items.map((i: any) => i.id)).toContain(sale.data.id)
+    expect(String(inPeriod.data.items.find((i: any) => i.id === sale.data.id).date).slice(0, 10)).toBe('2026-12-01')
   })
 
   it('7) split payment records the customer change (cash overpay)', async () => {

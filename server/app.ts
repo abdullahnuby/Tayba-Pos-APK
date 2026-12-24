@@ -293,7 +293,11 @@ function aliasRow(row: any): any {
   }
   for (const k of ['subtotal','discount','total','paid','balance','openingFloat','closingFloat','expectedCash','difference','amount'])
     if (k in out) out[k] = Number(out[k] || 0)
-  if (!out.date && out.created_at) out.date = out.created_at
+  // legacy_date is the accounting/invoice date an admin set by editing;
+  // it must win over created_at or the edit looks unsaved («تم ومش
+  // بيتغير», 2026-12-24) while reports already use legacy_date.
+  if (out.legacy_date) out.date = String(out.legacy_date).slice(0, 10)
+  else if (!out.date && out.created_at) out.date = out.created_at
   return out
 }
 const aliasRows = (rows: any[]) => rows.map(aliasRow)
@@ -3454,8 +3458,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          LEFT JOIN customers c ON c.id = s.customer_id
          WHERE s.branch_id = $1 AND ($6 OR s.user_id = $7)
            AND ($2 = '' OR s.status = $2)
-           AND ($3 = '' OR (s.created_at AT TIME ZONE 'Africa/Cairo')::date >= $3::date)
-           AND ($4 = '' OR (s.created_at AT TIME ZONE 'Africa/Cairo')::date <= $4::date)
+           AND ($3 = '' OR COALESCE(s.legacy_date::date,(s.created_at AT TIME ZONE 'Africa/Cairo')::date) >= $3::date)
+           AND ($4 = '' OR COALESCE(s.legacy_date::date,(s.created_at AT TIME ZONE 'Africa/Cairo')::date) <= $4::date)
            AND ($5 = '' OR s.invoice_no ILIKE '%' || $5 || '%' OR c.name ILIKE '%' || $5 || '%')`,
         [branchId, status, from, to, search, isManager, user.id])
       const rows = await db.query(
@@ -3466,10 +3470,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          LEFT JOIN users usr ON usr.id = s.user_id
          WHERE s.branch_id = $1 AND ($7 OR s.user_id = $8)
            AND ($2 = '' OR s.status = $2)
-           AND ($3 = '' OR (s.created_at AT TIME ZONE 'Africa/Cairo')::date >= $3::date)
-           AND ($4 = '' OR (s.created_at AT TIME ZONE 'Africa/Cairo')::date <= $4::date)
+           AND ($3 = '' OR COALESCE(s.legacy_date::date,(s.created_at AT TIME ZONE 'Africa/Cairo')::date) >= $3::date)
+           AND ($4 = '' OR COALESCE(s.legacy_date::date,(s.created_at AT TIME ZONE 'Africa/Cairo')::date) <= $4::date)
            AND ($5 = '' OR s.invoice_no ILIKE '%' || $5 || '%' OR c.name ILIKE '%' || $5 || '%')
-         ORDER BY s.created_at DESC LIMIT $6 OFFSET $9`, [branchId, status, from, to, search, pageSize, isManager, user.id, offset])
+         ORDER BY COALESCE(s.legacy_date::date,(s.created_at AT TIME ZONE 'Africa/Cairo')::date) DESC, s.created_at DESC LIMIT $6 OFFSET $9`, [branchId, status, from, to, search, pageSize, isManager, user.id, offset])
       const items = rows.map((r: any) => ({ ...aliasRow(r), itemsCount: r.items_count,
         user: { name: r.user_name || '' },
         customer: r.customer_id ? { name: r.customer_name || '', phone: r.customer_phone || null } : null, items: [] }))
