@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  CheckCircle2, MapPin, MessageCircle, Minus, Phone, Plus, Search,
+  ArrowRight, CheckCircle2, MapPin, MessageCircle, Minus, Phone, Plus, Search,
   ShoppingBag, Store, Trash2, Truck, X,
 } from 'lucide-react'
 import { formatMoney } from '@/lib/format'
@@ -42,6 +42,11 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   const [page, setPage] = useState(1)
   const [loadingMore, setLoadingMore] = useState(false)
   const [selected, setSelected] = useState<Record<string, string>>({})
+  const [openProductId, setOpenProductId] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('product'))
+  const [detailQty, setDetailQty] = useState(1)
+  const [sort, setSort] = useState<'featured' | 'price-asc' | 'price-desc' | 'name'>('featured')
+  const [onlyAvailable, setOnlyAvailable] = useState(false)
   const [cart, setCart] = useState<Record<string, CartEntry>>({})
   const [cartOpen, setCartOpen] = useState(false)
   const [fulfillment, setFulfillment] = useState<'delivery' | 'pickup'>('delivery')
@@ -188,6 +193,29 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   }
 
 
+  function openProduct(product: ShopProduct) {
+    setOpenProductId(product.id)
+    setDetailQty(1)
+    const url = new URL(window.location.href)
+    url.searchParams.set('product', product.id)
+    window.history.pushState({ product: product.id }, '', url)
+    document.title = `${product.name} — ${data?.store.name ?? 'المتجر'}`
+    window.scrollTo({ top: 0 })
+  }
+  function closeProduct() {
+    setOpenProductId(null)
+    const url = new URL(window.location.href)
+    url.searchParams.delete('product')
+    window.history.pushState({}, '', url)
+    if (data) document.title = `${data.store.name} — متجر إلكتروني`
+    window.scrollTo({ top: 0 })
+  }
+  useEffect(() => {
+    const onPop = () => setOpenProductId(new URLSearchParams(window.location.search).get('product'))
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
   function openCart() {
     cartOpenerRef.current = document.activeElement as HTMLElement | null
     setCartOpen(true)
@@ -223,7 +251,18 @@ export function OnlineStorefront({ slug }: { slug: string }) {
     }
   }, [cartOpen])
 
-  const products = data?.products ?? []
+  const allProducts = data?.products ?? []
+  const openProductData = openProductId ? allProducts.find(p => p.id === openProductId) ?? null : null
+  const products = allProducts
+    .filter(p => !onlyAvailable || p.variants.some(v => v.inStock))
+    .slice()
+    .sort((a, b) => {
+      const price = (p: ShopProduct) => Math.min(...p.variants.map(v => v.price))
+      if (sort === 'price-asc') return price(a) - price(b)
+      if (sort === 'price-desc') return price(b) - price(a)
+      if (sort === 'name') return a.name.localeCompare(b.name, 'ar')
+      return 0
+    })
 
   const cartLines = Object.values(cart)
   const settings = data?.settings
@@ -234,13 +273,13 @@ export function OnlineStorefront({ slug }: { slug: string }) {
   const deliveryFeeUnknown = settings
     ? isDeliveryFeeUnknown(totals.subtotal, fulfillment, settings) : false
 
-  function addToCart(product: ShopProduct) {
+  function addToCart(product: ShopProduct, amount = 1) {
     const variant = product.variants.find(v => v.id === selected[product.id])
       ?? product.variants.find(v => v.inStock) ?? product.variants[0]
     if (!variant || !variant.inStock) return
     setCart(prev => {
       const current = prev[variant.id]
-      const quantity = Math.min(availabilityCap(variant.availability), (current?.quantity ?? 0) + 1)
+      const quantity = Math.min(availabilityCap(variant.availability), (current?.quantity ?? 0) + amount)
       return { ...prev, [variant.id]: { product, variant, quantity } }
     })
   }
@@ -331,7 +370,8 @@ export function OnlineStorefront({ slug }: { slug: string }) {
               })),
         }),
       })
-      setCart({}); setCartOpen(false); setNotice('')
+      setCart({}); setCartOpen(false); setNotice(''); setOpenProductId(null)
+      try { const u = new URL(window.location.href); u.searchParams.delete('product'); window.history.replaceState({}, '', u) } catch { /* ignore */ }
       try { localStorage.removeItem(cartStorageKey) } catch { /* ignore */ }
       setOrderKey({ key: crypto.randomUUID(), fingerprint: '' })
       // Make sure the success banner is actually seen.
@@ -376,8 +416,8 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       <header className="sticky top-0 z-30 border-b border-[#e5e0d8] bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3">
           {data.settings.image ? (
-            <img src={data.settings.image} alt={data.store.name}
-              className="size-10 shrink-0 rounded-[10px] bg-white object-contain" />
+            <img src={data.settings.image} alt={`لوجو ${data.store.name}`}
+              className="size-12 shrink-0 rounded-full bg-white object-cover ring-1 ring-[#e5e0d8]" />
           ) : (
             <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-[#111827] text-white">
               <Store className="size-5" />
@@ -403,6 +443,111 @@ export function OnlineStorefront({ slug }: { slug: string }) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4">
+        {openProductId && !openProductData && data.open && (
+          <section className="mt-6 rounded-[8px] border border-[#e5e0d8] bg-white p-8 text-center">
+            <h2 className="text-lg font-black">المنتج ده مش ظاهر في القائمة الحالية</h2>
+            <p className="mt-1 text-sm font-bold text-[#6b7280]">ممكن يكون نفذ أو اتشال من المتجر.</p>
+            <button type="button" onClick={closeProduct} className="mt-4 h-11 rounded-full bg-[#111827] px-6 text-sm font-black text-white">رجوع للمنتجات</button>
+          </section>
+        )}
+        {openProductData ? (() => {
+          const product = openProductData
+          const variant = product.variants.find(v => v.id === selected[product.id])
+            ?? product.variants.find(v => v.inStock) ?? product.variants[0]
+          const soldOut = !variant.inStock
+          const inCart = cart[variant.id]?.quantity ?? 0
+          const related = allProducts.filter(p => p.id !== product.id && p.category === product.category).slice(0, 4)
+          const productWa = whatsappLink(data.settings.whatsapp || data.store.phone || '',
+            `أهلًا ${data.store.name}، عندي استفسار عن منتج: ${product.name}${variantLabel(variant) !== 'قطعة' ? ` (${variantLabel(variant)})` : ''} — ${formatMoney(variant.price)}`)
+          return (
+            <article className="mt-4">
+              <button type="button" onClick={closeProduct}
+                className="flex h-11 items-center gap-1.5 rounded-full border border-[#e5e0d8] bg-white px-4 text-sm font-black">
+                <ArrowRight className="size-4" /> رجوع للمنتجات
+              </button>
+              <div className="mt-3 grid gap-5 rounded-[12px] border border-[#e5e0d8] bg-white p-4 sm:p-6 lg:grid-cols-2">
+                <div className="relative overflow-hidden rounded-[10px]">
+                  <ProductImage product={product} showBadge className="aspect-square w-full" />
+                  <span className={cn('absolute top-3 start-3 rounded-full px-3 py-1 text-xs font-black text-white',
+                    soldOut ? 'bg-[#b91c1c]' : variant.availability === 'low' ? 'bg-[#b45309]' : 'bg-[#2e7d52]')}>
+                    {soldOut ? 'نفذت' : variant.availability === 'low' ? 'باقي كمية قليلة' : 'متاح'}
+                  </span>
+                </div>
+                <div className="flex flex-col">
+                  <span className="text-xs font-black text-[#6b7280]">{product.category}{product.brand ? ` · ${product.brand}` : ''}</span>
+                  <h2 className="mt-1 text-2xl font-black leading-snug sm:text-3xl">{product.name}</h2>
+                  <b className="mt-3 text-3xl font-black">{formatMoney(variant.price)}</b>
+                  {product.description && (
+                    <p className="mt-3 whitespace-pre-line text-sm font-bold leading-7 text-[#374151]">{product.description}</p>
+                  )}
+                  {product.variants.length > 1 && (
+                    <div className="mt-5">
+                      <h3 className="text-sm font-black">اختاري المقاس / اللون</h3>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {product.variants.map(v => (
+                          <button key={v.id} type="button" onClick={() => setSelected(prev => ({ ...prev, [product.id]: v.id }))}
+                            aria-label={!v.inStock ? `${variantLabel(v)} — نفذت` : variantLabel(v)}
+                            className={cn('flex min-h-11 items-center rounded-full border px-4 py-2 text-[13px] font-black',
+                              variant.id === v.id ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] text-[#4b5563]',
+                              !v.inStock && 'line-through')}>
+                            {variantLabel(v)}{!v.inStock ? ' · نفذت' : ''}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="mt-6 flex items-center gap-3">
+                    <span className="text-sm font-black">الكمية</span>
+                    <div className="flex items-center gap-1">
+                      <button type="button" aria-label="نقص الكمية" onClick={() => setDetailQty(q => Math.max(1, q - 1))}
+                        className="grid size-11 place-items-center rounded-full bg-[#f3f4f6]"><Minus className="size-4" /></button>
+                      <b className="min-w-8 text-center">{detailQty}</b>
+                      <button type="button" aria-label="زوّد الكمية" onClick={() => setDetailQty(q => Math.min(availabilityCap(variant.availability), q + 1))}
+                        className="grid size-11 place-items-center rounded-full bg-[#111827] text-white"><Plus className="size-4" /></button>
+                    </div>
+                  </div>
+                  <button type="button" disabled={soldOut} onClick={() => addToCart(product, detailQty)}
+                    aria-label={soldOut ? `${product.name} — نفذت ومش متاحة للطلب` : `أضف ${product.name} للسلة`}
+                    className={cn('mt-4 flex h-14 w-full items-center justify-center gap-2 rounded-2xl text-base font-black text-white',
+                      soldOut ? 'cursor-not-allowed bg-[#6b7280]' : 'bg-[#111827]')}>
+                    {soldOut ? 'نفذت' : <><Plus className="size-5" /> {inCart ? `في السلة (${inCart}) — زوّد ${detailQty}` : 'أضف للسلة'}</>}
+                  </button>
+                  {productWa && (
+                    <a href={productWa} target="_blank" rel="noreferrer"
+                      className="mt-2.5 flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-[#bbe6c9] bg-[#e8f7ee] text-sm font-black text-[#15803d]">
+                      <MessageCircle className="size-4" /> اسألي عن المنتج واتساب
+                    </a>
+                  )}
+                  <ul className="mt-5 space-y-1.5 text-[13px] font-bold text-[#374151]">
+                    <li>الدفع عند الاستلام</li>
+                    <li>{data.settings.deliveryEnabled && data.settings.pickupEnabled ? 'توصيل أو استلام من المحل' : data.settings.deliveryEnabled ? 'توصيل لحد البيت' : 'استلام من المحل'}</li>
+                    {data.settings.freeDeliveryAbove > 0 && <li>توصيل مجاني فوق {formatMoney(data.settings.freeDeliveryAbove)}</li>}
+                  </ul>
+                </div>
+              </div>
+              {related.length > 0 && (
+                <>
+                  <h3 className="mt-6 text-lg font-black">منتجات من نفس التصنيف</h3>
+                  <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {related.map(p => {
+                      const v = p.variants.find(x => x.inStock) ?? p.variants[0]
+                      return (
+                        <button key={p.id} type="button" onClick={() => openProduct(p)}
+                          className="overflow-hidden rounded-[8px] border border-[#e5e0d8] bg-white text-start">
+                          <ProductImage product={p} className="aspect-[6/5] w-full" />
+                          <span className="block p-3">
+                            <span className="line-clamp-2 min-h-10 text-[13.5px] font-black leading-5">{p.name}</span>
+                            <b className="mt-1 block text-sm font-black">{formatMoney(v.price)}</b>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
+            </article>
+          )
+        })() : (<>
         <label className="mt-3.5 flex h-12 items-center gap-2 rounded-full border border-[#e5e0d8] bg-white px-4">
           <Search className="size-4 shrink-0 text-[#6b7280]" />
           <input value={query} onChange={e => { setQuery(e.target.value); setPage(1) }}
@@ -470,9 +615,28 @@ export function OnlineStorefront({ slug }: { slug: string }) {
               ))}
             </div>
 
-            <h2 id="store-products" className="mt-4 scroll-mt-24 text-lg font-black">
-              {query.trim() ? 'نتائج البحث' : category || 'منتجات مختارة'}
-            </h2>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <h2 id="store-products" className="scroll-mt-24 text-lg font-black">
+                {query.trim() ? 'نتائج البحث' : category || 'منتجات مختارة'}
+              </h2>
+              <span className="text-xs font-black text-[#6b7280]">{products.length} منتج</span>
+              <span className="flex-1" />
+              <button type="button" onClick={() => setOnlyAvailable(v => !v)} aria-pressed={onlyAvailable}
+                className={cn('flex h-10 items-center rounded-full border px-3.5 text-[12.5px] font-black',
+                  onlyAvailable ? 'border-[#111827] bg-[#111827] text-white' : 'border-[#e5e0d8] bg-white text-[#374151]')}>
+                المتاح بس
+              </button>
+              <label className="flex h-10 items-center gap-1.5 rounded-full border border-[#e5e0d8] bg-white px-3.5 text-[12.5px] font-black text-[#374151]">
+                ترتيب
+                <select value={sort} onChange={e => setSort(e.target.value as typeof sort)} aria-label="ترتيب المنتجات"
+                  className="bg-transparent font-black outline-none">
+                  <option value="featured">المختارة</option>
+                  <option value="price-asc">السعر: من الأقل</option>
+                  <option value="price-desc">السعر: من الأعلى</option>
+                  <option value="name">الاسم</option>
+                </select>
+              </label>
+            </div>
 
             {products.length === 0 ? (
               <section className="mt-3 rounded-[8px] border border-dashed border-[#e5e0d8] bg-white p-10 text-center">
@@ -489,9 +653,12 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                   const soldOut = !variant.inStock
                   const allSoldOut = product.variants.every(v => !v.inStock)
                   return (
-                    <article key={product.id} className="flex flex-col overflow-hidden rounded-[8px] border border-[#e5e0d8] bg-white">
+                    <article key={product.id} className="flex flex-col overflow-hidden rounded-[8px] border border-[#e5e0d8] bg-white transition hover:shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
                       <div className="relative">
-                        <ProductImage product={product} showBadge className={cn('aspect-[6/5] w-full', allSoldOut && 'opacity-70 grayscale')} />
+                        <button type="button" onClick={() => openProduct(product)} aria-label={`افتح صفحة ${product.name}`}
+                          className="block w-full cursor-pointer">
+                          <ProductImage product={product} showBadge className={cn('aspect-[6/5] w-full', allSoldOut && 'opacity-70 grayscale')} />
+                        </button>
                         <span className={cn('absolute top-2 start-2 rounded-full px-2.5 py-1 text-[11px] font-black text-white',
                           allSoldOut ? 'bg-[#b91c1c]' : soldOut ? 'bg-[#b91c1c]'
                             : variant.availability === 'low' ? 'bg-[#b45309]' : 'bg-[#2e7d52]')}>
@@ -500,7 +667,9 @@ export function OnlineStorefront({ slug }: { slug: string }) {
                       </div>
                       <div className="flex flex-1 flex-col p-3">
                         <span className="text-[11px] font-bold text-[#6b7280]">{product.category}</span>
-                        <h3 className="mt-0.5 line-clamp-2 min-h-10 text-[14.5px] font-black leading-5">{product.name}</h3>
+                        <button type="button" onClick={() => openProduct(product)} className="text-start">
+                          <h3 className="mt-0.5 line-clamp-2 min-h-10 text-[14.5px] font-black leading-5">{product.name}</h3>
+                        </button>
                         {product.variants.length > 1 && (
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {product.variants.map(v => (
@@ -544,11 +713,18 @@ export function OnlineStorefront({ slug }: { slug: string }) {
             </p>
           </>
         )}
+        </>)}
       </main>
 
       <footer className="mt-8 bg-[#f3f4f6] px-4 pb-32 pt-6 text-[13px] font-bold leading-8 text-[#374151]">
         <div className="mx-auto max-w-6xl">
-          <b className="text-base font-black text-[#111827]">{data.store.name}</b>
+          <div className="flex items-center gap-2.5">
+            {data.settings.image && (
+              <img src={data.settings.image} alt={`لوجو ${data.store.name}`}
+                className="size-11 rounded-full bg-white object-cover ring-1 ring-[#e5e0d8]" />
+            )}
+            <b className="text-base font-black text-[#111827]">{data.store.name}</b>
+          </div>
           {data.store.address && (
             <div className="flex items-center gap-1.5"><MapPin className="size-4 shrink-0" />{data.store.address}</div>
           )}
