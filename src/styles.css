@@ -2739,3 +2739,24 @@ input[type="checkbox"]::after, input[type="radio"]::after {
     max-height: calc(100dvh - 81px - env(safe-area-inset-bottom)) !important;
   }
 }
+
+/* Technical tables pass (2026-12-24, Abdullah approved concept):
+   Products/stock and stocktake are work tables on every screen —
+   compact zebra rows, visible column heads on mobile too. */
+.kayan-product-row:nth-child(even), .kayan-stocktake-row:nth-child(even) { background: #faf8ff; }
+@media (max-width: 767px) {
+  .kayan-product-table__head { display: block !important; padding-inline: .75rem !important; }
+  .kayan-product-table__head > div, .kayan-product-row {
+    display: grid !important;
+    grid-template-columns: minmax(0,1fr) 52px 62px 78px !important;
+    gap: 6px !important; align-items: center !important;
+  }
+  .kayan-product-table__head > div > span:nth-child(2), .kayan-product-table__head > div > span:nth-child(3),
+  .kayan-product-row > div:nth-child(2), .kayan-product-row > div:nth-child(3) { display: none !important; }
+  .kayan-product-table__head > div > span:nth-child(4), .kayan-product-table__head > div > span:nth-child(5), .kayan-product-table__head > div > span:nth-child(6) { text-align: center; }
+  .kayan-product-row { min-height: 0 !important; padding: 9px 12px !important; }
+  .kayan-product-row > div:nth-child(4), .kayan-product-row > div:nth-child(5), .kayan-product-row > div:nth-child(6) { display: block !important; text-align: center; justify-self: center; }
+  .kayan-product-row > div:first-child { gap: 6px !important; }
+  .kayan-product-row > div:first-child > button:first-child { width: 28px !important; height: 28px !important; }
+  .kayan-product-row > div:first-child > div:nth-child(2) { display: none !important; }
+}

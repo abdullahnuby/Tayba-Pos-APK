@@ -491,6 +491,12 @@ export function ProductsSection() {
       }
     />
 
+    {(() => { const lowCount=safeProducts.filter(p=>p.variants.some(v=>v.quantity>0&&v.quantity<=v.minQuantity)).length; const outCount=safeProducts.filter(p=>p.variants.reduce((a,v)=>a+v.quantity,0)<=0).length; return <div className="grid grid-cols-3 gap-2">
+      <div className="rounded-2xl border bg-card p-3"><div className="text-2xl font-black tabular-nums">{safeProducts.length}</div><div className="text-[11px] font-bold text-muted-foreground">إجمالي المنتجات</div></div>
+      <button type="button" onClick={()=>setLowStockOnly(true)} className="rounded-2xl border bg-card p-3 text-right"><div className="text-2xl font-black tabular-nums text-[#d97706]">{lowCount}</div><div className="text-[11px] font-bold text-muted-foreground">منخفض المخزون</div></button>
+      <div className="rounded-2xl border bg-card p-3"><div className="text-2xl font-black tabular-nums text-destructive">{outCount}</div><div className="text-[11px] font-bold text-muted-foreground">نفد من المخزون</div></div>
+    </div> })()}
+
     <Card className="kayan-search-shell">
       <CardContent className="p-3">
         <div className="grid grid-cols-2 gap-2 lg:grid-cols-[minmax(0,1fr)_220px_auto]">
@@ -521,7 +527,7 @@ export function ProductsSection() {
       <Card className="kayan-surface p-3"><EmptyState title="لا توجد منتجات مطابقة" description="غيّر البحث أو الفلاتر للعثور على المنتج المطلوب." icon={Package} /></Card>
     ) : (
       <Card className="kayan-surface kayan-product-table overflow-hidden">
-        <div className="kayan-product-table__head border-b border-border/80 bg-secondary/30 px-4 py-3">
+        <div className="kayan-product-table__head sticky top-0 z-10 border-b border-border/80 bg-[#ede9fe] px-3 py-2.5">
           <div className="grid grid-cols-[minmax(0,2fr)_1fr_110px_110px_110px_86px] items-center gap-3 text-[10px] font-black text-muted-foreground">
             <span>المنتج</span><span>التصنيف</span><span>الخيارات</span><span>المخزون</span><span>السعر</span><span>الحالة</span>
           </div>
@@ -537,20 +543,20 @@ export function ProductsSection() {
             const maxPrice = variants.length ? Math.max(...variants.map(v => v.sellPrice)) : 0
             return (
               <Fragment key={p.id}>
-                <div className="kayan-product-row group grid grid-cols-[minmax(0,2fr)_1fr_110px_110px_110px_86px] items-center gap-3 px-4 py-3.5 transition hover:bg-secondary/25" onClick={() => setExpanded(isOpen ? null : p.id)}>
+                <div className="kayan-product-row group grid grid-cols-[minmax(0,2fr)_1fr_110px_110px_110px_86px] items-center gap-3 px-3 py-2.5 transition hover:bg-secondary/25" onClick={() => setExpanded(isOpen ? null : p.id)}>
                   <div className="flex min-w-0 items-center gap-3">
                     <button type="button" className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-primary transition group-hover:bg-primary group-hover:text-primary-foreground" aria-label={isOpen ? 'إخفاء التفاصيل' : 'عرض التفاصيل'}>{isOpen ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}</button>
                     <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-sm font-black text-primary">{p.name.trim().charAt(0) || '•'}</div>
                     <div className="min-w-0">
                       <div className="line-clamp-2 break-words text-sm font-black leading-5" title={p.name}>{p.name}</div>
-                      <div className="truncate text-[10px] font-bold text-muted-foreground">{p.brand?.name || 'بدون ماركة'} · {variants.length} خيار</div><div className="mt-0.5 truncate text-[11px] font-black text-primary sm:hidden">مخزون {qty} · {minPrice === maxPrice ? `${formatEGP(minPrice)} ج` : `${formatEGP(minPrice)}–${formatEGP(maxPrice)} ج`}</div>
+                      <div className="truncate text-[10px] font-bold text-muted-foreground" dir="ltr">{variants[0]?.sku || p.brand?.name || ''}{variants.length>1 ? ` · +${variants.length-1}` : ''}</div>
                     </div>
                   </div>
                   <div className="truncate text-xs font-bold text-muted-foreground">{p.category?.name || 'بدون تصنيف'}</div>
                   <div className="text-sm font-black tabular-nums">{variants.length}</div>
-                  <div className="text-sm font-black tabular-nums">{qty}</div>
+                  <div><span className={`inline-flex min-w-9 justify-center rounded-lg px-2 py-1 text-sm font-black tabular-nums ${out?'bg-red-100 text-red-700':low?'bg-red-50 text-red-600':'bg-green-50 text-green-700'}`}>{qty}</span></div>
                   <div className="text-xs font-black">{minPrice === maxPrice ? `${formatEGP(minPrice)} ج` : `${formatEGP(minPrice)}–${formatEGP(maxPrice)} ج`}</div>
-                  <div>{out ? <Badge variant="destructive">نفد</Badge> : low ? <Badge variant="destructive"><AlertTriangle className="me-1 size-3" />منخفض</Badge> : <Badge variant="secondary">متوفر</Badge>}</div>
+                  <div>{out ? <Badge className="bg-red-600 text-white">● نفد</Badge> : low ? <Badge className="bg-red-50 text-red-600 hover:bg-red-50">● منخفض</Badge> : <Badge className="bg-green-50 text-green-700 hover:bg-green-50">● متوفر</Badge>}</div>
                 </div>
                 {isOpen && (
                   <div className="bg-secondary/20 px-4 py-4">
