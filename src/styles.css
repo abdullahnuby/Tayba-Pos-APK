@@ -2783,3 +2783,52 @@ input[type="checkbox"]::after, input[type="radio"]::after {
   .kayan-tech-table thead th, .kayan-tech-table tbody td, .kayan-tech-table tfoot td { padding: .4rem .32rem; font-size: .73rem; }
 }
 @media (max-width: 1100px) { .kt-hide-md { display: none !important; } }
+
+/* Supplier details: hidden desktop columns become a real details table
+   under each supplier on mobile/tablet, never loose text under the name. */
+.supplier-main-row-alt { background: #faf8ff; }
+.supplier-details-row { display: none; background: #fbf9ff !important; }
+.kayan-tech-table tbody tr.supplier-details-row:hover { background: #fbf9ff; }
+.supplier-details-row > td { padding: .35rem !important; }
+.supplier-details-table {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-collapse: collapse;
+  background: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.supplier-details-table tbody {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.supplier-details-table tr {
+  display: grid;
+  grid-template-columns: minmax(104px, .42fr) minmax(0, 1fr);
+  min-width: 0;
+}
+.supplier-details-table th,
+.supplier-details-table td {
+  min-width: 0;
+  padding: .42rem .55rem;
+  border-top: 1px solid var(--border);
+  text-align: start;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.supplier-details-table th {
+  background: #f3f0fe;
+  color: var(--muted-foreground);
+  font-size: .7rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.supplier-details-table td { font-size: .76rem; font-weight: 700; }
+.supplier-details-table tr.supplier-details-wide { grid-column: 1 / -1; }
+@media (max-width: 1100px) {
+  .supplier-details-row { display: table-row; }
+}
+@media (max-width: 640px) {
+  .supplier-details-table tr { grid-template-columns: minmax(78px, .45fr) minmax(0, 1fr); }
+  .supplier-details-table th,
+  .supplier-details-table td { padding: .38rem .42rem; }
+}

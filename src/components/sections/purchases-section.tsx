@@ -57,6 +57,7 @@ export function PurchasesSection() {
   const [quickOpen, setQuickOpen] = useState(false)
   const [quick, setQuick] = useState({ name: '', categoryId: '', newCategory: '', size: '', color: '', costPrice: '', sellPrice: '' })
   const [printPreview, setPrintPreview] = useState<{title:string;html:string;labelItems?:BarcodeLabelItem[]}|null>(null)
+  const [invoicePrintPreview, setInvoicePrintPreview] = useState<{title:string;html:string}|null>(null)
   const [labelSize, setLabelSize] = useState<LabelSizeId>('35x25')
   const [savedPurchaseLabels, setSavedPurchaseLabels] = useState<{ invoiceNo: string; items: BarcodeLabelItem[] } | null>(null)
   const pendingPurchaseLabelsRef = useRef<BarcodeLabelItem[]>([])
@@ -190,9 +191,12 @@ export function PurchasesSection() {
   }
 
   function printPurchase(p: Purchase) {
-    const win=window.open('','_blank','width=900,height=900'); if(!win)return toast.error('اسمح بفتح نافذة الطباعة')
     const rows=(p.items||[]).map(it=>`<tr><td>${escapeHtml(it.variant.product.name)}<div class="muted">${escapeHtml(it.variant.sku)}${it.variant.size?` · ${escapeHtml(it.variant.size)}`:''}${it.variant.color?` · ${escapeHtml(it.variant.color)}`:''}</div></td><td>${it.enteredQuantity||it.quantity} ${unitLabel(it.unit||'piece')}</td><td>${money((it.enteredQuantity||it.quantity) ? it.total/(it.enteredQuantity||it.quantity) : it.unitCost)}</td><td>${money(it.total)}</td></tr>`).join('')
-    win.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>فاتورة شراء ${escapeHtml(p.invoiceNo)}</title><style>body{font-family:Arial;margin:0;padding:24px}.sheet{max-width:800px;margin:auto}.head{text-align:center;border-bottom:1px dashed #999;padding-bottom:14px}.title{font-size:24px;font-weight:800}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:8px;border-bottom:1px solid #eee;text-align:right;font-size:13px}th{background:#f4f4f4}.muted{font-size:10px;color:#777;margin-top:3px}.totals{margin-top:18px;margin-right:auto;width:280px}.row{display:flex;justify-content:space-between;padding:6px 0}@media print{@page{margin:8mm}body{padding:0}.sheet{max-width:none}}</style></head><body><div class="sheet"><div class="head"><div class="title">${escapeHtml(storeName)}</div><div>فاتورة شراء</div><div style="font-size:12px;color:#666">${escapeHtml(p.invoiceNo)} · ${escapeHtml(formatDateTime(p.date))} · المورد: ${escapeHtml(p.supplier?.name||'—')}</div></div><table><thead><tr><th>الصنف</th><th>الكمية</th><th>سعر التكلفة</th><th>الإجمالي</th></tr></thead><tbody>${rows}</tbody></table><div class="totals"><div class="row"><span>الخصم</span><b>${money(p.discount)}</b></div><div class="row"><span>الضريبة</span><b>${money(p.taxAmount)}</b></div><div class="row" style="font-size:17px;font-weight:800;border-top:1px solid #222;padding-top:10px"><span>الإجمالي</span><b>${money(p.total)}</b></div><div class="row"><span>المدفوع</span><b>${money(p.paid)}</b></div><div class="row"><span>المتبقي</span><b>${money(Math.max(0,p.remaining ?? (p.total-(p.returnedAmount||0)-p.paid)))}</b></div></div></div></body></html>`);win.document.close();win.focus();win.print();setTimeout(()=>win.close(),500)
+    const html = `<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>فاتورة شراء ${escapeHtml(p.invoiceNo)}</title><style>body{font-family:Arial;margin:0;padding:24px}.sheet{max-width:800px;margin:auto}.head{text-align:center;border-bottom:1px dashed #999;padding-bottom:14px}.title{font-size:24px;font-weight:800}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:8px;border-bottom:1px solid #eee;text-align:right;font-size:13px}th{background:#f4f4f4}.muted{font-size:10px;color:#777;margin-top:3px}.totals{margin-top:18px;margin-right:auto;width:280px}.row{display:flex;justify-content:space-between;padding:6px 0}@media print{@page{margin:8mm}body{padding:0}.sheet{max-width:none}}</style></head><body><div class="sheet"><div class="head"><div class="title">${escapeHtml(storeName)}</div><div>فاتورة شراء</div><div style="font-size:12px;color:#666">${escapeHtml(p.invoiceNo)} · ${escapeHtml(formatDateTime(p.date))} · المورد: ${escapeHtml(p.supplier?.name||'—')}</div></div><table><thead><tr><th>الصنف</th><th>الكمية</th><th>سعر التكلفة</th><th>الإجمالي</th></tr></thead><tbody>${rows}</tbody></table><div class="totals"><div class="row"><span>الخصم</span><b>${money(p.discount)}</b></div><div class="row"><span>الضريبة</span><b>${money(p.taxAmount)}</b></div><div class="row" style="font-size:17px;font-weight:800;border-top:1px solid #222;padding-top:10px"><span>الإجمالي</span><b>${money(p.total)}</b></div><div class="row"><span>المدفوع</span><b>${money(p.paid)}</b></div><div class="row"><span>المتبقي</span><b>${money(Math.max(0,p.remaining ?? (p.total-(p.returnedAmount||0)-p.paid)))}</b></div></div></div></body></html>`
+    // Separate from barcode-label preview: invoice paper must not inherit
+    // label size, calibration, direct-print, or TSPL job settings. The
+    // stable preview also avoids the old auto-closing print window.
+    setInvoicePrintPreview({ title: `فاتورة شراء ${p.invoiceNo}`, html })
   }
 
   return <div className="space-y-4 pb-28">
@@ -298,6 +302,7 @@ export function PurchasesSection() {
       </div>}
     </DialogContent></Dialog>
 
+    <PrintPreviewDialog open={!!invoicePrintPreview} title={invoicePrintPreview?.title || 'معاينة'} html={invoicePrintPreview?.html || ''} onOpenChange={open=>!open&&setInvoicePrintPreview(null)} />
     <PrintPreviewDialog open={!!printPreview} title={printPreview?.title || 'معاينة'} html={printPreview?.html || ''} hint={labelPrintHint(labelSize)} pageMm={labelSize !== 'a4' ? rollLabelPageMm(labelSize, activeLabelCalibration(storeSettings.data?.barcodeLabelCalibration, labelSize)) : undefined} onOpenChange={open=>!open&&setPrintPreview(null)} onDirectPrint={printPreview?.labelItems && labelSize !== 'a4' ? () => {
       const desktopPrinter = getDeviceConfig(storeSettings.data?.deviceConfig).labelPrinter
       if (typeof window !== 'undefined' && window.taybaDevices?.printTspl && desktopPrinter) {

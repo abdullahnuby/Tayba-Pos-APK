@@ -1,7 +1,7 @@
 'use client'
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Plus, Pencil, Trash2, Users, Wallet, Phone, MapPin, ReceiptText, History } from 'lucide-react'
+import { Plus, Pencil, Trash2, Users, Wallet, Phone, ReceiptText, History } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatEGP } from '@/lib/format'
 import { EmptyState } from '@/components/empty-state'
@@ -68,6 +68,16 @@ export function SuppliersSection() {
   const [payMethod, setPayMethod] = useState('cash')
   const [statementEntity, setStatementEntity] = useState<Supplier | null>(null)
   const [search, setSearch] = useState('')
+  const [detailColSpan, setDetailColSpan] = useState(() =>
+    typeof window === 'undefined' ? 8 : window.innerWidth <= 767 ? 3 : window.innerWidth <= 1100 ? 5 : 8,
+  )
+
+  useEffect(() => {
+    const update = () => setDetailColSpan(window.innerWidth <= 767 ? 3 : window.innerWidth <= 1100 ? 5 : 8)
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
 
   const { data: suppliersData, isLoading } = useQuery<{ items: Supplier[]; total: number }>({
     queryKey: ['suppliers', search],
@@ -216,23 +226,11 @@ export function SuppliersSection() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((s) => (
-                <TableRow key={s.id}>
+              {filtered.map((s, index) => (
+                <Fragment key={s.id}>
+                <TableRow className={index % 2 ? 'supplier-main-row-alt' : undefined}>
                   <TableCell>
                     <b className="whitespace-normal">{s.name}</b>
-                    {s.address && (
-                      <span className="mt-0.5 flex items-start gap-1 whitespace-normal text-[11px] text-muted-foreground">
-                        <MapPin className="mt-0.5 size-3 shrink-0" />
-                        <span className="line-clamp-2">{s.address}</span>
-                      </span>
-                    )}
-                    {(s.openRemaining || 0) > 0 && (
-                      <span className={`mt-0.5 block whitespace-normal text-[11px] font-bold min-[1101px]:hidden ${(s.overdueCount || 0) > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>
-                        متبقي على فواتير: {formatEGP(s.openRemaining || 0)} ج.م
-                        {s.nextDueDate ? ` · أقرب استحقاق ${s.nextDueDate}` : ''}
-                        {(s.overdueCount || 0) > 0 ? ` · ${s.overdueCount} فاتورة متأخرة` : ''}
-                      </span>
-                    )}
                   </TableCell>
                   <TableCell className="kt-hide-sm kt-num">
                     {s.phone ? (
@@ -293,6 +291,24 @@ export function SuppliersSection() {
                     </div>
                   </TableCell>
                 </TableRow>
+                <TableRow className="supplier-details-row">
+                  <TableCell colSpan={detailColSpan}>
+                    <table className="supplier-details-table" aria-label={`تفاصيل ${s.name}`}>
+                      <tbody>
+                        <tr><th>الموبايل</th><td className="kt-num">{s.phone || '—'}</td></tr>
+                        <tr><th>الفواتير</th><td className="kt-num">{s._count?.purchases || 0}</td></tr>
+                        <tr><th>إجمالي الشراء</th><td className="kt-num">{formatEGP(s.totalPurchases || 0)} ج.م</td></tr>
+                        <tr><th>المدفوع</th><td className="kt-num">{formatEGP(s.totalPaid || 0)} ج.م</td></tr>
+                        <tr><th>متبقي فواتير</th><td className={`kt-num ${(s.overdueCount || 0) > 0 ? 'font-black text-destructive' : ''}`}>{formatEGP(s.openRemaining || 0)} ج.م</td></tr>
+                        <tr><th>أقرب استحقاق</th><td className="kt-num">{s.nextDueDate || '—'}</td></tr>
+                        <tr><th>فواتير متأخرة</th><td className={`kt-num ${(s.overdueCount || 0) > 0 ? 'font-black text-destructive' : ''}`}>{s.overdueCount || 0}</td></tr>
+                        <tr className="supplier-details-wide"><th>العنوان</th><td>{s.address || '—'}</td></tr>
+                        {s.notes && <tr className="supplier-details-wide"><th>ملاحظات</th><td>{s.notes}</td></tr>}
+                      </tbody>
+                    </table>
+                  </TableCell>
+                </TableRow>
+                </Fragment>
               ))}
             </TableBody>
             <TableFooter>
