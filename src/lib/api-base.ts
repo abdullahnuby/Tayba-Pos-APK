@@ -19,8 +19,22 @@ export function resolveApiUrl(
   return new URL(url.pathname + url.search, apiBase).href
 }
 
+// The GitHub Actions APK build cannot set VITE_API_MODE (the workflow
+// file is not editable through the connector), so a native Capacitor
+// shell must select server mode at runtime by itself. Web and Electron
+// keep the build-time mode.
+export const PRODUCTION_API_BASE = 'https://kayan-pos.vercel.app'
+export function runtimeServerMode(envMode: string | undefined, isNative: boolean): boolean {
+  return envMode === 'server' || isNative
+}
+export function runtimeApiBase(envBase: string | undefined, isNative: boolean): string | undefined {
+  return envBase || (isNative ? PRODUCTION_API_BASE : undefined)
+}
+
 export function apiUrl(path: string): string {
-  const base = import.meta.env.VITE_API_BASE_URL as string | undefined
-  if (!base || typeof location === 'undefined') return path
+  if (typeof location === 'undefined') return path
+  const isNative = !!(globalThis as any).Capacitor?.isNativePlatform?.()
+  const base = runtimeApiBase(import.meta.env.VITE_API_BASE_URL, isNative)
+  if (!base) return path
   return resolveApiUrl(path, base, location.origin)
 }

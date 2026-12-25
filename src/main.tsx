@@ -8,14 +8,16 @@ import './styles.css'
 import './tablet-input-contract.css'
 import { NumericPadProvider } from './components/numeric-pad'
 import { initInstallPromptCapture, registerServiceWorker } from './lib/pwa'
-import { resolveApiUrl } from './lib/api-base'
+import { Capacitor } from '@capacitor/core'
+import { resolveApiUrl, runtimeApiBase, runtimeServerMode } from './lib/api-base'
 
 // Capacitor is intentionally imported only for native lifecycle compatibility.
 // The POS remains fully functional in the browser/PWA runtime as well.
 
 // VITE_API_MODE=server: /api/* goes to the Vercel functions + Neon (shared
 // data across phones/branches). Default stays offline-first on the device.
-const serverMode = import.meta.env.VITE_API_MODE === 'server'
+const isNativeShell = Capacitor.isNativePlatform()
+const serverMode = runtimeServerMode(import.meta.env.VITE_API_MODE, isNativeShell)
 // Light identity is locked. Remove stale theme/cache state from older builds
 // so a phone cannot keep serving the beige/dark UI after a deploy.
 document.documentElement.classList.remove('dark')
@@ -35,7 +37,7 @@ if (serverMode) {
   // each queued sale carries the branch it was rung up in, and a stale
   // selected branch must not fail or re-home the whole batch.
   const originalFetch = window.fetch.bind(window)
-  const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined
+  const apiBase = runtimeApiBase(import.meta.env.VITE_API_BASE_URL, isNativeShell)
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     try {
       const raw = typeof input === 'string' ? input
