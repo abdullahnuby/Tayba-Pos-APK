@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer, Warehouse } from 'lucide-react'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer, Warehouse, Bot } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -33,6 +33,7 @@ import { PwaInstallButton } from '@/components/pwa-install'
 
 // Each section is its own chunk: the cashier opening POS does not download
 // reports/accounting/settings (recharts, xlsx, …) and vice versa.
+const OpsAgentSection = lazy(() => import('@/components/sections/ops-agent-section').then(m => ({ default: m.OpsAgentSection })))
 const DashboardSection = lazy(() => import('@/components/sections/dashboard-section').then(m => ({ default: m.DashboardSection })))
 const ProductsSection = lazy(() => import('@/components/sections/products-section').then(m => ({ default: m.ProductsSection })))
 const WarehousesSection = lazy(() => import('@/components/sections/warehouses-section').then(m => ({ default: m.WarehousesSection })))
@@ -68,6 +69,7 @@ interface NavItem {
 
 const NAV_ICONS: Partial<Record<SectionKey, NavItem['icon']>> = {
   dashboard: LayoutDashboard,
+  'ops-agent': Bot,
   sales: TrendingUp,
   register: Banknote,
   'store-orders': ShoppingBag,
@@ -149,6 +151,7 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
   if (allowed && !allowed.includes(user.role)) section = user.role === 'cashier' ? 'sales' : 'dashboard'
   switch (section) {
     case 'dashboard': return <DashboardSection />
+    case 'ops-agent': return <OpsAgentSection />
     case 'products': return <ProductsSection />
     case 'purchases': return <PurchasesSection />
     case 'sales': return <SalesSection user={user} onLogout={onLogout} />

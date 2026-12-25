@@ -21,6 +21,7 @@ import {
 import { priceSaleReturn } from '../src/lib/return-pricing.js'
 import { roundMoney, isExactCents, allocateCents, toCents } from '../src/lib/money.js'
 import { parseArabicNumber } from '../src/lib/arabic-number.js'
+import { translateOpsQuestion, isYesterday, productMatchScore } from '../src/lib/ops-agent-translator.js'
 
 type Json = Record<string, any> | any[] | null
 const json = (body: Json, status = 200, headers: Record<string, string> = {}) =>
@@ -2237,6 +2238,228 @@ async function returnOnlyCategories(db: Db, branchId: string, from: string, to: 
            AND s3.branch_id=$1 AND s3.status='completed'
            AND COALESCE(s3.legacy_date::date,(s3.created_at AT TIME ZONE 'Africa/Cairo')::date) BETWEEN $2::date AND $3::date)
      GROUP BY c.name`, [branchId, from, to])
+}
+
+// ---- KAYAN operations agent (layered, Abdullah 2026-12-25) -----------------
+// Layer 0 tools (SQL, shop/branch isolated) + layer 1 deterministic ops
+// engine (alerts/reorder/follow-up drafts) + layer 2 customer follow-up.
+// Layer 3 translator lives in src/lib/ops-agent-translator.ts (rules first;
+// a small on-device model is only a translator, never the decision maker).
+// Layer 5: manager-only, read-only answers, every ask/follow-up audited,
+// WhatsApp messages are drafts the owner sends himself — never auto-sent.
+const opsWaLink = (phone: unknown, message: string) => {
+  const d = canonicalEgyptianDigits(phoneDigits(phone))
+  if (!/^01[0125]\d{8}$/.test(d)) return null
+  return `https://wa.me/20${d.slice(1)}?text=${encodeURIComponent(message)}`
+}
+const opsDozens = (qty: number) => {
+  const q = Math.trunc(Number(qty) || 0)
+  const d = Math.floor(Math.abs(q) / 12), r = Math.abs(q) % 12
+  const sign = q < 0 ? '-' : ''
+  if (!d) return `${sign}${r} قطعة`
+  return r ? `${sign}${d} دستة و${r} قطعة` : `${sign}${d} دستة`
+}
+async function opsVariantIntel(db: Db, branchId: string) {
+  const rows = await db.query(`SELECT v.id variant_id,pr.name,v.sku,v.size,v.color,bi.quantity,
+      v.min_quantity,v.cost_price,v.sell_price,
+      COALESCE(SUM(si.quantity) FILTER(WHERE s.created_at>=now()-interval '30 days'),0)::int sold30,
+      MAX(s.created_at) last_sale_at, bi.first_stocked_at, v.created_at variant_created_at,
+      (SELECT sp.name FROM purchase_items pi JOIN purchases pu ON pu.id=pi.purchase_id
+        JOIN suppliers sp ON sp.id=pu.supplier_id
+        WHERE pi.variant_id=v.id AND pu.status='completed'
+        ORDER BY pu.created_at DESC LIMIT 1) supplier_name,
+      (SELECT pu.supplier_id FROM purchase_items pi JOIN purchases pu ON pu.id=pi.purchase_id
+        WHERE pi.variant_id=v.id AND pu.status='completed'
+        ORDER BY pu.created_at DESC LIMIT 1) supplier_id
+    FROM branch_inventory bi
+    JOIN product_variants v ON v.id=bi.variant_id
+    JOIN products pr ON pr.id=v.product_id
+    LEFT JOIN sale_items si ON si.variant_id=v.id
+    LEFT JOIN sales s ON s.id=si.sale_id AND s.branch_id=$1 AND s.status='completed'
+    WHERE bi.branch_id=$1
+    GROUP BY v.id,pr.name,bi.quantity,bi.first_stocked_at`, [branchId])
+  return rows.map((r: any) => {
+    const qty = Number(r.quantity || 0), sold30 = Number(r.sold30 || 0)
+    const daily = sold30 / 30
+    const stockedAt = r.first_stocked_at || r.variant_created_at || null
+    const stockAgeDays = stockedAt
+      ? Math.floor((Date.now() - new Date(stockedAt).getTime()) / 86400000) : null
+    return {
+      variantId: r.variant_id, name: r.name, sku: r.sku, size: r.size, color: r.color,
+      quantity: qty, minQuantity: Number(r.min_quantity || 0),
+      costPrice: Number(r.cost_price || 0), sellPrice: Number(r.sell_price || 0),
+      sold30, lastSaleAt: r.last_sale_at, stockedAt, stockAgeDays,
+      coverageDays: daily > 0 ? Math.floor(qty / daily) : null,
+      suggestedQty: Math.max(0, Math.ceil(daily * 30 + Number(r.min_quantity || 0) - qty)),
+      supplierId: r.supplier_id, supplierName: r.supplier_name,
+      tiedValue: money(qty * Number(r.cost_price || 0)),
+    }
+  })
+}
+async function opsFollowups(db: Db, orgId: string, branchId: string, branchName: string) {
+  const intel = await opsVariantIntel(db, branchId)
+  const inStock = intel.filter((x) => x.quantity > 0)
+  // Recently contacted (layer 5 audit) so nobody gets spammed twice.
+  const recent = await db.query(
+    `SELECT after_json, created_at FROM audit_logs
+     WHERE organization_id=$1 AND action='ops_followup'
+       AND created_at>=now()-interval '7 days' ORDER BY created_at DESC LIMIT 500`, [orgId])
+  const contacted = new Map<string, string>()
+  for (const r of recent) {
+    try {
+      const a = typeof r.after_json === 'string' ? JSON.parse(r.after_json) : r.after_json
+      if (a?.refKey && !contacted.has(a.refKey)) contacted.set(a.refKey, r.created_at)
+    } catch { /* ignore malformed legacy rows */ }
+  }
+  const mark = (refKey: string) => contacted.get(refKey) || null
+
+  // 2a. «عميل سأل» and the item is now in stock -> notify list.
+  const asked = await db.query(
+    `SELECT id,query,size,color,customer_name,customer_phone,created_at
+     FROM customer_requests
+     WHERE branch_id=$1 AND status='open' AND customer_phone IS NOT NULL
+       AND created_at>=now()-interval '90 days'
+     ORDER BY created_at DESC LIMIT 500`, [branchId])
+  const arrived: any[] = []
+  for (const r of asked) {
+    const match = inStock
+      .map((x) => ({ x, score: productMatchScore(String(r.query || ''), x.name) }))
+      .filter((m) => m.score >= 0.5)
+      .sort((a, b) => b.score - a.score)[0]
+    if (!match) continue
+    const refKey = `arrived:${r.id}`
+    const msg = `أهلًا ${r.customer_name || ''}، الصنف اللي سألت عنه (${r.query}${r.size ? ' مقاس ' + r.size : ''}${r.color ? ' ' + r.color : ''}) وصل عندنا في ${branchName}. تحب نحجزهولك؟`
+    arrived.push({
+      kind: 'arrived', refKey, requestId: r.id, name: r.customer_name, phone: r.customer_phone,
+      query: r.query, size: r.size, color: r.color, askedAt: r.created_at,
+      matchedProduct: match.x.name, stock: match.x.quantity,
+      message: msg, whatsapp: opsWaLink(r.customer_phone, msg), contactedAt: mark(refKey),
+    })
+  }
+
+  // 2b. Customer debt reminders (polite draft, owner sends).
+  const debtors = await db.query(
+    `SELECT id,name,phone,balance FROM customers
+     WHERE organization_id=$1 AND balance>0 AND phone IS NOT NULL
+     ORDER BY balance DESC LIMIT 50`, [orgId])
+  const debt = debtors.map((r: any) => {
+    const refKey = `debt:${r.id}`
+    const msg = `أهلًا ${r.name}، بنفكرك إن باقي حسابك عندنا في ${branchName} ${money(r.balance)} جنيه. لو حابب تسدد أو تراجع الحساب، إحنا موجودين. شكرًا ليك.`
+    return {
+      kind: 'debt', refKey, customerId: r.id, name: r.name, phone: r.phone,
+      balance: money(r.balance), message: msg,
+      whatsapp: opsWaLink(r.phone, msg), contactedAt: mark(refKey),
+    }
+  }).filter((x: any) => x.whatsapp)
+
+  // 2c. Absent customers who agreed to offers (45+ days, consent only).
+  const absentRows = await db.query(
+    `SELECT c.id,c.name,c.phone,MAX(s.created_at) last_sale_at,COUNT(s.id)::int visits
+     FROM customers c
+     LEFT JOIN sales s ON s.customer_id=c.id AND s.status='completed'
+     WHERE c.organization_id=$1 AND c.marketing_consent=true AND c.phone IS NOT NULL
+     GROUP BY c.id
+     HAVING MAX(s.created_at) IS NULL OR MAX(s.created_at)<now()-interval '45 days'
+     ORDER BY MAX(s.created_at) NULLS FIRST LIMIT 50`, [orgId])
+  const absent = absentRows.map((r: any) => {
+    const refKey = `absent:${r.id}`
+    const msg = `أهلًا ${r.name}، وحشتنا في ${branchName}. عندنا تشكيلة جديدة، تحب نبعتلك الجديد؟`
+    return {
+      kind: 'absent', refKey, customerId: r.id, name: r.name, phone: r.phone,
+      lastSaleAt: r.last_sale_at, visits: Number(r.visits || 0), message: msg,
+      whatsapp: opsWaLink(r.phone, msg), contactedAt: mark(refKey),
+    }
+  }).filter((x: any) => x.whatsapp)
+
+  // 2d. Pending online-store orders needing follow-up.
+  const orders = await db.query(
+    `SELECT id,order_no,status,customer_name,customer_phone,total,created_at
+     FROM online_orders
+     WHERE organization_id=$1 AND status IN ('new','confirmed','preparing','ready')
+     ORDER BY created_at ASC LIMIT 50`, [orgId])
+  const storeOrders = orders.map((r: any) => {
+    const refKey = `order:${r.id}`
+    const msg = `أهلًا ${r.customer_name}، طلبك رقم ${r.order_no} من ${branchName} إجماليه ${money(r.total)} جنيه وبيتجهز. هنأكد معاك قبل التوصيل.`
+    return {
+      kind: 'order', refKey, orderId: r.id, orderNo: r.order_no, status: r.status,
+      name: r.customer_name, phone: r.customer_phone, total: money(r.total),
+      createdAt: r.created_at, message: msg,
+      whatsapp: opsWaLink(r.customer_phone, msg), contactedAt: mark(refKey),
+    }
+  })
+  return { arrived, debt, absent, storeOrders }
+}
+async function opsOverview(db: Db, orgId: string, branchId: string) {
+  const branchRow = (await db.query('SELECT name FROM branches WHERE id=$1', [branchId]))[0]
+  const branchName = branchRow?.name || 'المحل'
+  const intel = await opsVariantIntel(db, branchId)
+  const low = intel.filter((x) => x.quantity <= x.minQuantity
+    || (x.coverageDays !== null && x.coverageDays <= 7))
+    .sort((a, b) => (a.coverageDays ?? 999) - (b.coverageDays ?? 999))
+  const stagnant = intel.filter((x) => x.quantity > 0 && x.stockAgeDays !== null
+    && x.stockAgeDays >= 60
+    && (!x.lastSaleAt || Date.now() - new Date(x.lastSaleAt).getTime() >= 60 * 86400000))
+    .sort((a, b) => b.tiedValue - a.tiedValue)
+  const reorder = intel.filter((x) => x.suggestedQty > 0 && x.supplierId)
+    .sort((a, b) => b.suggestedQty - a.suggestedQty).slice(0, 30)
+    .map((x) => ({ ...x, suggestedDozens: Math.ceil(x.suggestedQty / 12),
+      suggestedLabel: opsDozens(Math.ceil(x.suggestedQty / 12) * 12) }))
+  const salesRows = await db.query(
+    `SELECT
+       COALESCE(SUM(total) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date),0) today_total,
+       COUNT(*) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int today_count,
+       COALESCE(SUM(total) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1),0) yesterday_total,
+       COUNT(*) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1)::int yesterday_count
+     FROM sales WHERE branch_id=$1 AND status='completed'`, [branchId])
+  const shifts = await db.query(
+    `SELECT rs.id,rs.opened_at,u.name user_name FROM register_sessions rs
+     JOIN users u ON u.id=rs.user_id
+     WHERE rs.branch_id=$1 AND rs.status='open' ORDER BY rs.opened_at`, [branchId])
+  const dues = await db.query(
+    `SELECT COALESCE(SUM(balance) FILTER(WHERE balance>0),0) customer_debt,
+            COUNT(*) FILTER(WHERE balance>0)::int debtors
+     FROM customers WHERE organization_id=$1`, [orgId])
+  const supDues = await db.query(
+    `SELECT COALESCE(SUM(balance) FILTER(WHERE balance>0),0) supplier_dues,
+            COUNT(*) FILTER(WHERE balance>0)::int suppliers
+     FROM suppliers WHERE organization_id=$1`, [orgId])
+  const followups = await opsFollowups(db, orgId, branchId, branchName)
+  const alerts: any[] = []
+  if (followups.storeOrders.length)
+    alerts.push({ level: 'high', title: `${followups.storeOrders.length} طلب متجر منتظر`,
+      detail: 'طلبات لسه ما اتسلمتش — تابعها من متابعة العملاء', section: 'store-orders' })
+  if (followups.arrived.length)
+    alerts.push({ level: 'high', title: `${followups.arrived.length} عميل سأل والصنف وصل`,
+      detail: 'رسائل واتساب جاهزة، الإرسال بموافقتك', section: 'ops-agent' })
+  if (low.length)
+    alerts.push({ level: 'medium', title: `${low.length} صنف قرب يخلص`,
+      detail: low.slice(0, 3).map((x) => `${x.name} (${x.quantity})`).join('، '), section: 'products' })
+  if (stagnant.length)
+    alerts.push({ level: 'medium', title: `${stagnant.length} صنف واقف من 60 يوم+`,
+      detail: `رأس مال محبوس ${money(stagnant.reduce((s, x) => s + x.tiedValue, 0))} جنيه — ما تجيبش منه تاني`,
+      section: 'products' })
+  const staleShift = shifts.find((s: any) =>
+    Date.now() - new Date(s.opened_at).getTime() > 16 * 3600000)
+  if (staleShift)
+    alerts.push({ level: 'high', title: 'وردية مفتوحة من أكتر من 16 ساعة',
+      detail: `${staleShift.user_name} — راجع الدرج واقفلها`, section: 'register' })
+  return {
+    branchName,
+    sales: {
+      todayTotal: money(salesRows[0]?.today_total), todayCount: Number(salesRows[0]?.today_count || 0),
+      yesterdayTotal: money(salesRows[0]?.yesterday_total),
+      yesterdayCount: Number(salesRows[0]?.yesterday_count || 0),
+    },
+    alerts,
+    lowStock: low.slice(0, 20), lowStockTotal: low.length,
+    stagnant: stagnant.slice(0, 20), stagnantTotal: stagnant.length,
+    stagnantTiedValue: money(stagnant.reduce((s, x) => s + x.tiedValue, 0)),
+    reorder,
+    openShifts: shifts.map((s: any) => ({ id: s.id, openedAt: s.opened_at, userName: s.user_name })),
+    customerDebt: money(dues[0]?.customer_debt), debtors: Number(dues[0]?.debtors || 0),
+    supplierDues: money(supDues[0]?.supplier_dues), supplierCount: Number(supDues[0]?.suppliers || 0),
+    followups,
+  }
 }
 
 async function handleRequestInner(db: Db, req: Request): Promise<Response> {
@@ -4534,6 +4757,195 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          WHERE id=$1::uuid AND organization_id=$3::uuid RETURNING *`,
         [requestMatch[1],status,orgId,user.id])
       if(!rows.length)fail('غير موجود',404);return json(aliasRow(rows[0]))
+    }
+    // ---- operations agent: layered assistant (manager-only) -------------
+    if(p==='/ops-agent/overview'&&method==='GET'){
+      if(!isManager)fail('مساعد التشغيل للمدير فقط',403)
+      const bad=needBranch();if(bad)return bad
+      return json(await opsOverview(db,orgId,branchId!))
+    }
+    if(p==='/ops-agent/followup-log'&&method==='POST'){
+      if(!isManager)fail('صلاحية غير كافية',403)
+      const bad=needBranch();if(bad)return bad
+      const kind=String(body.kind||'')
+      if(!['arrived','debt','absent','order'].includes(kind))fail('نوع متابعة غير صحيح')
+      const refKey=String(body.refKey||'').slice(0,120)
+      if(!refKey)fail('مرجع المتابعة مطلوب')
+      // The owner pressed send himself (WhatsApp draft); we only record it
+      // so the same customer is not reminded again inside the cooldown.
+      await db.query(
+        'INSERT INTO audit_logs(organization_id,branch_id,user_id,action,entity,entity_id,after_json) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [orgId,branchId,user.id,'ops_followup','ops_agent',null,
+         JSON.stringify({kind,refKey,phone:body.phone?String(body.phone).slice(0,20):null})])
+      return json({ok:true})
+    }
+    if(p==='/ops-agent/ask'&&method==='POST'){
+      if(!isManager)fail('مساعد التشغيل للمدير فقط',403)
+      const bad=needBranch();if(bad)return bad
+      const question=String(body.question||'').replace(/\s+/g,' ').trim().slice(0,500)
+      if(!question)fail('اكتب سؤالك')
+      const t=translateOpsQuestion(question)
+      const yesterday=isYesterday(question)
+      const rowsOut:any[]=[]
+      let answer=''
+      let clarification:string|null=null
+      const branchRow=(await db.query('SELECT name FROM branches WHERE id=$1',[branchId]))[0]
+      const branchName=branchRow?.name||'المحل'
+      const matchProduct=async()=>{
+        const products=await db.query(
+          'SELECT id,name FROM products WHERE organization_id=$1 ORDER BY name LIMIT 2000',[orgId])
+        const scored=products.map((p:any)=>({p,score:productMatchScore(question,p.name)}))
+          .filter((x:any)=>x.score>=0.5).sort((a:any,b:any)=>b.score-a.score)
+        return scored
+      }
+      if(t.confidence<0.5){
+        clarification='مش متأكد قصدك إيه. جرّب: «بيعنا كام النهارده؟» أو «إيه الواقف؟» أو «دخل كام دستة من البراه وبالتواريخ؟» أو «مين عليه دين؟»'
+        answer=clarification
+      } else if(t.tool==='sales_summary'){
+        const r=(await db.query(
+          `SELECT COALESCE(SUM(total),0) total,COUNT(*)::int cnt,
+                  COALESCE(SUM(total-paid),0) credit
+           FROM sales WHERE branch_id=$1 AND status='completed'
+             AND created_at>=${yesterday
+               ? "(now() AT TIME ZONE 'Africa/Cairo')::date-1 AND created_at<(now() AT TIME ZONE 'Africa/Cairo')::date"
+               : `now()-($2||' days')::interval`}`,
+          yesterday?[branchId]:[branchId,String(t.days)]))[0]
+        const label=yesterday?'امبارح':t.days===1?'النهارده':`آخر ${t.days} يوم`
+        answer=`مبيعات ${label}: ${money(r.total)} جنيه في ${Number(r.cnt)} فاتورة${money(r.credit)>0?`، منها ${money(r.credit)} جنيه آجل`:''}.`
+        rowsOut.push({label:'إجمالي المبيعات',value:`${money(r.total)} جنيه`},
+          {label:'عدد الفواتير',value:String(Number(r.cnt))},
+          {label:'آجل',value:`${money(r.credit)} جنيه`})
+      } else if(t.tool==='warehouse_sales'){
+        const r=await db.query(
+          `SELECT COALESCE(w.name,'من غير مخزن') name,
+                  COALESCE(SUM(si.total),0) total,COALESCE(SUM(si.quantity),0)::int qty,
+                  COUNT(DISTINCT s.id)::int invoices
+           FROM sale_items si JOIN sales s ON s.id=si.sale_id
+           LEFT JOIN warehouses w ON w.id=si.warehouse_id
+           WHERE s.branch_id=$1 AND s.status='completed'
+             AND s.created_at>=now()-($2||' days')::interval
+           GROUP BY w.name ORDER BY total DESC`,[branchId,String(t.days)])
+        answer=r.length?`مبيعات المخازن آخر ${t.days} يوم:`:'مفيش مبيعات مسجلة على مخازن في الفترة دي.'
+        for(const x of r)rowsOut.push({label:x.name,
+          value:`${money(x.total)} جنيه`,
+          detail:`${Number(x.qty)} قطعة · ${Number(x.invoices)} فاتورة`})
+      } else if(t.tool==='product_movement'||t.tool==='product_stock'){
+        const scored=await matchProduct()
+        if(!scored.length){
+          clarification='مش لاقي الصنف ده في بيانات المحل. اكتب اسمه زي ما هو مسجل عندك.'
+          answer=clarification
+        } else if(scored.length>1&&scored[0].score-scored[1].score<0.2){
+          clarification=`قصدك أنهي واحد؟ ${scored.slice(0,4).map((x:any)=>`«${x.p.name}»`).join(' ولا ')}`
+          answer=clarification
+        } else {
+          const prod=scored[0].p
+          if(t.tool==='product_stock'){
+            const r=await db.query(
+              `SELECT v.size,v.color,bi.quantity FROM branch_inventory bi
+               JOIN product_variants v ON v.id=bi.variant_id
+               WHERE bi.branch_id=$1 AND v.product_id=$2 ORDER BY v.size,v.color`,
+              [branchId,prod.id])
+            const total=r.reduce((s:any,x:any)=>s+Number(x.quantity||0),0)
+            answer=`«${prod.name}» فاضل منه ${total} قطعة (${opsDozens(total)}) في ${branchName}.`
+            for(const x of r)rowsOut.push({
+              label:[x.size,x.color].filter(Boolean).join(' / ')||'مقاس واحد',
+              value:`${Number(x.quantity)} قطعة`,detail:opsDozens(Number(x.quantity))})
+          } else {
+            const moves=await db.query(
+              `SELECT sm.type,sm.quantity,sm.created_at FROM stock_movements sm
+               JOIN product_variants v ON v.id=sm.variant_id
+               WHERE sm.branch_id=$1 AND v.product_id=$2
+               ORDER BY sm.created_at ASC LIMIT 500`,[branchId,prod.id])
+            const typeLabel:Record<string,string>={OPENING_STOCK:'رصيد افتتاحي',
+              PURCHASE:'فاتورة شراء',SALE:'بيع',SALE_RETURN:'مرتجع بيع',
+              PURCHASE_RETURN:'مرتجع شراء',ADJUSTMENT:'تسوية جرد',
+              TRANSFER_IN:'تحويل داخل',TRANSFER_OUT:'تحويل خارج'}
+            let inQty=0,outQty=0
+            const byDay=new Map<string,any>()
+            for(const m of moves){
+              const q=Number(m.quantity||0)
+              if(q>0)inQty+=q;else outQty+=-q
+              const day=String(m.created_at).slice(0,10)
+              const key=`${day}|${m.type}`
+              const g=byDay.get(key)||{day,type:m.type,qty:0}
+              g.qty+=q;byDay.set(key,g)
+            }
+            answer=`«${prod.name}» دخل ${inQty} قطعة (${opsDozens(inQty)}) وخرج ${outQty} قطعة (${opsDozens(outQty)}) من أول ما اتسجل.`
+            for(const g of [...byDay.values()].sort((a,b)=>a.day.localeCompare(b.day)))
+              rowsOut.push({label:g.day,value:typeLabel[g.type]||g.type,
+                detail:`${g.qty>0?'+':''}${g.qty} قطعة (${opsDozens(g.qty)})`})
+          }
+        }
+      } else if(t.tool==='low_stock'||t.tool==='stagnant'||t.tool==='reorder'){
+        const ov=await opsOverview(db,orgId,branchId!)
+        if(t.tool==='low_stock'){
+          answer=ov.lowStockTotal?`${ov.lowStockTotal} صنف قرب يخلص أو نفد:`:'المخزون تمام، مفيش صنف قرب يخلص.'
+          for(const x of ov.lowStock)rowsOut.push({label:x.name,
+            value:`${x.quantity} قطعة`,
+            detail:x.coverageDays!==null?`يكفي حوالي ${x.coverageDays} يوم على معدل بيعه`:'تحت حد التنبيه'})
+        }else if(t.tool==='stagnant'){
+          answer=ov.stagnantTotal
+            ?`${ov.stagnantTotal} صنف واقف من 60 يوم أو أكتر، حابس ${ov.stagnantTiedValue} جنيه. دول ما تجيبش منهم تاني.`
+            :'مفيش واقف من 60 يوم أو أكتر.'
+          for(const x of ov.stagnant)rowsOut.push({label:x.name,
+            value:`${x.quantity} قطعة`,detail:`محبوس ${x.tiedValue} جنيه`})
+        }else{
+          answer=ov.reorder.length?'قائمة إعادة الشراء المقترحة بالدستة (على معدل البيع والمخزون):'
+            :'مفيش إعادة شراء مقترحة دلوقتي.'
+          for(const x of ov.reorder)rowsOut.push({label:x.name,
+            value:x.suggestedLabel,
+            detail:`مخزون ${x.quantity} · باع ${x.sold30} آخر 30 يوم${x.supplierName?' · '+x.supplierName:''}`})
+        }
+      } else if(t.tool==='requested'){
+        const ov=await opsOverview(db,orgId,branchId!)
+        answer=ov.followups.arrived.length
+          ?`${ov.followups.arrived.length} عميل سأل عن صنف ووصل فعلًا — رسائلهم جاهزة في متابعة العملاء.`
+          :'مفيش عميل سأل عن صنف وصل لسه، أو الطلبات المفتوحة من غير رقم موبايل.'
+        for(const x of ov.followups.arrived)rowsOut.push({label:x.name||x.phone,
+          value:x.query,detail:`وصل: ${x.matchedProduct} (مخزون ${x.stock})`})
+      } else if(t.tool==='customer_debt'){
+        const ov=await opsOverview(db,orgId,branchId!)
+        answer=`ديون العملاء ${ov.customerDebt} جنيه على ${ov.debtors} عميل.`
+        for(const x of ov.followups.debt)rowsOut.push({label:x.name,
+          value:`${x.balance} جنيه`,detail:x.phone})
+      } else if(t.tool==='supplier_dues'){
+        const r=await db.query(
+          `SELECT name,phone,balance FROM suppliers
+           WHERE organization_id=$1 AND balance>0 ORDER BY balance DESC LIMIT 30`,[orgId])
+        const total=r.reduce((s:any,x:any)=>s+money(x.balance),0)
+        answer=`علينا للموردين ${money(total)} جنيه لـ${r.length} مورد.`
+        for(const x of r)rowsOut.push({label:x.name,value:`${money(x.balance)} جنيه`,detail:x.phone||''})
+      } else if(t.tool==='store_orders'){
+        const ov=await opsOverview(db,orgId,branchId!)
+        answer=ov.followups.storeOrders.length
+          ?`${ov.followups.storeOrders.length} طلب متجر لسه ما اتسلمش:`:'مفيش طلبات متجر منتظرة.'
+        for(const x of ov.followups.storeOrders)rowsOut.push({label:`طلب ${x.orderNo}`,
+          value:`${x.total} جنيه`,detail:`${x.name} · ${x.status}`})
+      } else if(t.tool==='absent_customers'){
+        const ov=await opsOverview(db,orgId,branchId!)
+        answer=ov.followups.absent.length
+          ?`${ov.followups.absent.length} عميل غايب من 45 يوم أو أكتر وموافق على العروض:`
+          :'مفيش عملاء غايبين موافقين على العروض (لازم موافقة العميل الأول).'
+        for(const x of ov.followups.absent)rowsOut.push({label:x.name,
+          value:x.lastSaleAt?`آخر زيارة ${String(x.lastSaleAt).slice(0,10)}`:'ما اشتراش لسه',
+          detail:x.phone})
+      } else if(t.tool==='open_shifts'){
+        const ov=await opsOverview(db,orgId,branchId!)
+        answer=ov.openShifts.length?`${ov.openShifts.length} وردية مفتوحة دلوقتي:`:'مفيش ورديات مفتوحة.'
+        for(const x of ov.openShifts)rowsOut.push({label:x.userName,
+          value:'مفتوحة',detail:`من ${String(x.openedAt).slice(0,16).replace('T',' ')}`})
+      } else {
+        const ov=await opsOverview(db,orgId,branchId!)
+        answer=`النهارده بعت ${ov.sales.todayTotal} جنيه في ${ov.sales.todayCount} فاتورة (امبارح ${ov.sales.yesterdayTotal} جنيه). ${ov.alerts.length?ov.alerts.map((a:any)=>a.title).join('، ')+'.':'مفيش تنبيهات تشغيل دلوقتي.'}`
+        for(const a of ov.alerts)rowsOut.push({label:a.title,value:'',detail:a.detail})
+      }
+      await db.query(
+        'INSERT INTO audit_logs(organization_id,branch_id,user_id,action,entity,entity_id,after_json) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        [orgId,branchId,user.id,'ops_ask','ops_agent',null,
+         JSON.stringify({tool:t.tool,confidence:t.confidence,question:question.slice(0,200)})])
+        .catch(()=>undefined)
+      return json({tool:t.tool,confidence:t.confidence,answer,rows:rowsOut,
+        clarification,source:'بيانات كيان — محسوبة من جداول المحل، مش من نموذج'})
     }
     if(p==='/intelligence'&&method==='GET'){
       if(!isManager)fail('ذكاء المحل للمدير فقط',403)

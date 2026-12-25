@@ -9,6 +9,7 @@
 
 export type SectionKey =
   | 'dashboard'
+  | 'ops-agent'
   | 'sales'
   | 'register'
   | 'store-orders'
@@ -71,6 +72,7 @@ const STAFF: NavEntry['roles'] = ['admin', 'manager']
 
 export const NAV_ENTRIES: NavEntry[] = [
   { key: 'dashboard', label: 'لوحة التحكم', mobileLabel: 'الرئيسية', roles: STAFF, group: 'today' },
+  { key: 'ops-agent', label: 'مساعد كيان', mobileLabel: 'المساعد', roles: STAFF, group: 'today' },
   { key: 'sales', label: 'نقطة البيع', mobileLabel: 'البيع', roles: ['admin', 'manager', 'cashier'], group: 'today' },
   { key: 'register', label: 'الورديات', roles: STAFF, group: 'today' },
   { key: 'store-orders', label: 'طلبات المتجر', mobileLabel: 'الطلبات', roles: STAFF, group: 'today' },
