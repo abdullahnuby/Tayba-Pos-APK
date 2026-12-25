@@ -32,10 +32,10 @@ import { SectionErrorBoundary } from '@/components/section-error-boundary'
 import { PwaInstallButton } from '@/components/pwa-install'
 import { onSoundsChange, setSoundsEnabled, soundsEnabled } from '@/lib/sounds'
 import { OpsAgentFab } from '@/components/ops-agent-fab'
+import { OpsAgentPopup } from '@/components/ops-agent-popup'
 
 // Each section is its own chunk: the cashier opening POS does not download
 // reports/accounting/settings (recharts, xlsx, …) and vice versa.
-const OpsAgentSection = lazy(() => import('@/components/sections/ops-agent-section').then(m => ({ default: m.OpsAgentSection })))
 const DashboardSection = lazy(() => import('@/components/sections/dashboard-section').then(m => ({ default: m.DashboardSection })))
 const ProductsSection = lazy(() => import('@/components/sections/products-section').then(m => ({ default: m.ProductsSection })))
 const WarehousesSection = lazy(() => import('@/components/sections/warehouses-section').then(m => ({ default: m.WarehousesSection })))
@@ -153,7 +153,7 @@ function SectionRenderer({ section, user, onLogout }: { section: SectionKey; use
   if (allowed && !allowed.includes(user.role)) section = user.role === 'cashier' ? 'sales' : 'dashboard'
   switch (section) {
     case 'dashboard': return <DashboardSection />
-    case 'ops-agent': return <OpsAgentSection />
+    case 'ops-agent': return <DashboardSection /> // assistant is a popup chat, not a page
     case 'products': return <ProductsSection />
     case 'purchases': return <PurchasesSection />
     case 'sales': return <SalesSection user={user} onLogout={onLogout} />
@@ -211,6 +211,7 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
       </div>
       <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon relative"><Icon className="size-5" />{item.key === 'store-orders' && newOrders > 0 && <span className="absolute -top-1.5 -end-2 inline-flex min-w-4 items-center justify-center rounded-full bg-[#dc2626] px-0.5 text-[9px] font-black text-white" aria-label={`${newOrders} طلب جديد`}>{newOrders}</span>}</span><span>{item.mobileLabel ?? item.label}</span></button> })}{user.role !== 'cashier' && <button type="button" onClick={() => setMobileOpen(true)} className="touch-bottom-nav__item" aria-label="المزيد — كل الأقسام"><span className="touch-bottom-nav__icon"><MoreHorizontal className="size-5" /></span><span>المزيد</span></button>}</div></nav>
       <OpsAgentFab role={user.role} />
+      {user.role !== 'cashier' && <OpsAgentPopup />}
       <footer className={cn('kayan-app-footer border-t py-3 text-center text-[11px] font-bold tracking-normal text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} كيان — نظام تشغيل المتاجر</footer>
     </div>
   )

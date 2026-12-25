@@ -9,6 +9,9 @@ export type { SectionKey, SettingsTabKey }
 interface AppState {
   activeSection: SectionKey
   settingsTab: SettingsTabKey
+  /** Assistant is a popup chat over the current section, never a full page. */
+  assistantOpen: boolean
+  setAssistantOpen: (open: boolean) => void
   setSection: (s: SectionKey) => void
   setSettingsTab: (t: SettingsTabKey) => void
   openSettings: (t: SettingsTabKey) => void
@@ -29,12 +32,16 @@ const initial = (() => {
 })()
 
 export const useAppStore = create<AppState>((set, get) => ({
-  activeSection: initial.section,
+  activeSection: initial.section === 'ops-agent' ? 'dashboard' : initial.section,
   settingsTab: initial.tab,
+  assistantOpen: initial.section === 'ops-agent',
+  setAssistantOpen: (open) => set({ assistantOpen: open }),
   setSection: (s) => {
+    // «المساعد» opens the popup chat; the section underneath stays put.
+    if (s === 'ops-agent') { set({ assistantOpen: true }); return }
     const resolved = resolveSection(s)
     const tab = resolved.tab ?? get().settingsTab
-    set({ activeSection: resolved.section, settingsTab: tab })
+    set({ activeSection: resolved.section, settingsTab: tab, assistantOpen: false })
     syncUrl(resolved.section, tab)
   },
   setSettingsTab: (t) => {

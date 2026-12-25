@@ -19,8 +19,8 @@ import { playSound } from '@/lib/sounds'
 const viewport = () => ({ width: window.innerWidth, height: window.innerHeight })
 
 export function OpsAgentFab({ role }: { role: 'admin' | 'manager' | 'cashier' }) {
-  const setSection = useAppStore((s) => s.setSection)
-  const activeSection = useAppStore((s) => s.activeSection)
+  const assistantOpen = useAppStore((s) => s.assistantOpen)
+  const setAssistantOpen = useAppStore((s) => s.setAssistantOpen)
   const [pos, setPos] = useState<FabPos | null>(null)
   const dragRef = useRef<{ startX: number; startY: number; orig: FabPos; moved: boolean } | null>(null)
   const longPressRef = useRef<number | null>(null)
@@ -66,6 +66,7 @@ export function OpsAgentFab({ role }: { role: 'admin' | 'manager' | 'cashier' })
       aria-label={alertCount > 0
         ? `مساعد كيان — ${alertCount} تنبيه تشغيل. اسحب لتغيير مكانه`
         : 'مساعد كيان. اسحب لتغيير مكانه'}
+      aria-expanded={assistantOpen}
       title="مساعد كيان — اسحب لتغيير مكانه، دوس مرتين لإرجاعه"
       className="fixed z-50 flex touch-none select-none items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/40 ring-2 ring-white/70 transition-shadow active:shadow-xl"
       style={{
@@ -103,8 +104,7 @@ export function OpsAgentFab({ role }: { role: 'admin' | 'manager' | 'cashier' })
           playSound('tap', 'مساعد')
         } else {
           playSound('assistant')
-          if (activeSection !== 'ops-agent') setSection('ops-agent')
-          else window.scrollTo({ top: 0, behavior: 'smooth' })
+          setAssistantOpen(!assistantOpen)
         }
       }}
       onPointerCancel={() => {

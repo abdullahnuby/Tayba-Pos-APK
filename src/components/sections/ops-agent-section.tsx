@@ -66,7 +66,8 @@ function FollowupList({ title, icon, items, render }: {
   )
 }
 
-export function OpsAgentSection() {
+export function OpsAgentSection({ variant = 'page' }: { variant?: 'page' | 'popup' } = {}) {
+  const popup = variant === 'popup'
   const qc = useQueryClient()
   const setSection = useAppStore((s) => s.setSection)
   const [question, setQuestion] = useState('')
@@ -184,9 +185,10 @@ export function OpsAgentSection() {
   const fu = d?.followups ?? { arrived: [], debt: [], absent: [], storeOrders: [] }
 
   return (
-    <div className="min-w-0 max-w-full space-y-3 overflow-x-clip pb-24 lg:space-y-4 lg:pb-2">
-      <Card className="min-w-0 max-w-full overflow-hidden">
+    <div className={`flex min-w-0 max-w-full flex-col gap-3 overflow-x-clip ${popup ? 'pb-2' : 'pb-24 lg:gap-4 lg:pb-2'}`}>
+      <Card className={`min-w-0 max-w-full overflow-hidden ${popup ? 'order-3' : ''}`}>
         <CardContent className="min-w-0 p-3 sm:p-5">
+          {!popup && (<>
           <h2 className="flex min-w-0 flex-wrap items-center gap-2 break-words text-base font-black sm:text-lg">
             <Bot className="size-6 text-primary" /> مساعد كيان — مهندس تشغيل المحل
           </h2>
@@ -195,8 +197,9 @@ export function OpsAgentSection() {
             وبيجهز المتابعة مع العملاء. الأرقام محسوبة من بيانات محلك،
             وأي رسالة أو مسودة تنفيذها بموافقتك — مفيش إرسال تلقائي.
           </p>
+          </>)}
           {overview.isLoading ? (
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className={`mt-3 grid grid-cols-2 gap-2 ${popup ? '' : 'sm:grid-cols-4'}`}>
               {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-16 rounded-xl" />)}
             </div>
           ) : overview.isError ? (
@@ -205,7 +208,7 @@ export function OpsAgentSection() {
             </p>
           ) : d && (
             <>
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className={`mt-3 grid grid-cols-2 gap-2 ${popup ? '' : 'sm:grid-cols-4'}`}>
                 <div className="min-w-0 rounded-xl bg-secondary/60 p-2.5 sm:p-3">
                   <p className="break-words text-[11px] font-bold text-muted-foreground">مبيعات النهارده</p>
                   <p className="break-words text-base font-black leading-tight sm:text-lg">{formatEGP(d.sales.todayTotal)} جنيه</p>
@@ -230,7 +233,7 @@ export function OpsAgentSection() {
                 </div>
               </div>
               {d.today && (
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className={`mt-2 grid grid-cols-2 gap-2 ${popup ? '' : 'sm:grid-cols-4'}`}>
                   <div className="min-w-0 rounded-xl bg-secondary/60 p-2.5 sm:p-3">
                     <p className="break-words text-[11px] font-bold text-muted-foreground">مقارنة بامبارح</p>
                     <p className="break-words text-base font-black leading-tight sm:text-lg">
@@ -274,9 +277,9 @@ export function OpsAgentSection() {
         </CardContent>
       </Card>
 
-      <VoiceInvoiceCard />
+      <div className={popup ? 'order-2' : undefined}><VoiceInvoiceCard /></div>
 
-      <Card className="min-w-0 max-w-full overflow-hidden">
+      <Card className={`min-w-0 max-w-full overflow-hidden ${popup ? 'order-1 border-0 shadow-none' : ''}`}>
         <CardContent className="min-w-0 p-3 sm:p-5">
           <div className="mb-2 flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-black">اسأل بالمصري</h3>
@@ -332,7 +335,7 @@ export function OpsAgentSection() {
             ))}
             {ask.isPending && <Skeleton className="h-10 w-2/3 rounded-2xl" />}
           </div>
-          <form className="mt-3 flex gap-2"
+          <form className={`mt-3 flex gap-2 ${popup ? 'sticky bottom-0 z-10 bg-white/95 py-2 backdrop-blur' : ''}`}
             onSubmit={(e) => { e.preventDefault(); if (question.trim()) ask.mutate(question.trim()) }}>
             <input value={question} onChange={(e) => setQuestion(e.target.value)}
               placeholder="مثال: دخل كام دستة من البراه وبالتواريخ؟"
@@ -350,7 +353,7 @@ export function OpsAgentSection() {
         </CardContent>
       </Card>
 
-      <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+      <div className={`grid min-w-0 grid-cols-1 gap-3 ${popup ? 'order-4' : 'lg:grid-cols-2'}`}>
         <FollowupList title="عميل سأل والصنف وصل" icon={<Package className="size-4" />} items={fu.arrived}
           render={(x: any) => (
             <div key={x.refKey} className="flex min-w-0 items-center gap-2 rounded-xl bg-secondary/50 p-2.5">
@@ -398,7 +401,7 @@ export function OpsAgentSection() {
       </div>
 
       {d?.reorder?.length > 0 && (
-        <Card className="min-w-0 max-w-full overflow-hidden">
+        <Card className={`min-w-0 max-w-full overflow-hidden ${popup ? 'order-5' : ''}`}>
           <CardContent className="min-w-0 p-3 sm:p-5">
             <h3 className="mb-2 flex min-w-0 flex-wrap items-center gap-2 break-words text-sm font-black">
               <ShoppingCart className="size-4" /> إعادة شراء مقترحة بالدستة

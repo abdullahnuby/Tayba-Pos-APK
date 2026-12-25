@@ -2890,3 +2890,15 @@ html, body, #root { width: 100%; max-width: 100%; overflow-x: clip; }
   .kayan-app-header select { max-width: 3.25rem !important; }
   .kayan-wordmark { font-size: 1.05rem !important; }
 }
+
+/* Assistant popup chat entrance */
+@keyframes ops-popup-in {
+  from { opacity: 0; transform: translateY(24px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ops-popup-fade { from { opacity: 0; } to { opacity: 1; } }
+.ops-popup-panel { animation: ops-popup-in .22s ease-out; transform-origin: bottom center; }
+.ops-popup-backdrop { animation: ops-popup-fade .18s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .ops-popup-panel, .ops-popup-backdrop { animation: none; }
+}
