@@ -8,6 +8,7 @@ import './styles.css'
 import './tablet-input-contract.css'
 import { NumericPadProvider } from './components/numeric-pad'
 import { initInstallPromptCapture, registerServiceWorker } from './lib/pwa'
+import { resolveApiUrl } from './lib/api-base'
 
 // Capacitor is intentionally imported only for native lifecycle compatibility.
 // The POS remains fully functional in the browser/PWA runtime as well.
@@ -34,15 +35,29 @@ if (serverMode) {
   // each queued sale carries the branch it was rung up in, and a stale
   // selected branch must not fail or re-home the whole batch.
   const originalFetch = window.fetch.bind(window)
+  const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     try {
-      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.origin)
+      const raw = typeof input === 'string' ? input
+        : input instanceof URL ? input.href : input.url
+      const url = new URL(raw, location.origin)
       const selected = localStorage.getItem('kayan-selected-branch-v1') || ''
-      if (url.origin === location.origin && url.pathname.startsWith('/api/')
-        && /^[0-9a-f-]{36}$/i.test(selected) && !url.searchParams.has('branchId')
-        && !/^\/api\/(auth|branches|shop|billing|admin|drive|backups|client-errors|onboarding|sync)/.test(url.pathname)) {
-        url.searchParams.set('branchId', selected)
-        input = url.pathname + url.search
+      if (url.origin === location.origin && url.pathname.startsWith('/api/')) {
+        if (/^[0-9a-f-]{36}$/i.test(selected) && !url.searchParams.has('branchId')
+          && !/^\/api\/(auth|branches|shop|billing|admin|drive|backups|client-errors|onboarding|sync)/.test(url.pathname))
+          url.searchParams.set('branchId', selected)
+        // Bundled Capacitor shell: /api/* must reach the production
+        // server (same database as the web app), with the session
+        // cookie attached cross-site.
+        const target = resolveApiUrl(url.pathname + url.search, apiBase, location.origin)
+        if (target !== url.pathname + url.search) {
+          if (typeof input !== 'string' && !(input instanceof URL))
+            input = new Request(target, input)
+          else input = target
+          init = { ...init, credentials: 'include' }
+        } else if (url.searchParams.has('branchId')) {
+          input = url.pathname + url.search
+        }
       }
     } catch { /* fall through with the original request */ }
     return originalFetch(input as any, init)

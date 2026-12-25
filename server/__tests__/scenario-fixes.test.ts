@@ -232,20 +232,24 @@ describe('sale money guards', () => {
     await call('POST', '/api/store-settings', { settings: { vatEnabled: 'false' } })
   })
 
-  it('offline sync sale keeps VAT', async () => {
+  it('offline sync VAT comes from shop settings, never the device payload', async () => {
+    await call('POST', '/api/store-settings', { settings: { vatEnabled: 'true', vatRate: '14', vatInclusive: 'false' } })
     const batch = await call('POST', '/api/sync/sales-batch', {
       deviceId: 'sc-device',
       sales: [{
         idempotencyKey: 'sc-sync-vat', paymentMethod: 'cash', paid: 114,
         items: [{ variantId, quantity: 1, unitPrice: 100 }],
-        discount: 0, taxRate: 14, taxInclusive: false, total: 114,
+        // Tampered/stale device terms must be ignored entirely.
+        discount: 0, taxRate: 0, taxInclusive: true, total: 100,
       }],
     })
     expect(batch.data.results[0].status, JSON.stringify(batch.data)).toBe('applied')
     const row = (await db.query(
-      'SELECT total, tax_amount FROM sales WHERE id=$1', [batch.data.results[0].serverSaleId]))[0]
+      'SELECT total, tax_amount, tax_rate FROM sales WHERE id=$1', [batch.data.results[0].serverSaleId]))[0]
     expect(Number(row.total)).toBe(114)
     expect(Number(row.tax_amount)).toBe(14)
+    expect(Number(row.tax_rate)).toBe(14)
+    await call('POST', '/api/store-settings', { settings: { vatEnabled: 'false' } })
   })
 })
 

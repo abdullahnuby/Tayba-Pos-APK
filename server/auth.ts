@@ -114,14 +114,30 @@ function isSecureRequest(req?: Request): boolean {
   if (proto) return proto === 'https'
   try { return new URL(req.url).protocol === 'https:' } catch { return false }
 }
-export function sessionCookie(token: string, req?: Request): string {
+// The bundled Capacitor shell runs on https://localhost (Android) or
+// capacitor://localhost (iOS) and calls the production API cross-site.
+// Only those exact native-shell origins get SameSite=None (with Secure,
+// which SameSite=None requires); every web origin keeps SameSite=Lax.
+// The API additionally allowlists these origins for CORS/CSRF, so a
+// random website still cannot ride the cookie.
+export const NATIVE_SHELL_ORIGINS = new Set([
+  'https://localhost', 'capacitor://localhost', 'ionic://localhost',
+])
+export function isNativeShellOrigin(origin: string | null | undefined): boolean {
+  return !!origin && NATIVE_SHELL_ORIGINS.has(origin)
+}
+function cookieAttrs(req?: Request): string {
+  if (isNativeShellOrigin(req?.headers.get('origin')))
+    return 'SameSite=None; Secure'
   const secure = isSecureRequest(req) ? '; Secure' : ''
-  return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`
+  return `SameSite=Lax${secure}`
+}
+export function sessionCookie(token: string, req?: Request): string {
+  return `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; ${cookieAttrs(req)}; Max-Age=${SESSION_DAYS * 86400}`
 }
 
 export function clearCookie(req?: Request): string {
-  const secure = isSecureRequest(req) ? '; Secure' : ''
-  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; ${cookieAttrs(req)}; Max-Age=0`
 }
 
 export async function userFromRequest(db: Db, req: Request): Promise<SessionUser | null> {

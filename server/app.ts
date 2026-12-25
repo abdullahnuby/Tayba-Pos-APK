@@ -15,6 +15,7 @@ import {
   validateStrongPassword, validateCashierPin,
   createSession, sessionCookie, clearCookie,
   userFromRequest, destroySession, MAX_FAILED_LOGINS, LOCK_MINUTES, needsRehash, DUMMY_SECRET_HASH,
+  isNativeShellOrigin,
   type SessionUser,
 } from './auth.js'
 import { priceSaleReturn } from '../src/lib/return-pricing.js'
@@ -627,16 +628,48 @@ interface WarehouseRow {
   code: string | null; is_sellable: boolean; include_in_store: boolean
   priority: number; allow_negative: boolean; active: boolean
 }
+export interface WarehouseActor { id: string; role: string }
+// Warehouse permissions (user_warehouses): an admin is unrestricted.
+// For anyone else, assignments are a restriction list — if the user has
+// ANY warehouse assignments, they may only see/use those warehouses;
+// with no assignments they keep the pre-permissions behaviour (every
+// warehouse of branches they already have access to), so existing shops
+// do not break until the owner actually assigns warehouses.
+async function assignedWarehouseIds(tx: Db, actor?: WarehouseActor | null): Promise<Set<string> | null> {
+  if (!actor || actor.role === 'admin') return null
+  const rows = await tx.query(
+    'SELECT warehouse_id FROM user_warehouses WHERE user_id = $1', [actor.id])
+  if (!rows.length) return null
+  return new Set(rows.map((r: any) => String(r.warehouse_id).toLowerCase()))
+}
+async function assertWarehouseAccess(tx: Db, actor: WarehouseActor | null | undefined,
+    warehouseId: string): Promise<void> {
+  const assigned = await assignedWarehouseIds(tx, actor)
+  if (assigned && !assigned.has(String(warehouseId).toLowerCase()))
+    fail('ليس لديك صلاحية على هذا المخزن', 403)
+}
+// Transfers touch two warehouses: viewing/approving needs either side,
+// shipping needs the source, receiving needs the destination.
+async function assertAnyWarehouseAccess(tx: Db, actor: WarehouseActor | null | undefined,
+    warehouseIds: Array<string | null | undefined>): Promise<void> {
+  const assigned = await assignedWarehouseIds(tx, actor)
+  if (assigned && !warehouseIds.some((id) => id && assigned.has(String(id).toLowerCase())))
+    fail('ليس لديك صلاحية على مخازن هذا التحويل', 403)
+}
 // The branch's first warehouse by priority (the migrated one until the
 // owner splits stock). Creates it on the fly for a branch that somehow
 // has none, so no stock write can ever land warehouse-less.
 async function branchWarehouse(tx: Db, orgId: string, branchId: string,
-    opts: { sellable?: boolean; store?: boolean } = {}): Promise<WarehouseRow> {
+    opts: { sellable?: boolean; store?: boolean; actor?: WarehouseActor | null } = {}): Promise<WarehouseRow> {
+  const assigned = await assignedWarehouseIds(tx, opts.actor)
   const rows = await tx.query(
     `SELECT * FROM warehouses WHERE organization_id = $1 AND branch_id = $2 AND active
        ${opts.sellable ? 'AND is_sellable' : ''} ${opts.store ? 'AND include_in_store' : ''}
-     ORDER BY priority, created_at, id LIMIT 1`, [orgId, branchId])
+       ${assigned ? 'AND id = ANY($3::uuid[])' : ''}
+     ORDER BY priority, created_at, id LIMIT 1`,
+    assigned ? [orgId, branchId, [...assigned]] : [orgId, branchId])
   if (rows.length) return rows[0]
+  if (assigned) fail('ليس لديك صلاحية على أي مخزن في هذا الفرع', 403)
   const branch = (await tx.query(
     'SELECT name FROM branches WHERE id = $1 AND organization_id = $2', [branchId, orgId]))[0]
   if (!branch) fail('الفرع غير موجود في متجرك', 404)
@@ -650,7 +683,7 @@ async function branchWarehouse(tx: Db, orgId: string, branchId: string,
 }
 // Validate a client-supplied warehouse: must belong to this org+branch.
 async function resolveWarehouse(tx: Db, orgId: string, branchId: string,
-    warehouseId: unknown, opts: { sellable?: boolean; store?: boolean } = {}): Promise<WarehouseRow> {
+    warehouseId: unknown, opts: { sellable?: boolean; store?: boolean; actor?: WarehouseActor | null } = {}): Promise<WarehouseRow> {
   if (warehouseId == null || warehouseId === '')
     return branchWarehouse(tx, orgId, branchId, opts)
   if (!isUuid(warehouseId)) fail('المخزن غير موجود في متجرك', 404)
@@ -661,6 +694,7 @@ async function resolveWarehouse(tx: Db, orgId: string, branchId: string,
   if (!row.active) fail(`مخزن «${row.name}» موقوف — فعّله أولًا أو اختر مخزنًا آخر`, 409)
   if (opts.sellable && !row.is_sellable) fail(`مخزن «${row.name}» تخزين فقط ولا يبيع مباشرة`, 409)
   if (opts.store && !row.include_in_store) fail(`مخزن «${row.name}» غير داخل في المتجر الإلكتروني`, 409)
+  await assertWarehouseAccess(tx, opts.actor, row.id)
   return row
 }
 // Legacy branch stock (pre-0020 rows, an old backup, a manual branch
@@ -775,11 +809,12 @@ async function allocateWarehouseStock(tx: Db, args: {
   orgId: string; branchId: string; variantId: string; qty: number
   warehouseId?: unknown; sellable?: boolean; store?: boolean
   allowNegative?: boolean; sku?: string; reserved?: boolean
+  actor?: WarehouseActor | null
 }): Promise<Array<{ warehouseId: string; warehouseName: string; qty: number }>> {
   const { orgId, branchId, variantId, qty } = args
   if (args.warehouseId != null && args.warehouseId !== '') {
     const wh = await resolveWarehouse(tx, orgId, branchId, args.warehouseId,
-      { sellable: args.sellable, store: args.store })
+      { sellable: args.sellable, store: args.store, actor: args.actor })
     try {
       await adjustWarehouseStock(tx, { branchId, warehouseId: wh.id, variantId,
         delta: -qty, allowNegative: args.allowNegative || wh.allow_negative,
@@ -792,13 +827,16 @@ async function allocateWarehouseStock(tx: Db, args: {
     return [{ warehouseId: wh.id, warehouseName: wh.name, qty }]
   }
   await reconcileLegacyBranchStock(tx, branchId, variantId)
+  const assigned = await assignedWarehouseIds(tx, args.actor)
   const warehouses = await tx.query(
     `SELECT w.* FROM warehouses w
      WHERE w.organization_id = $1 AND w.branch_id = $2 AND w.active
        ${args.sellable ? 'AND w.is_sellable' : ''} ${args.store ? 'AND w.include_in_store' : ''}
-     ORDER BY w.priority, w.created_at, w.id`, [orgId, branchId])
+       ${assigned ? 'AND w.id = ANY($3::uuid[])' : ''}
+     ORDER BY w.priority, w.created_at, w.id`,
+    assigned ? [orgId, branchId, [...assigned]] : [orgId, branchId])
   if (!warehouses.length) {
-    const wh = await branchWarehouse(tx, orgId, branchId)
+    const wh = await branchWarehouse(tx, orgId, branchId, { actor: args.actor })
     warehouses.push(wh)
   }
   // Lock every candidate row in priority order before deciding, so two
@@ -2186,9 +2224,28 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
   // same-origin; there is no cross-origin API client). Requests without an
   // Origin header (curl, platform cron, native shells) still pass — the
   // session cookie itself remains the credential.
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-    const origin = req.headers.get('origin')
-    if (origin) {
+  // Native Capacitor shell (bundled APK): exact-origin CORS with
+  // credentials so the APK talks to the SAME production database as the
+  // web app instead of a separate on-device database. No other
+  // cross-origin client is allowed.
+  const requestOrigin = req.headers.get('origin')
+  const nativeShell = isNativeShellOrigin(requestOrigin)
+  const corsHeaders: Record<string, string> = nativeShell ? {
+    'Access-Control-Allow-Origin': requestOrigin!,
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  } : {}
+  if (method === 'OPTIONS') {
+    return nativeShell
+      ? new Response(null, { status: 204, headers: corsHeaders })
+      : err('طلب من مصدر غير مسموح', 403)
+  }
+  if (!['GET', 'HEAD'].includes(method)) {
+    const origin = requestOrigin
+    if (origin && !nativeShell) {
       let originHost = ''
       try { originHost = new URL(origin).host } catch { /* malformed Origin */ }
       const forwardedHost = (req.headers.get('x-forwarded-host') || '').split(',')[0].trim()
@@ -3148,12 +3205,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const targetBranch = u.searchParams.get('branchId') || branchId
       if (!all && !targetBranch) return err('المستخدم غير مرتبط بفرع', 400)
       if (targetBranch && !isUuid(targetBranch)) fail('الفرع غير موجود في متجرك', 404)
+      const assignedWh = await assignedWarehouseIds(db, user)
       const rows = await db.query(
         `SELECT w.*, b.name AS branch_name, ${WAREHOUSE_STATS}
          FROM warehouses w JOIN branches b ON b.id = w.branch_id
          WHERE w.organization_id = $1 AND ($3 OR w.branch_id = $2)
+           AND ($4::uuid[] IS NULL OR w.id = ANY($4::uuid[]))
          ORDER BY b.code, w.priority, w.created_at, w.id`,
-        [orgId, targetBranch, all])
+        [orgId, targetBranch, all, assignedWh ? [...assignedWh] : null])
       const items = rows.map(warehouseJson)
       return json({ items, total: items.length,
         totals: isManager ? {
@@ -3209,6 +3268,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           'SELECT * FROM warehouses WHERE id = $1 AND organization_id = $2 FOR UPDATE',
           [warehouseMatch[1], orgId]))[0]
         if (!wh) fail('المخزن غير موجود في متجرك', 404)
+        await assertWarehouseAccess(tx, user, wh.id)
         if (method === 'DELETE') {
           const [refs] = await tx.query(
             `SELECT
@@ -3295,6 +3355,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          FROM warehouses w JOIN branches b ON b.id = w.branch_id
          WHERE w.id = $1 AND w.organization_id = $2`, [id, orgId]))[0]
       if (!row) fail('المخزن غير موجود في متجرك', 404)
+      await assertWarehouseAccess(db, user, row.id)
       return row
     }
     if (warehouseMatch && method === 'GET') {
@@ -3595,6 +3656,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          JOIN warehouses w ON w.id = st.warehouse_id
          WHERE st.id = $1 AND st.organization_id = $2`, [stocktakeMatch[1], orgId]))[0]
       if (!session) fail('جلسة الجرد غير موجودة', 404)
+      await assertWarehouseAccess(db, user, session.warehouse_id)
       const items = await db.query(
         `SELECT i.*, v.sku, v.barcode, v.size, v.color, pr.name AS product_name
          FROM warehouse_stocktake_items i
@@ -3617,6 +3679,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           'SELECT * FROM warehouse_stocktake_sessions WHERE id = $1 AND organization_id = $2 FOR UPDATE',
           [stocktakeMatch[1], orgId]))[0]
         if (!session) fail('جلسة الجرد غير موجودة', 404)
+        await assertWarehouseAccess(tx, user, session.warehouse_id)
         if (session.status !== 'draft') fail('جلسة الجرد مقفولة', 409)
         for (const raw of items) {
           const it = raw && typeof raw === 'object' ? raw : {}
@@ -3647,6 +3710,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           'SELECT * FROM warehouse_stocktake_sessions WHERE id = $1 AND organization_id = $2 FOR UPDATE',
           [stocktakeMatch[1], orgId]))[0]
         if (!session) fail('جلسة الجرد غير موجودة', 404)
+        await assertWarehouseAccess(tx, user, session.warehouse_id)
         if (session.status !== 'draft') fail('جلسة الجرد مقفولة', 409)
         if (stocktakeMatch[2] === 'cancel') {
           await tx.query(
@@ -3691,6 +3755,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     if (p === '/warehouses/alerts' && method === 'GET') {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const bad = needBranch(); if (bad) return bad
+      const assignedWh = await assignedWarehouseIds(db, user)
       const low = await db.query(
         `SELECT w.id AS warehouse_id, w.name AS warehouse_name, v.id AS variant_id,
            v.sku, v.size, v.color, pr.name AS product_name, wi.quantity,
@@ -3708,8 +3773,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          JOIN product_variants v ON v.id = wi.variant_id
          JOIN products pr ON pr.id = v.product_id
          WHERE w.organization_id = $1 AND w.branch_id = $2
+           AND ($3::uuid[] IS NULL OR w.id = ANY($3::uuid[]))
            AND wi.quantity <= COALESCE(wi.min_quantity, v.min_quantity)
-         ORDER BY wi.quantity, pr.name LIMIT 200`, [orgId, branchId])
+         ORDER BY wi.quantity, pr.name LIMIT 200`,
+        [orgId, branchId, assignedWh ? [...assignedWh] : null])
       const pending = await db.query(
         `SELECT t.id, t.status, t.created_at, fw.name AS from_warehouse_name,
            tw.name AS to_warehouse_name,
@@ -3719,17 +3786,21 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          LEFT JOIN warehouses tw ON tw.id = t.to_warehouse_id
          WHERE t.organization_id = $1 AND t.status IN ('draft','approved','shipped')
            AND (t.from_branch_id = $2 OR t.to_branch_id = $2)
-         ORDER BY t.created_at LIMIT 100`, [orgId, branchId])
+           AND ($3::uuid[] IS NULL OR t.from_warehouse_id = ANY($3::uuid[])
+                OR t.to_warehouse_id = ANY($3::uuid[]))
+         ORDER BY t.created_at LIMIT 100`,
+        [orgId, branchId, assignedWh ? [...assignedWh] : null])
       const stale = await db.query(
         `SELECT w.id, w.name,
            (SELECT MAX(completed_at) FROM warehouse_stocktake_sessions st
              WHERE st.warehouse_id = w.id AND st.status = 'completed') AS last_stocktake_at
          FROM warehouses w
          WHERE w.organization_id = $1 AND w.branch_id = $2 AND w.active
+           AND ($3::uuid[] IS NULL OR w.id = ANY($3::uuid[]))
            AND NOT EXISTS (SELECT 1 FROM warehouse_stocktake_sessions st
              WHERE st.warehouse_id = w.id AND st.status = 'completed'
                AND st.completed_at >= now() - interval '30 days')`,
-        [orgId, branchId])
+        [orgId, branchId, assignedWh ? [...assignedWh] : null])
       return json({
         lowStock: low.map((r: any) => ({ warehouseId: r.warehouse_id,
           warehouseName: r.warehouse_name, variantId: r.variant_id,
@@ -3750,6 +3821,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const from = fromRaw ? parseDateInput(fromRaw, null, 'تاريخ بداية الفترة')! : cairoDate()
       const to = toRaw ? parseDateInput(toRaw, null, 'تاريخ نهاية الفترة')! : cairoDate()
       if (from > to) fail('تاريخ بداية الفترة بعد تاريخ نهايتها — راجع الفترة')
+      const assignedWh = await assignedWarehouseIds(db, user)
       const rows = await db.query(
         `SELECT w.id, w.name, w.branch_id, w.is_sellable, w.include_in_store, w.active,
            COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
@@ -3779,8 +3851,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                AND (pu.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $3::date AND $4::date), 0) AS purchases
          FROM warehouses w
          WHERE w.organization_id = $1 AND w.branch_id = $2
+           AND ($5::uuid[] IS NULL OR w.id = ANY($5::uuid[]))
          ORDER BY w.priority, w.created_at`,
-        [orgId, branchId, from, to])
+        [orgId, branchId, from, to, assignedWh ? [...assignedWh] : null])
       const warehouses = rows.map((r: any) => ({ id: r.id, name: r.name,
         branchId: r.branch_id, isSellable: Boolean(r.is_sellable),
         includeInStore: Boolean(r.include_in_store), active: Boolean(r.active),
@@ -3895,7 +3968,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           'SELECT 1 FROM warehouses WHERE id = $1 AND organization_id = $2 AND branch_id = $3',
           [warehouseFilter, orgId, branchId])
         if (!wh.length) fail('المخزن غير موجود في هذا الفرع', 404)
+        await assertWarehouseAccess(db, user, warehouseFilter)
       }
+      // Restricted users (warehouse assignments) must not learn stock in
+      // warehouses they cannot access through aggregate quantities or the
+      // per-warehouse breakdown. Null = unrestricted/back-compat.
+      const assignedWh = await assignedWarehouseIds(db, user)
       const qLike = escapeLike(q)
       const qBarcode = canonicalBarcode(q)
       const [countRow] = await db.query(
@@ -3918,7 +3996,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                ELSE COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
                  JOIN warehouses w ON w.id = wi.warehouse_id
                  WHERE wi.variant_id = v.id AND w.branch_id = $1
-                   AND w.active AND w.is_sellable), 0) END)`
+                   AND w.active AND w.is_sellable
+                   AND ($10::uuid[] IS NULL OR w.id = ANY($10::uuid[]))), 0) END)`
         : `json_build_object(
              'id', v.id, 'sku', v.sku, 'barcode', v.barcode, 'size', v.size, 'color', v.color,
              'costPrice', v.cost_price, 'sellPrice', v.sell_price, 'minQuantity', v.min_quantity,
@@ -3926,15 +4005,25 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              'purchaseUnitFactor', v.purchase_unit_factor, 'saleUnit', v.sale_unit,
              'saleUnitFactor', v.sale_unit_factor, 'quarterDozenPrice', v.quarter_dozen_price,
              'halfDozenPrice', v.half_dozen_price, 'dozenPrice', v.dozen_price,
-             'quantity', CASE WHEN $9::uuid IS NULL THEN COALESCE(bi.quantity, 0)
-               ELSE COALESCE((SELECT wi.quantity FROM warehouse_inventory wi
-                 WHERE wi.warehouse_id = $9 AND wi.variant_id = v.id), 0) END,
-             'branchQuantity', COALESCE(bi.quantity, 0),
+             'quantity', CASE WHEN $9::uuid IS NOT NULL
+               THEN COALESCE((SELECT wi.quantity FROM warehouse_inventory wi
+                 WHERE wi.warehouse_id = $9 AND wi.variant_id = v.id), 0)
+               WHEN $10::uuid[] IS NULL THEN COALESCE(bi.quantity, 0)
+               ELSE COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+                 JOIN warehouses w ON w.id = wi.warehouse_id
+                 WHERE wi.variant_id = v.id AND w.branch_id = $1 AND w.active
+                   AND w.id = ANY($10::uuid[])), 0) END,
+             'branchQuantity', CASE WHEN $10::uuid[] IS NULL THEN COALESCE(bi.quantity, 0)
+               ELSE COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+                 JOIN warehouses w ON w.id = wi.warehouse_id
+                 WHERE wi.variant_id = v.id AND w.branch_id = $1 AND w.active
+                   AND w.id = ANY($10::uuid[])), 0) END,
              'warehouseStock', COALESCE((SELECT json_agg(json_build_object(
                  'warehouseId', w.id, 'warehouseName', w.name, 'quantity', wi.quantity,
                  'reserved', wi.reserved) ORDER BY w.priority, w.created_at)
                FROM warehouse_inventory wi JOIN warehouses w ON w.id = wi.warehouse_id
-               WHERE wi.variant_id = v.id AND w.branch_id = $1 AND w.active), '[]'::json))`
+               WHERE wi.variant_id = v.id AND w.branch_id = $1 AND w.active
+                 AND ($10::uuid[] IS NULL OR w.id = ANY($10::uuid[]))), '[]'::json))`
       const productCols = light
         ? 'pr.id, pr.name, pr.image, pr.category_id, pr.brand_id, pr.online_visible'
         : `pr.id, pr.name, pr.description, pr.category_id, pr.brand_id, pr.gender,
@@ -3959,7 +4048,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          ORDER BY pr.name, pr.id LIMIT $3 OFFSET $5`,
         [branchId, qBarcode, pageSize, orgId, cursor ? 0 : offset,
          cursor ? cursor[0] : null, cursor ? cursor[1] : null, qLike,
-         warehouseFilter || null],
+         warehouseFilter || null, assignedWh ? [...assignedWh] : null],
       )
       const items = rows.map((r: any) => ({
         id: r.id, name: r.name,
@@ -4046,7 +4135,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           ))[0]
           const qty = strictInt(v.quantity, 'الكمية الافتتاحية', { min: 0, fallback: 0 })
           const wh = await resolveWarehouse(tx, orgId, branchId!,
-            v.warehouseId ?? body.warehouseId)
+            v.warehouseId ?? body.warehouseId, { actor: user })
           await adjustWarehouseStock(tx, { branchId: branchId!, warehouseId: wh.id,
             variantId: variant.id, delta: qty })
           if (qty > 0) await stockMovement(tx, { orgId, branchId: branchId!,
@@ -4810,10 +4899,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           // source warehouse and deducts from that warehouse only. A
           // variant held in several warehouses splits by priority.
           const allocations = isDraft
-            ? [await resolveWarehouse(tx, orgId, branchId!, warehouseId, { sellable: true })
+            ? [await resolveWarehouse(tx, orgId, branchId!, warehouseId, { sellable: true, actor: user })
                 .then((wh) => ({ warehouseId: wh.id, warehouseName: wh.name, qty }))]
             : await allocateWarehouseStock(tx, { orgId, branchId: branchId!,
-                variantId, qty, warehouseId, sellable: true, sku: v.sku })
+                variantId, qty, warehouseId, sellable: true, sku: v.sku, actor: user })
           const shares = splitLineTotal(lineTotal, allocations, qty)
           allocations.forEach((a, idx) => lines.push({
             variantId, qty: a.qty, factor, unit, unitPrice,
@@ -5086,7 +5175,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         for (const l of lines) {
           // Each purchase line lands in its own warehouse, which carries
           // that line's cost in its capital.
-          const wh = await resolveWarehouse(tx, orgId, branchId!, l.warehouseId)
+          const wh = await resolveWarehouse(tx, orgId, branchId!, l.warehouseId, { actor: user })
           l.warehouseId = wh.id; l.warehouseName = wh.name
           await tx.query(
             `INSERT INTO purchase_items(purchase_id, variant_id, warehouse_id, quantity, unit_cost, gross_unit_cost, discount_amount, total, entered_quantity, unit, unit_factor)
@@ -5171,6 +5260,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           for (const it of items) if (it && typeof it === 'object' && isUuid(it.saleItemId)
               && (typeof it.quantity === 'number' || typeof it.quantity === 'string'))
             requestedPre[it.saleItemId] = (requestedPre[it.saleItemId] || 0) + Math.trunc(Number(it.quantity) || 0)
+          const [prePriorTotal] = await db.query(
+            `SELECT COALESCE(SUM(total),0) AS t FROM sale_returns
+             WHERE sale_id = $1 AND status = 'completed'`, [preSale.id])
           let preTotal = 0
           try {
             preTotal = priceSaleReturn({
@@ -5186,7 +5278,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               requested: requestedPre,
             }).total
           } catch { preTotal = 0 /* the tx re-prices and reports the real error */ }
-          if (preTotal > 200) {
+          // Cumulative, not per-request: splitting one big return into
+          // <=200 slices must not bypass manager approval.
+          if (money(Number(prePriorTotal?.t || 0) + preTotal) > 200) {
             const mgr = body.managerUsername
               ? (await db.query('SELECT id, pin_hash, role, organization_id FROM users WHERE username = $1 AND organization_id = $2 AND active AND NOT must_change_password AND NOT must_change_pin',
                   [String(body.managerUsername).trim().toLowerCase(), orgId]))[0]
@@ -5297,7 +5391,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         if (priced.total > 0 && body.refundMethod && body.refundMethod !== refundMethod)
           fail(`طريقة الرد تتحدد من طريقة دفع الفاتورة الأصلية (${refundMethod}) ولا يمكن تغييرها`, 403)
         const cashPortion = portions.find(portion => portion.method === 'cash')?.amount || 0
-        if (!isManager && priced.total > 200 && !returnManagerApproved)
+        if (!isManager && money(Number(prevReturns.t) + priced.total) > 200
+            && !returnManagerApproved)
           fail('مرتجع أكبر من 200 يحتاج موافقة المدير', 403)
         const session = cashPortion > 0
           ? (await tx.query(
@@ -5313,13 +5408,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              total, reason, refund_method, idempotency_key, manager_approved)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
           [orgId, branchId, returnNo, sale.id, sale.customer_id, user.id, session?.id || null,
-           priced.total, body.reason || null, refundMethod, idempotencyKey, !isManager && priced.total > 200],
+           priced.total, body.reason || null, refundMethod, idempotencyKey, returnManagerApproved],
         ))[0]
         for (const line of priced.lines) {
           const item = saleItems.find((row: any) => row.id === line.id)
           // The return goes back to the warehouse the piece was sold from.
           const whId = item.warehouse_id
-            || (await branchWarehouse(tx, orgId, branchId!)).id
+            || (await branchWarehouse(tx, orgId, branchId!, { actor: user })).id
+          await assertWarehouseAccess(tx, user, whId)
           await tx.query(
             `INSERT INTO sale_return_items(sale_return_id, sale_item_id, variant_id, warehouse_id, quantity, unit_price, total)
              VALUES ($1,$2,$3,$4,$5,$6,$7)`,
@@ -5539,7 +5635,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               amount, confirmOverdraft: body.confirmOverdraft })
           : { available: 0, overdraft: 0 }
         const expenseWarehouse = body.warehouseId
-          ? await resolveWarehouse(tx, orgId, branchId!, body.warehouseId) : null
+          ? await resolveWarehouse(tx, orgId, branchId!, body.warehouseId, { actor: user }) : null
         const rows = await tx.query(
           `INSERT INTO expenses(organization_id, branch_id, warehouse_id, category, amount, note, user_id, register_session_id, legacy_date, expense_type, period_month, payment_method, created_at, idempotency_key)
            VALUES ($1,$2,$13,$3,$4,$5,$6,$7,$8,$9,$10,$11,($8::text::date + time '12:00') AT TIME ZONE 'Africa/Cairo',$12)
@@ -6227,7 +6323,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           const owned = await tx.query(
             'SELECT cost_price FROM product_variants WHERE id = $1 AND organization_id = $2', [it.variantId, orgId])
           if (!owned.length) fail('صنف غير موجود في متجرك', 404)
-          const wh = await resolveWarehouse(tx, orgId, branchId!, it.warehouseId)
+          const wh = await resolveWarehouse(tx, orgId, branchId!, it.warehouseId, { actor: user })
           const hasDelta = it.quantityChange !== undefined && it.quantityChange !== null
           const delta = hasDelta ? strictInt(it.quantityChange, 'تغيّر الكمية') : 0
           const cur = (await tx.query(
@@ -6477,7 +6573,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
                 [orgId,productMatch[1],sku,...common]))[0]
               const qty=strictInt(v.quantity,'الكمية الافتتاحية',{min:0,fallback:0})
-              const wh=await resolveWarehouse(tx,orgId,branchId!,v.warehouseId ?? body.warehouseId)
+              const wh=await resolveWarehouse(tx,orgId,branchId!,v.warehouseId ?? body.warehouseId,{actor:user})
               await adjustWarehouseStock(tx,{branchId:branchId!,warehouseId:wh.id,variantId:variant.id,delta:qty})
               if (qty>0) await stockMovement(tx,{orgId,branchId:branchId!,warehouseId:wh.id,
                 variantId:variant.id,type:'OPENING_STOCK',quantity:qty,
@@ -6518,7 +6614,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         const voidCostByVariant = new Map<string, { qty: number, value: number }>()
         for (const i of its) {
           const whId = i.warehouse_id
-            || (await branchWarehouse(tx, orgId, pu.branch_id)).id
+            || (await branchWarehouse(tx, orgId, pu.branch_id, { actor: user })).id
+          await assertWarehouseAccess(tx, user, whId)
           try {
             await adjustWarehouseStock(tx, { branchId: pu.branch_id, warehouseId: whId,
               variantId: i.variant_id, delta: -Number(i.quantity) })
@@ -6763,7 +6860,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         // Deduct from the warehouse each purchase line landed in.
         for (const l of lines) {
           l.warehouseId = l.item.warehouse_id
-            || (await branchWarehouse(tx, orgId, pu.branch_id)).id
+            || (await branchWarehouse(tx, orgId, pu.branch_id, { actor: user })).id
+          await assertWarehouseAccess(tx, user, l.warehouseId)
           try {
             await adjustWarehouseStock(tx, { branchId: pu.branch_id,
               warehouseId: l.warehouseId, variantId: l.item.variant_id, delta: -l.qty })
@@ -6854,7 +6952,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             const its = await tx.query('SELECT * FROM sale_items WHERE sale_id=$1', [sale.id])
             for (const i of its) {
               const whId = i.warehouse_id
-                || (await branchWarehouse(tx, orgId, sale.branch_id)).id
+                || (await branchWarehouse(tx, orgId, sale.branch_id, { actor: user })).id
+              await assertWarehouseAccess(tx, user, whId)
               await adjustWarehouseStock(tx, { branchId: sale.branch_id,
                 warehouseId: whId, variantId: i.variant_id, delta: Number(i.quantity) })
               await stockMovement(tx, { orgId, branchId: sale.branch_id,
@@ -6999,7 +7098,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           // reverse old effects
           for (const i of oldItems) {
             const whId = i.warehouse_id
-              || (await branchWarehouse(tx, orgId, sale.branch_id)).id
+              || (await branchWarehouse(tx, orgId, sale.branch_id, { actor: user })).id
+            await assertWarehouseAccess(tx, user, whId)
             await adjustWarehouseStock(tx, { branchId: sale.branch_id, warehouseId: whId,
               variantId: i.variant_id, delta: Number(i.quantity) })
             await stockMovement(tx, { orgId, branchId: sale.branch_id, warehouseId: whId,
@@ -7059,7 +7159,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           for (const l of lines) {
             const allocations = await allocateWarehouseStock(tx, { orgId,
               branchId: sale.branch_id, variantId: l.variantId, qty: l.qty,
-              warehouseId: l.warehouseId, sellable: true })
+              warehouseId: l.warehouseId, sellable: true, actor: user })
             const shares = splitLineTotal(l.total, allocations, l.qty)
             for (let idx = 0; idx < allocations.length; idx++) {
               const a = allocations[idx]
@@ -7782,11 +7882,17 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     if (p === '/products/export' && method === 'GET') {
       if (!isManager) fail('صلاحية غير كافية', 403)
       const bad = needBranch(); if (bad) return bad
+      const assignedWh = await assignedWarehouseIds(db, user)
       const rows=await db.query(
         `SELECT pr.name AS "اسم المنتج", c.name AS "التصنيف", COALESCE(b.name,'') AS "الماركة",
            v.sku AS "SKU", COALESCE(v.barcode,'') AS "الباركود", COALESCE(v.size,'') AS "المقاس",
            COALESCE(v.color,'') AS "اللون", COALESCE(v.material,pr.material,'') AS "الخامة",
-           v.cost_price AS "سعر التكلفة", v.sell_price AS "سعر البيع", COALESCE(bi.quantity,0) AS "الكمية",
+           v.cost_price AS "سعر التكلفة", v.sell_price AS "سعر البيع",
+           CASE WHEN $3::uuid[] IS NULL THEN COALESCE(bi.quantity,0)
+             ELSE COALESCE((SELECT SUM(wi.quantity) FROM warehouse_inventory wi
+               JOIN warehouses w ON w.id = wi.warehouse_id
+               WHERE wi.variant_id = v.id AND w.branch_id = $1 AND w.active
+                 AND w.id = ANY($3::uuid[])),0) END AS "الكمية",
            v.min_quantity AS "حد التنبيه", COALESCE(v.reorder_qty,10) AS "إعادة الطلب",
            v.base_unit AS "الوحدة الأساسية", v.purchase_unit AS "وحدة الشراء", v.purchase_unit_factor AS "معامل الشراء",
            v.sale_unit AS "وحدة البيع", v.sale_unit_factor AS "معامل البيع",
@@ -7796,7 +7902,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          FROM product_variants v JOIN products pr ON pr.id=v.product_id JOIN categories c ON c.id=pr.category_id
          LEFT JOIN brands b ON b.id=pr.brand_id LEFT JOIN branch_inventory bi ON bi.variant_id=v.id AND bi.branch_id=$1
          WHERE pr.organization_id=$2
-         ORDER BY pr.name,v.sku`,[branchId,orgId])
+         ORDER BY pr.name,v.sku`,[branchId,orgId,assignedWh ? [...assignedWh] : null])
       return json({ items:rows,total:rows.length })
     }
     if (p === '/products/import' && method === 'POST') {
@@ -7813,7 +7919,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         const importErrors: Array<{ row: number; sku: string; error: string }> = []
         // Imported quantities land in one named warehouse; with several
         // warehouses the target must be explicit, never guessed.
-        const importWarehouse = await resolveWarehouse(tx, orgId, branchId!, body.warehouseId)
+        const importWarehouse = await resolveWarehouse(tx, orgId, branchId!, body.warehouseId, { actor: user })
         if (!body.warehouseId) {
           const whCount = await tx.query(
             'SELECT COUNT(*)::int AS n FROM warehouses WHERE organization_id=$1 AND branch_id=$2 AND active',
@@ -8597,12 +8703,18 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               fail('المخزن لا يتبع الفرع المختار', 409)
             return row
           }
-          return branchWarehouse(tx, orgId, bid!)
+          return branchWarehouse(tx, orgId, bid!, { actor: user })
         }
         const fromWh = await loadWarehouse(fromWarehouseId, fromBranchId)
         const toWh = await loadWarehouse(toWarehouseId, toBranchId)
         fromBranchId = fromWh.branch_id; toBranchId = toWh.branch_id
         if (fromWh.id === toWh.id) fail('اختر مخزنين مختلفين للتحويل')
+        if (requestedStatus === 'completed') {
+          await assertWarehouseAccess(tx, user, fromWh.id)
+          await assertWarehouseAccess(tx, user, toWh.id)
+        } else {
+          await assertAnyWarehouseAccess(tx, user, [fromWh.id, toWh.id])
+        }
         for (const bid of [fromBranchId, toBranchId]) {
           const branch = (await tx.query(
             'SELECT id, active FROM branches WHERE id = $1 AND organization_id = $2', [bid, orgId]))[0]
@@ -8721,6 +8833,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           || (await branchWarehouse(tx, orgId, transfer.from_branch_id)).id
         const toWhId = transfer.to_warehouse_id
           || (await branchWarehouse(tx, orgId, transfer.to_branch_id)).id
+        if (action === 'ship' || (action === 'cancel' && transfer.status === 'shipped'))
+          await assertWarehouseAccess(tx, user, fromWhId)
+        else if (action === 'receive') {
+          await assertWarehouseAccess(tx, user, toWhId)
+          if (transfer.status !== 'shipped')
+            await assertWarehouseAccess(tx, user, fromWhId)
+        } else await assertAnyWarehouseAccess(tx, user, [fromWhId, toWhId])
         const moveOut = async () => {
           for (const i of items) {
             try {
@@ -8811,6 +8930,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     }
     if (p === '/stock-transfers' && method === 'GET') {
       if (!isManager) fail('صلاحية غير كافية', 403)
+      const assignedWh = await assignedWarehouseIds(db, user)
       const rows = await db.query(
         `SELECT t.*, fb.code AS from_code, fb.name AS from_name, tb.code AS to_code, tb.name AS to_name,
            fw.name AS from_warehouse_name, tw.name AS to_warehouse_name,
@@ -8821,7 +8941,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          JOIN branches tb ON tb.id = t.to_branch_id
          LEFT JOIN warehouses fw ON fw.id = t.from_warehouse_id
          LEFT JOIN warehouses tw ON tw.id = t.to_warehouse_id
-         WHERE t.organization_id = $1 ORDER BY t.created_at DESC LIMIT 100`, [orgId])
+         WHERE t.organization_id = $1
+           AND ($2::uuid[] IS NULL OR t.from_warehouse_id = ANY($2::uuid[])
+                OR t.to_warehouse_id = ANY($2::uuid[]))
+         ORDER BY t.created_at DESC LIMIT 100`,
+        [orgId, assignedWh ? [...assignedWh] : null])
       return json({ items: rows.map((r: any) => ({ ...aliasRow(r), itemsCount: r.items_count, totalQuantity: r.total_quantity,
           fromWarehouseName: r.from_warehouse_name, toWarehouseName: r.to_warehouse_name })),
         total: rows.length })
@@ -8832,6 +8956,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const transfer = (await db.query(
         'SELECT * FROM stock_transfers WHERE id = $1 AND organization_id = $2', [transferMatch[1], orgId]))[0]
       if (!transfer) fail('التحويل غير موجود', 404)
+      await assertAnyWarehouseAccess(db, user,
+        [transfer.from_warehouse_id, transfer.to_warehouse_id])
       const items = await db.query(
         `SELECT i.*, v.sku, v.size, v.color, pr.name AS product_name
          FROM stock_transfer_items i JOIN product_variants v ON v.id = i.variant_id
@@ -9464,15 +9590,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             // when a manager syncs), rung up inside that shift's window.
             // No shift at all = no sale, cash or otherwise.
             const shopTax = await taxSettings(tx, orgId)
-            // Honor the VAT terms the sale was rung up with offline (the
-            // customer already paid that total); legacy entries without
-            // tax fields fall back to current shop settings.
-            const payloadTaxRate = Number(saleIn.taxRate)
-            const hasPayloadTax = saleIn.taxRate != null && Number.isFinite(payloadTaxRate)
-            const taxRate = hasPayloadTax
-              ? Math.max(0, Math.min(100, payloadTaxRate))
-              : shopTax.enabled ? shopTax.rate : 0
-            const taxInclusive = hasPayloadTax ? saleIn.taxInclusive === true : shopTax.inclusive
+            // Tax terms come from shop settings on the server ONLY.
+            // A device-supplied taxRate/taxInclusive is never trusted:
+            // a tampered queue could otherwise invent or erase VAT.
+            const taxRate = shopTax.enabled ? shopTax.rate : 0
+            const taxInclusive = shopTax.inclusive
             const { taxAmount, total } = computeTax(money(subtotal - discount), taxRate, taxInclusive)
             // Legacy queue entries carry no paid/payments: they were full
             // payment by the single method. New entries carry allocations
@@ -9531,7 +9653,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               try {
                 allocations = await allocateWarehouseStock(tx, { orgId,
                   branchId: targetBranchId, variantId: l.variantId, qty: l.qty,
-                  sellable: true, allowNegative, sku: l.sku })
+                  sellable: true, allowNegative, sku: l.sku, actor: user })
               } catch (e: any) {
                 if (e instanceof HttpError && e.status === 409)
                   throw new HttpError('تعارض مخزون أثناء المزامنة', 409, {
@@ -9636,7 +9758,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
 // transparently; clients that don't ask get identity, unchanged.
 export async function handleRequest(db: Db, req: Request): Promise<Response> {
   const method = req.method.toUpperCase()
-  const res = await handleRequestInner(db, req)
+  let res = await handleRequestInner(db, req)
+  const origin = req.headers.get('origin')
+  if (isNativeShellOrigin(origin)) {
+    const headers = new Headers(res.headers)
+    headers.set('Access-Control-Allow-Origin', origin!)
+    headers.set('Access-Control-Allow-Credentials', 'true')
+    headers.set('Vary', 'Origin')
+    res = new Response(res.body, { status: res.status, headers })
+  }
   const pathname0 = new URL(req.url).pathname
   if (res.status < 400 && (!['GET', 'HEAD', 'OPTIONS'].includes(method)
       || pathname0.includes('/cron/') || pathname0.endsWith('/drive/callback')))
@@ -9660,7 +9790,7 @@ export async function handleRequest(db: Db, req: Request): Promise<Response> {
   const acceptsGzip = /\bgzip\b/.test(req.headers.get('accept-encoding') || '')
   if (acceptsGzip && text.length > 4096) {
     headers.set('Content-Encoding', 'gzip')
-    headers.set('Vary', 'Accept-Encoding')
+    headers.set('Vary', isNativeShellOrigin(req.headers.get('origin')) ? 'Origin, Accept-Encoding' : 'Accept-Encoding')
     return new Response(gzipSync(text, { level: 6 }), { status: res.status, headers })
   }
   return new Response(text, { status: res.status, headers })

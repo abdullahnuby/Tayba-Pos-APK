@@ -1,4 +1,5 @@
 'use client'
+import { apiUrl } from '../../lib/api-base'
 
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -377,7 +378,7 @@ export function BackupRestorePanel({ role }: { role: string }) {
                 <div key={snap.id} className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 px-3 py-2 text-xs">
                   <span className="font-bold">{new Date(snap.createdAt).toLocaleString('ar-EG')}</span>
                   <span className="text-muted-foreground">{snap.rowCount} صف · {(snap.sizeBytes / 1024).toFixed(0)} KB</span>
-                  <a className="ms-auto font-black text-primary underline" href={`/api/backups/safety-snapshots/${snap.id}/download`}>
+                  <a className="ms-auto font-black text-primary underline" href={apiUrl(`/api/backups/safety-snapshots/${snap.id}/download`)}>
                     تنزيل نسخة الأمان
                   </a>
                 </div>

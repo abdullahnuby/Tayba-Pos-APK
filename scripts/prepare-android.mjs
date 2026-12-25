@@ -5,7 +5,8 @@ import { resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '..')
 const run = (cmd, args) => {
   console.log(`\\n> ${cmd} ${args.join(' ')}`)
-  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
+  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32',
+    env: { ...process.env, VITE_API_MODE: 'server', VITE_API_BASE_URL: 'https://kayan-pos.vercel.app' } })
 }
 
 if (!existsSync(resolve(root, 'node_modules'))) {

@@ -13,6 +13,7 @@ const run = (cmd, args) => {
     cwd: root,
     stdio: 'inherit',
     shell: process.platform === 'win32',
+    env: { ...process.env, VITE_API_MODE: 'server', VITE_API_BASE_URL: 'https://kayan-pos.vercel.app' },
   })
 }
 
@@ -66,6 +67,9 @@ if (releaseBlock.test(gradle)) {
 
 writeFileSync(appGradle, gradle, 'utf8')
 
+// Build the web shell in server mode so the APK shares the production
+// database with the web app (see src/lib/api-base.ts).
+run('npm', ['run', 'build'])
 // Always regenerate Android launcher icons from resources/icon.png before packaging.
 run('npx', ['capacitor-assets', 'generate', '--android'])
 run('npx', ['cap', 'sync', 'android'])
