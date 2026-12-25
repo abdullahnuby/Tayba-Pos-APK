@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Bot, Send, AlertTriangle, MessageCircle, ShoppingCart, Package,
-  Users, Wallet, Store, CheckCircle2,
+  Users, Wallet, Store, CheckCircle2, Mic, Volume2, VolumeX, Trash2, Copy,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatEGP } from '@/lib/format'
@@ -24,6 +24,11 @@ const QUICK = [
   'مين عليه دين؟',
   'مين سأل والصنف وصل؟',
   'طلبات المتجر المنتظرة؟',
+  'كسبنا كام آخر 30 يوم؟',
+  'مصروفات النهارده كام؟',
+  'إيه أكتر صنف بيتباع آخر 30 يوم؟',
+  'الكاش والفيزا كام النهارده؟',
+  'مرتجعات آخر 7 أيام؟',
 ]
 
 interface ChatTurn {
@@ -65,7 +70,17 @@ export function OpsAgentSection() {
   const qc = useQueryClient()
   const setSection = useAppStore((s) => s.setSection)
   const [question, setQuestion] = useState('')
-  const [chat, setChat] = useState<ChatTurn[]>([])
+  const [chat, setChat] = useState<ChatTurn[]>(() => {
+    try { return JSON.parse(localStorage.getItem('kayan-ops-chat') || '[]') } catch { return [] }
+  })
+  const [speakAnswers, setSpeakAnswers] = useState(() =>
+    localStorage.getItem('kayan-ops-speak') === '1')
+  const [listening, setListening] = useState(false)
+  const recognitionRef = useRef<any>(null)
+  useEffect(() => {
+    try { localStorage.setItem('kayan-ops-chat', JSON.stringify(chat.slice(-30))) } catch { /* ignore */ }
+  }, [chat])
+  useEffect(() => () => { try { recognitionRef.current?.stop() } catch { /* ignore */ } }, [])
 
   const overview = useQuery<any>({
     queryKey: ['ops-agent-overview'],
@@ -81,6 +96,10 @@ export function OpsAgentSection() {
     onSuccess: (j: any, q: string) => {
       setChat((c) => [...c, { question: q, answer: j.answer, rows: j.rows || [], source: j.source }])
       setQuestion('')
+      if (speakAnswers && 'speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(String(j.answer || ''))
+        u.lang = 'ar-EG'; speechSynthesis.cancel(); speechSynthesis.speak(u)
+      }
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -93,6 +112,23 @@ export function OpsAgentSection() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['ops-agent-overview'] }),
   })
 
+  const reorderDraft = useMutation({
+    mutationFn: (group: any) => fetchJson('/api/intelligence/reorder-draft', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        supplierId: group.supplierId,
+        idempotencyKey: `ops-${group.supplierId}-${new Date().toISOString().slice(0, 10)}`,
+        items: group.items.map((x: any) => ({
+          variantId: x.variantId, quantity: (x.suggestedDozens || 1) * 12,
+        })),
+      }),
+    }),
+    onSuccess: (j: any) => toast.success(j.duplicate
+      ? 'مسودة النهارده للمورد ده موجودة أصلًا في المشتريات'
+      : 'اتعملت مسودة شراء في المشتريات — راجعها قبل الاعتماد'),
+    onError: (e: Error) => toast.error(e.message),
+  })
+
   const sendWhatsApp = (x: any) => {
     if (!x.whatsapp) return
     window.open(x.whatsapp, '_blank', 'noopener')
@@ -100,15 +136,48 @@ export function OpsAgentSection() {
     toast.success('اتفتح واتساب بالرسالة جاهزة — الإرسال بدوستك، واتسجلت المتابعة')
   }
 
-  const waButton = (x: any) => x.contactedAt ? (
-    <Badge variant="secondary" className="gap-1 text-[10px]">
-      <CheckCircle2 className="size-3" /> اتبعتت قريب
-    </Badge>
-  ) : (
-    <Button size="sm" className="h-8 shrink-0 gap-1 rounded-lg px-2 text-[11px] font-black"
-      onClick={() => sendWhatsApp(x)} disabled={!x.whatsapp}>
-      <MessageCircle className="size-3.5" /> واتساب
-    </Button>
+  const voiceAsk = () => {
+    const Recognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    if (!Recognition) { toast.error('المتصفح ده مش بيدعم الإدخال الصوتي — جرّب كروم'); return }
+    const rec = new Recognition()
+    recognitionRef.current = rec
+    rec.lang = 'ar-EG'; rec.interimResults = false
+    rec.onresult = (e: any) => {
+      const text = String(e.results?.[0]?.[0]?.transcript || '').trim()
+      if (text) ask.mutate(text)
+    }
+    rec.onerror = () => { setListening(false); toast.error('ما سمعتش السؤال — جرّب تاني واسمح بالمايك') }
+    rec.onend = () => setListening(false)
+    setListening(true)
+    try { rec.start() } catch { setListening(false) }
+  }
+
+  const copyMessage = async (x: any) => {
+    const text = x.message || ''
+    if (!text) return
+    try { await navigator.clipboard.writeText(text); toast.success('الرسالة اتنسخت') }
+    catch { toast.error('النسخ مش متاح في المتصفح ده') }
+  }
+
+  const waButton = (x: any) => (
+    <span className="flex shrink-0 items-center gap-1">
+      {x.message && (
+        <Button size="sm" variant="secondary" aria-label="نسخ الرسالة"
+          className="h-8 rounded-lg px-2" onClick={() => copyMessage(x)}>
+          <Copy className="size-3.5" />
+        </Button>
+      )}
+      {x.contactedAt ? (
+        <Badge variant="secondary" className="gap-1 text-[10px]">
+          <CheckCircle2 className="size-3" /> اتبعتت قريب
+        </Badge>
+      ) : (
+        <Button size="sm" className="h-8 gap-1 rounded-lg px-2 text-[11px] font-black"
+          onClick={() => sendWhatsApp(x)} disabled={!x.whatsapp}>
+          <MessageCircle className="size-3.5" /> واتساب
+        </Button>
+      )}
+    </span>
   )
 
   const d = overview.data
@@ -160,6 +229,31 @@ export function OpsAgentSection() {
                   <p className="break-words text-[11px] leading-4 text-muted-foreground">رسائل جاهزة بموافقتك</p>
                 </div>
               </div>
+              {d.today && (
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="min-w-0 rounded-xl bg-secondary/60 p-2.5 sm:p-3">
+                    <p className="break-words text-[11px] font-bold text-muted-foreground">مقارنة بامبارح</p>
+                    <p className="break-words text-base font-black leading-tight sm:text-lg">
+                      {d.today.comparisonPct === null ? '—' : `${d.today.comparisonPct > 0 ? '+' : ''}${d.today.comparisonPct}%`}
+                    </p>
+                  </div>
+                  <div className="min-w-0 rounded-xl bg-secondary/60 p-2.5 sm:p-3">
+                    <p className="break-words text-[11px] font-bold text-muted-foreground">تحصيل النهارده</p>
+                    <p className="break-words text-sm font-black leading-tight">كاش {formatEGP(d.today.cash)}</p>
+                    <p className="break-words text-[11px] text-muted-foreground">فيزا {formatEGP(d.today.card)}</p>
+                  </div>
+                  <div className="min-w-0 rounded-xl bg-secondary/60 p-2.5 sm:p-3">
+                    <p className="break-words text-[11px] font-bold text-muted-foreground">مصروفات النهارده</p>
+                    <p className="break-words text-base font-black leading-tight sm:text-lg">{formatEGP(d.today.expenses)} جنيه</p>
+                  </div>
+                  <div className="min-w-0 rounded-xl bg-secondary/60 p-2.5 sm:p-3">
+                    <p className="break-words text-[11px] font-bold text-muted-foreground">أكتر صنف النهارده</p>
+                    <p className="break-words text-sm font-black leading-tight">
+                      {d.today.topProduct ? `${d.today.topProduct.name} (${d.today.topProduct.qty})` : 'لسه مفيش بيع'}
+                    </p>
+                  </div>
+                </div>
+              )}
               {d.alerts.length > 0 && (
                 <div className="mt-3 space-y-2">
                   {d.alerts.map((a: any, i: number) => (
@@ -184,7 +278,22 @@ export function OpsAgentSection() {
 
       <Card className="min-w-0 max-w-full overflow-hidden">
         <CardContent className="min-w-0 p-3 sm:p-5">
-          <h3 className="mb-2 text-sm font-black">اسأل بالمصري</h3>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-black">اسأل بالمصري</h3>
+            <span className="ms-auto flex gap-1">
+              <Button size="sm" variant="secondary" className="h-8 gap-1 rounded-lg px-2 text-[11px] font-black"
+                onClick={() => { const v = !speakAnswers; setSpeakAnswers(v); localStorage.setItem('kayan-ops-speak', v ? '1' : '0') }}>
+                {speakAnswers ? <Volume2 className="size-3.5" /> : <VolumeX className="size-3.5" />}
+                {speakAnswers ? 'الرد صوت: شغال' : 'الرد صوت: مقفول'}
+              </Button>
+              {chat.length > 0 && (
+                <Button size="sm" variant="secondary" className="h-8 gap-1 rounded-lg px-2 text-[11px] font-black"
+                  onClick={() => setChat([])}>
+                  <Trash2 className="size-3.5" /> امسح المحادثة
+                </Button>
+              )}
+            </span>
+          </div>
           <div className="mb-3 flex flex-wrap gap-1.5">
             {QUICK.map((q) => (
               <button key={q} type="button" disabled={ask.isPending}
@@ -228,6 +337,11 @@ export function OpsAgentSection() {
             <input value={question} onChange={(e) => setQuestion(e.target.value)}
               placeholder="مثال: دخل كام دستة من البراه وبالتواريخ؟"
               className="h-11 min-w-0 flex-1 rounded-xl border bg-white px-3 text-sm font-bold" />
+            <Button type="button" variant="secondary" aria-label="اسأل بصوتك"
+              className="h-11 shrink-0 gap-1 rounded-xl px-3 font-black"
+              onClick={voiceAsk} disabled={ask.isPending || listening}>
+              <Mic className="size-4" /> {listening ? 'بسمعك…' : 'صوت'}
+            </Button>
             <Button type="submit" className="h-11 shrink-0 gap-1 rounded-xl px-4 font-black"
               disabled={ask.isPending || !question.trim()}>
               <Send className="size-4" /> اسأل
@@ -310,6 +424,23 @@ export function OpsAgentSection() {
               المقترح محسوب من معدل البيع والمخزون الحالي — راجعه قبل ما تطلب،
               والواقف مش داخل القائمة.
             </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {Object.values(d.reorder.reduce((acc: any, x: any) => {
+                if (!x.supplierId) return acc
+                acc[x.supplierId] = acc[x.supplierId]
+                  || { supplierId: x.supplierId, supplierName: x.supplierName || 'مورد', items: [] }
+                acc[x.supplierId].items.push(x)
+                return acc
+              }, {})).map((g: any) => (
+                <Button key={g.supplierId} size="sm" variant="secondary"
+                  className="h-9 gap-1 rounded-lg px-3 text-[11px] font-black"
+                  disabled={reorderDraft.isPending}
+                  onClick={() => reorderDraft.mutate(g)}>
+                  <ShoppingCart className="size-3.5" />
+                  مسودة شراء: {g.supplierName} ({g.items.length} صنف)
+                </Button>
+              ))}
+            </div>
           </CardContent>
         </Card>
       )}

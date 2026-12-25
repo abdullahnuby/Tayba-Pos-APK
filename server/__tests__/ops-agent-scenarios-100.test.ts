@@ -93,8 +93,8 @@ const scenarios: Scenario[] = [
     expect(translateOpsQuestion('مبيعات الشهر').days).toBe(30)
     await askTool('مبيعات الشهر كام؟', 'sales_summary')
   }],
-  ['S015', 'مصروف مفاجئ: سؤال غير معروف يوضح لا يخمن', async () => {
-    const r = await s.ask('المصروفات النهارده كام؟')
+  ['S015', 'سؤال غير معروف يوضح لا يخمن', async () => {
+    const r = await s.ask('الجو عامل إيه بره النهارده؟')
     expect(r.status).toBe(200)
     expect(r.data.confidence).toBeLessThan(0.5)
   }],

@@ -2437,6 +2437,33 @@ async function opsOverview(db: Db, orgId: string, branchId: string, stagnantDays
     `SELECT COALESCE(SUM(balance) FILTER(WHERE balance>0),0) supplier_dues,
             COUNT(*) FILTER(WHERE balance>0)::int suppliers
      FROM suppliers WHERE organization_id=$1`, [orgId])
+  const todayExtra = (await db.query(
+    `SELECT
+       (SELECT COALESCE(SUM(amount),0) FROM expenses WHERE branch_id=$1
+          AND (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date) expenses_today,
+       (SELECT COALESCE(SUM(sp.amount),0) FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+          WHERE s.branch_id=$1 AND s.status='completed' AND sp.method='cash'
+          AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date) cash_today,
+       (SELECT COALESCE(SUM(sp.amount),0) FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+          WHERE s.branch_id=$1 AND s.status='completed' AND sp.method='card'
+          AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date) card_today`, [branchId]))[0]
+  const topToday = (await db.query(
+    `SELECT pr.name,SUM(si.quantity)::int qty FROM sale_items si
+     JOIN sales s ON s.id=si.sale_id JOIN product_variants v ON v.id=si.variant_id
+     JOIN products pr ON pr.id=v.product_id
+     WHERE s.branch_id=$1 AND s.status='completed'
+       AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date
+     GROUP BY pr.id,pr.name ORDER BY qty DESC LIMIT 1`, [branchId]))[0]
+  // Error review (layer 1): sales below cost and unusually large discounts
+  // in the last 7 Cairo days are flagged for the owner, never auto-fixed.
+  const anomalies = (await db.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM sale_items si JOIN sales s ON s.id=si.sale_id
+          WHERE s.branch_id=$1 AND s.status='completed' AND si.unit_cost>0 AND si.unit_price<si.unit_cost
+          AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date-7) below_cost,
+       (SELECT COUNT(*)::int FROM sales
+          WHERE branch_id=$1 AND status='completed' AND subtotal>0 AND discount>subtotal*0.25
+          AND (created_at AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date-7) big_discount`, [branchId]))[0]
   const followups = await opsFollowups(db, orgId, branchId, branchName)
   const alerts: any[] = []
   if (followups.storeOrders.length)
@@ -2457,6 +2484,12 @@ async function opsOverview(db: Db, orgId: string, branchId: string, stagnantDays
     alerts.push({ level: 'high', title: `${negative.length} صنف مخزونه بالسالب`,
       detail: negative.slice(0, 3).map((x) => `${x.name} (${x.quantity})`).join('، ')
         + ' — راجع الجرد قبل ما تبيع منه', section: 'products' })
+  if (Number(anomalies?.below_cost || 0) > 0)
+    alerts.push({ level: 'high', title: `${anomalies.below_cost} بند اتباع تحت التكلفة آخر 7 أيام`,
+      detail: 'راجع الأسعار أو تكلفة الشراء المسجلة قبل ما تتكرر', section: 'sales' })
+  if (Number(anomalies?.big_discount || 0) > 0)
+    alerts.push({ level: 'medium', title: `${anomalies.big_discount} فاتورة بخصم أكبر من 25% آخر 7 أيام`,
+      detail: 'اتأكد إن الخصم كان مقصود ومعتمد', section: 'sales' })
   const staleShift = shifts.find((s: any) =>
     Date.now() - new Date(s.opened_at).getTime() > 16 * 3600000)
   if (staleShift)
@@ -2477,6 +2510,15 @@ async function opsOverview(db: Db, orgId: string, branchId: string, stagnantDays
     stagnantTiedValue: money(stagnant.reduce((s, x) => s + x.tiedValue, 0)),
     reorder,
     openShifts: shifts.map((s: any) => ({ id: s.id, openedAt: s.opened_at, userName: s.user_name })),
+    today: {
+      expenses: money(todayExtra?.expenses_today), cash: money(todayExtra?.cash_today),
+      card: money(todayExtra?.card_today),
+      topProduct: topToday ? { name: String(topToday.name), qty: Number(topToday.qty) } : null,
+      comparisonPct: (() => { const y = Number(salesRows[0]?.yesterday_total || 0) - Number(returnsRows[0]?.yesterday_returns || 0)
+        const t = Number(salesRows[0]?.today_total || 0) - Number(returnsRows[0]?.today_returns || 0)
+        return y > 0 ? Math.round((t - y) / y * 1000) / 10 : null })(),
+    },
+    anomalies: { belowCost: Number(anomalies?.below_cost || 0), bigDiscount: Number(anomalies?.big_discount || 0) },
     customerDebt: money(dues[0]?.customer_debt), debtors: Number(dues[0]?.debtors || 0),
     supplierDues: money(supDues[0]?.supplier_dues), supplierCount: Number(supDues[0]?.suppliers || 0),
     followups,
@@ -4841,6 +4883,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }).filter((x:any)=>x.score>=0.5).sort((a:any,b:any)=>b.score-a.score)
         return scored
       }
+      const winDays=Math.min(365,Math.max(1,Math.trunc(t.days)||1))
+      const winC=(col:string)=>yesterday
+        ? `(${col} AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1`
+        : `(${col} AT TIME ZONE 'Africa/Cairo')::date>(now() AT TIME ZONE 'Africa/Cairo')::date-${winDays} AND (${col} AT TIME ZONE 'Africa/Cairo')::date<=(now() AT TIME ZONE 'Africa/Cairo')::date`
+      const periodLabel=yesterday?'امبارح':winDays===1?'النهارده':`آخر ${winDays} يوم`
       if(t.confidence<0.5){
         clarification='مش متأكد قصدك إيه. جرّب: «بيعنا كام النهارده؟» أو «إيه الواقف؟» أو «دخل كام دستة من البراه وبالتواريخ؟» أو «مين عليه دين؟»'
         answer=clarification
@@ -4996,6 +5043,92 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         answer=ov.openShifts.length?`${ov.openShifts.length} وردية مفتوحة دلوقتي:`:'مفيش ورديات مفتوحة.'
         for(const x of ov.openShifts)rowsOut.push({label:x.userName,
           value:'مفتوحة',detail:`من ${String(x.openedAt).slice(0,16).replace('T',' ')}`})
+      } else if(t.tool==='expenses'){
+        const rows=await db.query(`SELECT category,COALESCE(SUM(amount),0) total,COUNT(*)::int n
+          FROM expenses WHERE branch_id=$1 AND ${winC('created_at')}
+          GROUP BY category ORDER BY total DESC`,[branchId])
+        const total=rows.reduce((a:number,r:any)=>a+money(r.total),0)
+        const n=rows.reduce((a:number,r:any)=>a+Number(r.n),0)
+        answer=`مصروفات ${periodLabel}: ${money(total)} جنيه في ${n} مصروف.`
+        for(const r of rows)rowsOut.push({label:String(r.category),value:`${money(r.total)} جنيه`,detail:`${r.n} مرة`})
+      } else if(t.tool==='profit'){
+        const g=(await db.query(`SELECT COALESCE(SUM(si.quantity*(si.unit_price-si.unit_cost)),0) gross,
+            COALESCE(SUM(si.total),0) revenue
+          FROM sale_items si JOIN sales s ON s.id=si.sale_id
+          WHERE s.branch_id=$1 AND s.status='completed' AND ${winC('s.created_at')}`,[branchId]))[0]
+        const r=(await db.query(`SELECT COALESCE(SUM(ri.quantity*(ri.unit_price-COALESCE(si.unit_cost,0))),0) gross,
+            COALESCE(SUM(ri.total),0) revenue
+          FROM sale_return_items ri JOIN sale_returns rt ON rt.id=ri.sale_return_id
+          LEFT JOIN sale_items si ON si.id=ri.sale_item_id
+          WHERE rt.branch_id=$1 AND rt.status='completed' AND ${winC('rt.created_at')}`,[branchId]))[0]
+        const e=(await db.query(`SELECT COALESCE(SUM(amount),0) total FROM expenses
+          WHERE branch_id=$1 AND ${winC('created_at')}`,[branchId]))[0]
+        const revenue=money(g.revenue)-money(r.revenue)
+        const gross=money(g.gross)-money(r.gross)
+        const exp=money(e.total)
+        const margin=revenue>0?Math.round(gross/revenue*1000)/10:0
+        answer=`مكسب ${periodLabel}: إجمالي ${money(gross)} جنيه بهامش ${margin}% على مبيعات صافية ${money(revenue)} جنيه، وبعد مصروفات ${money(exp)} جنيه الصافي التقريبي ${money(gross-exp)} جنيه.`
+        rowsOut.push({label:'مبيعات صافية',value:`${money(revenue)} جنيه`},
+          {label:'مكسب إجمالي',value:`${money(gross)} جنيه`},
+          {label:'هامش الربح',value:`${margin}%`},
+          {label:'مصروفات',value:`${money(exp)} جنيه`},
+          {label:'صافي تقريبي',value:`${money(gross-exp)} جنيه`})
+      } else if(t.tool==='top_products'){
+        const rows=await db.query(`SELECT pr.name,COALESCE(SUM(x.qty),0)::int qty,COALESCE(SUM(x.revenue),0) revenue FROM (
+            SELECT si.variant_id,si.quantity qty,si.total revenue FROM sale_items si JOIN sales s ON s.id=si.sale_id
+            WHERE s.branch_id=$1 AND s.status='completed' AND ${winC('s.created_at')}
+            UNION ALL
+            SELECT ri.variant_id,-ri.quantity,-ri.total FROM sale_return_items ri JOIN sale_returns rt ON rt.id=ri.sale_return_id
+            WHERE rt.branch_id=$1 AND rt.status='completed' AND ${winC('rt.created_at')}
+          ) x JOIN product_variants v ON v.id=x.variant_id JOIN products pr ON pr.id=v.product_id
+          GROUP BY pr.id,pr.name HAVING SUM(x.qty)>0 ORDER BY qty DESC,revenue DESC LIMIT 10`,[branchId])
+        answer=rows.length?`الأكثر مبيعًا ${periodLabel}: «${rows[0].name}» باع ${rows[0].qty} قطعة (${opsDozens(Number(rows[0].qty))}) بـ${money(rows[0].revenue)} جنيه.`:`مفيش مبيعات ${periodLabel}.`
+        for(const r of rows)rowsOut.push({label:String(r.name),value:`${r.qty} قطعة · ${money(r.revenue)} جنيه`,detail:opsDozens(Number(r.qty))})
+      } else if(t.tool==='payment_split'){
+        const rows=await db.query(`SELECT sp.method,COALESCE(SUM(sp.amount),0) total,COUNT(DISTINCT sp.sale_id)::int n
+          FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+          WHERE s.branch_id=$1 AND s.status='completed' AND ${winC('s.created_at')}
+          GROUP BY sp.method ORDER BY total DESC`,[branchId])
+        const mLabel=(m:string)=>m==='cash'?'كاش':m==='card'?'فيزا/كارت':'تحويل'
+        const total=rows.reduce((a:number,r:any)=>a+money(r.total),0)
+        answer=rows.length?`تحصيل ${periodLabel} ${money(total)} جنيه: ${rows.map((r:any)=>`${mLabel(r.method)} ${money(r.total)}`).join('، ')}.`:`مفيش تحصيل مسجل ${periodLabel}.`
+        for(const r of rows)rowsOut.push({label:mLabel(r.method),value:`${money(r.total)} جنيه`,detail:`${r.n} فاتورة`})
+      } else if(t.tool==='returns_summary'){
+        const trow=(await db.query(`SELECT COUNT(*)::int n,COALESCE(SUM(total),0) total FROM sale_returns
+          WHERE branch_id=$1 AND status='completed' AND ${winC('created_at')}`,[branchId]))[0]
+        const rows=await db.query(`SELECT pr.name,SUM(ri.quantity)::int qty FROM sale_return_items ri
+          JOIN sale_returns rt ON rt.id=ri.sale_return_id
+          JOIN product_variants v ON v.id=ri.variant_id JOIN products pr ON pr.id=v.product_id
+          WHERE rt.branch_id=$1 AND rt.status='completed' AND ${winC('rt.created_at')}
+          GROUP BY pr.id,pr.name ORDER BY qty DESC LIMIT 10`,[branchId])
+        answer=Number(trow.n)?`مرتجعات ${periodLabel}: ${trow.n} مرتجع بـ${money(trow.total)} جنيه.`:`مفيش مرتجعات ${periodLabel}.`
+        for(const r of rows)rowsOut.push({label:String(r.name),value:`رجع ${r.qty} قطعة`,detail:opsDozens(Number(r.qty))})
+      } else if(t.tool==='product_sales'){
+        const scored=await matchProduct()
+        if(!scored.length){
+          clarification='مش لاقي الصنف ده في بيانات المحل. اكتب اسمه زي ما هو مسجل عندك.'
+          answer=clarification
+        } else if(scored.length>1&&scored[0].score-scored[1].score<0.2){
+          clarification=`قصدك أنهي واحد؟ ${scored.slice(0,4).map((x:any)=>`«${x.p.name}»`).join(' ولا ')}`
+          answer=clarification
+        } else {
+          const prod=scored[0].p
+          const trow=(await db.query(`SELECT COALESCE(SUM(x.qty),0)::int qty,COALESCE(SUM(x.revenue),0) revenue,
+              COUNT(DISTINCT x.sale_id)::int invoices FROM (
+              SELECT si.quantity qty,si.total revenue,s.id sale_id FROM sale_items si
+              JOIN sales s ON s.id=si.sale_id JOIN product_variants v ON v.id=si.variant_id
+              WHERE s.branch_id=$1 AND s.status='completed' AND v.product_id=$2 AND ${winC('s.created_at')}
+              UNION ALL
+              SELECT -ri.quantity,-ri.total,rt.sale_id FROM sale_return_items ri
+              JOIN sale_returns rt ON rt.id=ri.sale_return_id JOIN product_variants v ON v.id=ri.variant_id
+              WHERE rt.branch_id=$1 AND rt.status='completed' AND v.product_id=$2 AND ${winC('rt.created_at')}
+            ) x`,[branchId,prod.id]))[0]
+          answer=`«${prod.name}» باع ${periodLabel} ${trow.qty} قطعة (${opsDozens(Number(trow.qty))}) بـ${money(trow.revenue)} جنيه في ${trow.invoices} فاتورة، صافي بعد المرتجعات.`
+          rowsOut.push({label:'قطع مباعة صافي',value:String(trow.qty)},
+            {label:'بالدستة',value:opsDozens(Number(trow.qty))},
+            {label:'إيراد صافي',value:`${money(trow.revenue)} جنيه`},
+            {label:'عدد الفواتير',value:String(trow.invoices)})
+        }
       } else {
         const ov=await opsOverview(db,orgId,branchId!)
         answer=`النهارده بعت ${ov.sales.todayTotal} جنيه في ${ov.sales.todayCount} فاتورة (امبارح ${ov.sales.yesterdayTotal} جنيه). ${ov.alerts.length?ov.alerts.map((a:any)=>a.title).join('، ')+'.':'مفيش تنبيهات تشغيل دلوقتي.'}`

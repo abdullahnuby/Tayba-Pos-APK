@@ -156,7 +156,7 @@ export async function setupOpsSeed(slug: string): Promise<OpsSeed> {
   }
   const saleToday = await addSale({ total: 1000, paid: 800, cairoTime: '10:00',
     items: [{ v: 'bra', qty: 10, total: 600, wh: whMen }, { v: 'socks', qty: 10, total: 400, wh: whKids }] })
-  await addSale({ total: 500, cairoTime: '23:59', items: [{ v: 'pajama', qty: 5, total: 500 }] })
+  const saleLate = await addSale({ total: 500, cairoTime: '23:59', items: [{ v: 'pajama', qty: 5, total: 500 }] })
   await addSale({ total: 700, daysAgo: 1, items: [{ v: 'bra', qty: 7, total: 700 }] })
   await addSale({ total: 300, daysAgo: 10, items: [{ v: 'socks', qty: 10, total: 300, wh: whKids }] })
   await addSale({ total: 900, daysAgo: 40, items: [{ v: 'bra', qty: 9, total: 900 }] })
@@ -170,6 +170,15 @@ export async function setupOpsSeed(slug: string): Promise<OpsSeed> {
   const [saleItem] = await q('SELECT id FROM sale_items WHERE sale_id=$1 LIMIT 1', [saleToday])
   await q(`INSERT INTO sale_return_items(sale_return_id,sale_item_id,variant_id,quantity,unit_price,total)
            VALUES($1,$2,$3,2,100,200)`, [ret.id, saleItem.id, variant.bra])
+
+  // Expenses + payment split for profit/expenses/payment questions.
+  await q(`INSERT INTO expenses(branch_id,category,amount,user_id,organization_id,created_at)
+           VALUES($1,'كهرباء',150,$2,$3,now()),($1,'مواصلات',50,$2,$3,now()),
+                 ($1,'إيجار',999,$2,$3,now()-interval '1 day')`,
+    [branchId, userId, orgId])
+  await q(`INSERT INTO sale_payments(organization_id,branch_id,sale_id,method,amount)
+           VALUES($1,$2,$3,'cash',600),($1,$2,$3,'card',200),($1,$2,$4,'cash',500)`,
+    [orgId, branchId, saleToday, saleLate])
 
   // Customers: debtor, partial payer (balance already net), absent consent,
   // absent NO consent, debtor without phone, invalid phone.

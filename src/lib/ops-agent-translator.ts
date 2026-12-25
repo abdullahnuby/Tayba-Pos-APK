@@ -24,6 +24,12 @@ export type OpsTool =
   | 'store_orders'
   | 'absent_customers'
   | 'open_shifts'
+  | 'expenses'
+  | 'profit'
+  | 'top_products'
+  | 'payment_split'
+  | 'returns_summary'
+  | 'product_sales'
   | 'overview'
 
 export interface OpsTranslation {
@@ -82,6 +88,9 @@ const INTENT_GROUPS: string[][] = [
   ['بيعنا كام', 'مبيعات'],
   ['اطلب ايه', 'اعاده شراء'],
   ['مين سال', 'مين سأل'],
+  ['مصروفات', 'مصاريف'],
+  ['مكسب', 'ارباح', 'ربح'],
+  ['مرتجعات'],
 ]
 function intentCount(q: string): number {
   // Warehouse sales is one intent, not sales+warehouse.
@@ -139,6 +148,24 @@ export function translateOpsQuestion(raw: unknown): OpsTranslation {
   }
   if (has(q, 'ورديه', 'وردية', 'ورديات', 'درج', 'كاشير شغال')) {
     return { ...base, tool: 'open_shifts', needsProduct: false, confidence: 0.85 }
+  }
+  if (has(q, 'مرتجع', 'مرتجعات', 'رجع كام', 'المرتجع')) {
+    return { ...base, tool: 'returns_summary', needsProduct: false, confidence: 0.9 }
+  }
+  if (has(q, 'مصروفات', 'مصاريف', 'صرفنا', 'المصروف')) {
+    return { ...base, tool: 'expenses', needsProduct: false, confidence: 0.9 }
+  }
+  if (has(q, 'مكسب', 'ربح', 'ارباح', 'أرباح', 'كسبنا', 'هامش')) {
+    return { ...base, tool: 'profit', needsProduct: false, confidence: 0.9 }
+  }
+  if (has(q, 'اكتر صنف', 'أكتر صنف', 'الاكثر مبيعا', 'الأكثر مبيعًا', 'افضل صنف', 'أفضل صنف', 'بيتباع اكتر', 'الاعلى مبيعا')) {
+    return { ...base, tool: 'top_products', needsProduct: false, confidence: 0.9 }
+  }
+  if (has(q, 'طرق الدفع', 'كاش وفيزا', 'فيزا وكاش', 'دفع كاش', 'الكاش كام', 'الفيزا كام')) {
+    return { ...base, tool: 'payment_split', needsProduct: false, confidence: 0.85 }
+  }
+  if (has(q, 'باع كام', 'اتباع كام', 'مبيعات الصنف', 'باع منه')) {
+    return { ...base, tool: 'product_sales', needsProduct: true, confidence: 0.85 }
   }
   if (has(q, 'مخزون', 'فاضل', 'عندنا كام', 'موجود كام', 'باقي كام')) {
     return { ...base, tool: 'product_stock', needsProduct: true, confidence: 0.8 }
