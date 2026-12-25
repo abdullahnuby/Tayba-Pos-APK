@@ -1072,7 +1072,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
 
       <VoiceSearchDialog open={voiceOpen} onOpenChange={setVoiceOpen} products={products} total={total} onPick={pickVoice} />
       <CustomerAskedDialog open={askedOpen} onOpenChange={setAskedOpen} customerId={customerId} />
-      <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} continuous successLabel="اتضافت للسلة" hint="وجّه الكاميرا للباركود — كل قطعة تتضاف للسلة والكاميرا تفضل مفتوحة" />
+      <BarcodeScannerDialog open={scannerOpen} onOpenChange={setScannerOpen} onScan={scanBarcode} successLabel="اتضافت للسلة" hint="وجّه الكاميرا للباركود — أول ما يتقرأ الصنف هيتضاف والماسح هيقفل" />
       <VariantPickerDialog selectedProduct={selectedProduct} money={money} onOpenChange={open => { if (!open) { setSelectedProduct(null); setTimeout(() => barcodeRef.current?.focus(), 50) } }} onPickVariant={handlePickVariant} />
       <UnitPickerDialog unitPickerFor={unitPickerFor} setUnitPickerFor={setUnitPickerFor} onAddUnit={(v, name, pack) => addVariant(v, name, pack, 1)} money={money} />
       <CheckoutDialog checkout={checkout} saveSalePending={saveSale.isPending} setCheckout={setCheckout} subtotal={subtotal} discount={discount} taxAmount={taxCents / 100} taxRate={vatRate} taxInclusive={vatInclusive} total={total} selectedCustomer={selectedCustomer} submit={submit} money={money} />

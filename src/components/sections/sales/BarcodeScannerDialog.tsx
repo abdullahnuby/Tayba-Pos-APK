@@ -181,13 +181,21 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
       }, 550)
       return
     }
-    setState('success')
-    try { navigator.vibrate?.(80) } catch { /* iOS Safari has no vibrate */ }
+    // Ask the caller first: only an accepted scan (item actually added /
+    // barcode written) closes the scanner. A rejected code keeps the
+    // camera open so the seller can aim again instead of reopening it.
+    const accepted = onScan(code) !== false
+    setState(accepted ? 'success' : 'rejected')
+    try { navigator.vibrate?.(accepted ? 80 : [60, 40, 60]) } catch { /* iOS Safari has no vibrate */ }
     window.setTimeout(() => {
-      stopCamera()
-      onOpenChange(false)
-      onScan(code)
-    }, 140)
+      if (accepted) {
+        stopCamera()
+        onOpenChange(false)
+      } else {
+        doneRef.current = false
+        setState(current => (current === 'rejected' ? 'scanning' : current))
+      }
+    }, accepted ? 140 : 700)
   }, [continuous, onOpenChange, onScan, stopCamera])
 
   useEffect(() => {
@@ -435,7 +443,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
         showCloseButton={false}
         onOpenAutoFocus={event => event.preventDefault()}
         onCloseAutoFocus={event => event.preventDefault()}
-        className="max-h-[calc(100dvh-1rem)] max-w-md overflow-y-auto rounded-3xl p-0"
+        className="top-2 max-h-[calc(100dvh-1rem)] max-w-md translate-y-0 overflow-y-auto rounded-3xl p-0"
       >
         <DialogHeader className="px-4 pt-4">
           <DialogTitle className="flex items-center gap-2 text-base font-black">
@@ -519,7 +527,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
             ? 'لسه ما اتقراش: ابعد سنة لو الصورة مبهتة، ثبّت إيدك، وخلّي النور على الملصق من غير لمعة.'
             : continuous
               ? 'كل قطعة بتتعدّ مرة واحدة. ابعد الملصق عن الكاميرا قبل القطعة اللي بعدها، ولما تخلص اضغط إنهاء المسح.'
-              : 'EAN-13 وCode128 شغالين. أول ما يتقرأ هيتضاف للفاتورة على طول.'}
+              : 'EAN-13 وCode128 شغالين. أول ما يتقرأ الماسح هيقفل على طول.'}
         </p>
 
         <div className="px-4 pb-4">
