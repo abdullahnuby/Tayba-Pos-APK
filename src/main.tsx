@@ -10,6 +10,7 @@ import { NumericPadProvider } from './components/numeric-pad'
 import { initInstallPromptCapture, registerServiceWorker } from './lib/pwa'
 import { Capacitor } from '@capacitor/core'
 import { resolveApiUrl, runtimeApiBase, runtimeServerMode } from './lib/api-base'
+import { installGlobalSounds } from './lib/sounds'
 
 // Capacitor is intentionally imported only for native lifecycle compatibility.
 // The POS remains fully functional in the browser/PWA runtime as well.
@@ -29,6 +30,8 @@ try { localStorage.removeItem('tayba-theme') } catch { /* private mode */ }
 // Capture Chrome's one-shot install prompt before React mounts, so the
 // in-app install button works even when the seller lands in the POS.
 initInstallPromptCapture()
+// Every button has its own sound, desktop and mobile (header speaker mutes).
+installGlobalSounds()
 registerServiceWorker()
 if (serverMode) {
   // Manager branch switcher is real: the selected branch rides on every

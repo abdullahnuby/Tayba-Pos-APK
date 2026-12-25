@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from 'react'
-import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer, Warehouse, Bot } from 'lucide-react'
+import { Menu, LogOut, TrendingUp, ShoppingCart, Package, Users, User, BarChart3, LayoutDashboard, RotateCcw, Banknote, Settings, ClipboardList, Receipt, Wallet, Store, ShoppingBag, MoreHorizontal, Printer, Warehouse, Bot, Volume2, VolumeX } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
@@ -30,6 +30,7 @@ import { installOfflineRuntime } from '@/components/sellable/offline-runtime'
 import { KayanBrand, KayanMark } from '@/components/kayan-brand'
 import { SectionErrorBoundary } from '@/components/section-error-boundary'
 import { PwaInstallButton } from '@/components/pwa-install'
+import { onSoundsChange, setSoundsEnabled, soundsEnabled } from '@/lib/sounds'
 
 // Each section is its own chunk: the cashier opening POS does not download
 // reports/accounting/settings (recharts, xlsx, …) and vice versa.
@@ -175,6 +176,8 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
   const activeSection = useAppStore(s => s.activeSection)
   const setSection = useAppStore(s => s.setSection)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [soundOn, setSoundOn] = useState(soundsEnabled)
+  useEffect(() => onSoundsChange(setSoundOn), [])
   const [today, setToday] = useState('')
   // Offline runtime: catalog cache priming, sale-queue sync on reconnect,
   // sanitized error capture. POS checkout itself is untouched (WIP there).
@@ -198,7 +201,7 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
             <SheetContent side="right" className="kayan-mobile-drawer w-80 p-0"><SheetTitle className="sr-only">القائمة الجانبية</SheetTitle><div className="border-b px-4 py-2.5"><KayanBrand className="kayan-sidebar-brand" /></div><div className="h-[calc(100dvh-4rem)] overflow-y-auto"><div className="px-3 pt-3"><PwaInstallButton compact /></div><NavList user={user} onNavigate={() => setMobileOpen(false)} /></div></SheetContent>
           </Sheet>
           <div className="flex items-center gap-3"><BrandMark className="size-9 lg:size-10" /><div><h1 className="kayan-wordmark">كيان</h1><p className="hidden text-[11px] font-bold text-muted-foreground sm:block">{currentLabel}</p></div></div>
-          <div className="ms-auto flex items-center gap-2"><OfflineStatusBadge role={user.role} />{user.role !== 'cashier' && <BranchSwitcher />}<ReportProblemButton role={user.role} compact /><span className="kayan-header-date hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div>{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-9 rounded-xl px-2.5 gap-1 text-xs" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
+          <div className="ms-auto flex items-center gap-2"><Button variant="ghost" size="icon" data-sound="none" onClick={() => setSoundsEnabled(!soundOn)} aria-label={soundOn ? 'كتم أصوات التطبيق' : 'تشغيل أصوات التطبيق'} title={soundOn ? 'الأصوات شغالة — دوس للكتم' : 'الأصوات مكتومة — دوس للتشغيل'}>{soundOn ? <Volume2 className="size-5" /> : <VolumeX className="size-5 text-muted-foreground" />}</Button><OfflineStatusBadge role={user.role} />{user.role !== 'cashier' && <BranchSwitcher />}<ReportProblemButton role={user.role} compact /><span className="kayan-header-date hidden text-xs text-muted-foreground lg:block">{today}</span><div className="hidden rounded-full bg-secondary px-3 py-1.5 text-xs sm:block"><b>{user.name}</b> <span className="text-muted-foreground">· {user.role === 'admin' ? 'مدير' : user.role === 'manager' ? 'مدير/محاسب' : 'كاشير'}</span></div>{(user.role === 'admin' || user.role === 'cashier') ? <Button variant="outline" size="sm" onClick={onLogout} className="h-9 rounded-xl px-2.5 gap-1 text-xs" aria-label="تبديل المستخدم"><LogOut className="size-4" /><span>تبديل المستخدم</span></Button> : <Button variant="ghost" size="icon" onClick={onLogout} aria-label="تسجيل الخروج"><LogOut className="size-4" /></Button>}</div>
         </div>
       </header>
       <div className="flex flex-1 min-h-0">

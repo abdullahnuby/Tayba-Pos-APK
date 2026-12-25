@@ -60,6 +60,7 @@ import { CustomerAskedDialog } from './sales/CustomerAskedDialog'
 import type { ApiError, CartItem, Customer, PaymentMethod, Product, Sale, SessionUser, Variant } from './sales/sales-types'
 import { attemptCheckout } from '@/lib/offline/checkout-offline'
 import { findAllByBarcodeCode, normalizeBarcodeCode } from '@/lib/barcode-scan'
+import { playSound, suppressToastSoundOnce } from '@/lib/sounds'
 import { getSelectedBranchId } from '@/components/sellable/use-branches'
 import { stableIdempotencyKey } from '@/lib/idempotency'
 import { catalogCache, enqueueOfflineSale } from '@/components/sellable/offline-runtime'
@@ -502,6 +503,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
         setPrinting(sale)
         void openConfiguredCashDrawer(normalizePaymentMethod(sale.paymentMethod, paymentMethod))
         resetSale()
+        playSound('cash'); suppressToastSoundOnce()
         toast.success(`تمت الفاتورة ${sale.invoiceNo}`)
       }
     },
@@ -664,6 +666,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       ]
     })
 
+    playSound('add')
     setUnitPickerFor(null)
     setSearch('')
     if (!scannerOpen) {
@@ -696,6 +699,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   }
 
   function removeItem(key: string) {
+    playSound('remove')
     setCart(c => c.filter(x => lineKey(x) !== key))
   }
 
@@ -718,10 +722,12 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     const found = matches[0]
 
     if (!found) {
+      playSound('scanError'); suppressToastSoundOnce()
       toast.error(`اتقرأ الباركود ${normalized} بس مش موجود في المنتجات`)
       return false
     }
     if (matches.length > 1) {
+      playSound('barcode')
       // Shared factory barcode: the cashier picks the size in hand.
       setSelectedProduct({
         id: 'shared-barcode', name: `${found.name} — اختر المقاس`,
@@ -732,6 +738,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
     // A scan is a piece in hand: add the default unit immediately instead
     // of opening the unit picker after every label. Dozens are still one
     // tap away on the product card.
+    playSound('barcode')
     return addVariant(found.v, found.name)
   }
 

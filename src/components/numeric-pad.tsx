@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Delete, RotateCcw, Check, X } from 'lucide-react'
+import { playSound } from '@/lib/sounds'
 
 export interface NumericPadRequest {
   value: string
@@ -89,6 +90,7 @@ export function NumericPadProvider() {
   const press = useCallback((key: string) => {
     const active = requestRef.current
     if (!active) return
+    playSound(key === '⌫' ? 'remove' : 'key', key)
 
     const current = draftRef.current
     const wasEditing = editingRef.current
@@ -127,7 +129,8 @@ export function NumericPadProvider() {
       (min === undefined || parsed >= min) &&
       (max === undefined || parsed <= max)
 
-    if (!valid) return
+    if (!valid) { playSound('error'); return }
+    playSound('success')
 
     const value = normalize(current === '.' ? '0' : current, !!active.decimal, active.maxLength)
     const callback = active.onCommit
@@ -216,7 +219,7 @@ export function NumericPadProvider() {
 
   return (
    <div
-  data-slot="numeric-pad-root" className="fixed inset-0 z-[2147483647] flex items-end justify-center overflow-x-hidden bg-black/55 p-3 sm:items-center"
+  data-slot="numeric-pad-root" data-sound="none" className="fixed inset-0 z-[2147483647] flex items-end justify-center overflow-x-hidden bg-black/55 p-3 sm:items-center"
   style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))', overscrollBehavior: 'none', touchAction: 'none', WebkitUserSelect: 'none', pointerEvents: 'auto' }}
   role="presentation"
   onPointerDown={(event) => {

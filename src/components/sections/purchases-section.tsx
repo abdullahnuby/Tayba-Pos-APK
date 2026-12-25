@@ -23,6 +23,7 @@ import { getDeviceConfig } from '@/lib/device-config'
 import { labelJobSummary, printLabelsDirect, printLabelsViaDesktop } from '@/lib/label-direct-print'
 import { BarcodeScannerDialog } from './sales/BarcodeScannerDialog'
 import { findAllByBarcodeCode, normalizeBarcodeCode } from '@/lib/barcode-scan'
+import { playSound, suppressToastSoundOnce } from '@/lib/sounds'
 
 interface Variant { id: string; sku: string; barcode?: string | null; size: string | null; color: string | null; costPrice: number; sellPrice?: number; quantity: number; purchaseUnit?: string; purchaseUnitFactor?: number; baseUnit?: string; product: { name: string } }
 interface Supplier { id: string; name: string; balance: number }
@@ -146,8 +147,9 @@ export function PurchasesSection() {
     const code = normalizeBarcodeCode(rawCode)
     if (!code) return false
     const matches = findAllByBarcodeCode(allVariants, code, v => (v as any).barcode, v => v.sku)
-    if (!matches.length) { toast.error(`اتقرأ الباركود ${code} بس مش موجود في المنتجات`); return false }
-    if (matches.length > 1) { setProductFilter(code); toast.info('الباركود ده على أكتر من مقاس — اضغط المقاس اللي في إيدك'); return true }
+    if (!matches.length) { playSound('scanError'); suppressToastSoundOnce(); toast.error(`اتقرأ الباركود ${code} بس مش موجود في المنتجات`); return false }
+    if (matches.length > 1) { playSound('barcode'); suppressToastSoundOnce(); setProductFilter(code); toast.info('الباركود ده على أكتر من مقاس — اضغط المقاس اللي في إيدك'); return true }
+    playSound('barcode'); suppressToastSoundOnce()
     add(matches[0])
     toast.success(`اتضاف ${matches[0].productName} لفاتورة الشراء`)
     return true
