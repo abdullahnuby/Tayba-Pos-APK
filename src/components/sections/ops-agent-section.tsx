@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner'
 import { formatEGP } from '@/lib/format'
 import { useAppStore } from '@/lib/store'
+import { VoiceInvoiceCard } from './voice-invoice-card'
 
 const QUICK = [
   'بيعنا كام النهارده؟',
@@ -178,6 +179,8 @@ export function OpsAgentSection() {
           )}
         </CardContent>
       </Card>
+
+      <VoiceInvoiceCard />
 
       <Card>
         <CardContent className="p-3 sm:p-5">

@@ -90,8 +90,11 @@ export const NAV_ENTRIES: NavEntry[] = [
   { key: 'settings', label: 'الإعدادات', roles: STAFF, group: 'admin' },
 ]
 
-/** Mobile bottom bar: الرئيسية / الطلبات / البيع في النص / المنتجات / المزيد. */
-export const MOBILE_NAV_KEYS: SectionKey[] = ['dashboard', 'store-orders', 'sales', 'products']
+/** Mobile bottom bar: الرئيسية / المساعد / البيع في النص / المنتجات / المزيد.
+ *  The assistant must be visible, not buried in the drawer (Abdullah,
+ *  2026-12-25: «انا مش شايف المساعد في التطبيق»). Store orders stay in
+ *  the drawer with their badge. */
+export const MOBILE_NAV_KEYS: SectionKey[] = ['dashboard', 'ops-agent', 'sales', 'products']
 
 const LEGACY_SECTION_TAB: Partial<Record<SectionKey, SettingsTabKey>> = {
   sync: 'backup',

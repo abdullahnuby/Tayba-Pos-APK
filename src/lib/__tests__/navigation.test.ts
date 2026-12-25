@@ -30,7 +30,7 @@ describe('information architecture (2026-12-23 reorder)', () => {
   })
 
   it('mobile bar: home, orders, sale in the middle, products (+ more)', () => {
-    expect(MOBILE_NAV_KEYS).toEqual(['dashboard', 'store-orders', 'sales', 'products'])
+    expect(MOBILE_NAV_KEYS).toEqual(['dashboard', 'ops-agent', 'sales', 'products'])
     expect(MOBILE_NAV_KEYS[2]).toBe('sales')
   })
 
