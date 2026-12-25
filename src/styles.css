@@ -2858,3 +2858,35 @@ input[type="checkbox"]::after, input[type="radio"]::after {
 .kayan-app-main { min-width: 0; }
 .kayan-app-content { min-width: 0; max-width: 100%; overflow-x: clip; }
 .kayan-app-content img, .kayan-app-content table { max-width: 100%; }
+
+/* ============================================================
+   Whole-app fit pass (Abdullah, 2026-12-25): a blank strip sat
+   beside the content on his phone and cards touched the other
+   edge — the crowded header (48px coarse-pointer icon buttons +
+   branch picker + switch-user label) made the document wider
+   than the viewport, and RTL overflow shifted everything.
+   The page may never be wider than the screen, on any section.
+   ============================================================ */
+html, body, #root { width: 100%; max-width: 100%; overflow-x: clip; }
+.kayan-app-shell, .kayan-app-header, .kayan-app-header__inner { max-width: 100%; min-width: 0; }
+.kayan-app-header__inner > * { min-width: 0; }
+.kayan-app-content .grid > * { min-width: 0; }
+.kayan-app-content img, .kayan-app-content video,
+.kayan-app-content canvas, .kayan-app-content svg { max-width: 100%; }
+.kayan-app-content input, .kayan-app-content select,
+.kayan-app-content textarea { max-width: 100%; }
+@media (max-width: 767px) {
+  /* Header icon buttons: 40px targets so menu + brand + sound +
+     branch + report + switch-user fit a 320–430px phone. */
+  .kayan-app-header button.size-9, .kayan-app-header button.size-10 {
+    width: 40px !important; height: 40px !important;
+    min-width: 40px !important; min-height: 40px !important;
+  }
+  .kayan-app-header__inner { gap: .375rem !important; padding-inline: .5rem !important; }
+  .kayan-app-content { padding-inline: .75rem !important; }
+  .kayan-app-content--sales { padding-inline: 0 !important; }
+}
+@media (max-width: 400px) {
+  .kayan-app-header select { max-width: 3.25rem !important; }
+  .kayan-wordmark { font-size: 1.05rem !important; }
+}
