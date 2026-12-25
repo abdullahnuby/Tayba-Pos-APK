@@ -807,7 +807,8 @@ button, [role="button"] {
 .kayan-desktop-sidebar { background: var(--sidebar); border-color: var(--sidebar-border); color: var(--sidebar-foreground); }
 .kayan-mobile-drawer { background: var(--sidebar) !important; color: var(--sidebar-foreground) !important; border-color: var(--sidebar-border) !important; box-shadow: -24px 0 60px rgba(11,42,91,.16); }
 .kayan-mobile-drawer .border-b { border-color: var(--sidebar-border); }
-.kayan-mobile-drawer .kayan-brand__logo { width: 190px; }
+.kayan-mobile-drawer .kayan-brand__logo { width: 126px; }
+.kayan-sidebar-brand .kayan-brand__logo { width: 126px; }
 .kayan-search-shell { border: 1px solid var(--border); border-radius: 1.2rem; background: var(--card); box-shadow: 0 10px 26px rgba(11,42,91,.05); }
 .kayan-sales-shell { background: var(--background); }
 .kayan-cart-total { background: var(--secondary); color: var(--kayan-navy); border: 1px solid var(--border); }
@@ -2390,8 +2391,8 @@ table thead { background: #f3f0fe; }
 @media screen and (min-width: 1024px) {
   .kayan-app-footer { display: none !important; }
   .kayan-desktop-sidebar { width: 208px !important; }
-  .kayan-desktop-sidebar__brand { padding: .8rem 1rem !important; }
-  .kayan-desktop-sidebar__brand .kayan-brand__logo { width: 132px !important; }
+  .kayan-desktop-sidebar__brand { padding: .625rem 1rem !important; }
+  .kayan-desktop-sidebar__brand .kayan-brand__logo { width: 126px !important; }
   .kayan-desktop-sidebar__brand p { display: none !important; }
   .kayan-desktop-sidebar nav { padding: .55rem !important; }
   .kayan-desktop-sidebar nav > div + div { margin-top: .8rem !important; }
