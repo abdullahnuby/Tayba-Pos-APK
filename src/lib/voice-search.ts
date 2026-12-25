@@ -8,7 +8,7 @@ export function normalizeArabic(value: string) {
     .replace(/دفاية|دفايه|ثيرمال/g,'دفايه').replace(/\s+/g,' ').trim()
 }
 export function parseVoiceCommand(raw: string) {
-  const text = raw.trim()
+  const text = raw.trim().replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
   const words = text.split(/\s+/)
   let quantity = 1
   let unit: 'piece'|'quarter'|'half'|'dozen' = 'piece'
@@ -18,7 +18,7 @@ export function parseVoiceCommand(raw: string) {
     if (/^\d+$/.test(clean)) { quantity = Math.max(1, Math.min(999, Number(clean))); continue }
     if (numbers[clean]) { quantity = numbers[clean]; continue }
     if (['ضيف','زود','هات','عايز','عاوز'].includes(clean)) continue
-    if (clean === 'دستة' || clean === 'دسته') { unit='dozen'; continue }
+    if (clean === 'دستة' || clean === 'دسته') { if (unit === 'piece') unit='dozen'; continue }
     if (clean === 'نص' || clean === 'نصف') { unit='half'; continue }
     if (clean === 'ربع') { unit='quarter'; continue }
     kept.push(word)

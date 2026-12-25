@@ -36,6 +36,8 @@ export interface OpsTranslation {
   confidence: number
   /** Normalized question, for product/warehouse matching upstream. */
   normalized: string
+  /** True when the user named a period explicitly (vs the default). */
+  explicitDays?: boolean
 }
 
 export function normalizeOpsText(raw: unknown): string {
@@ -50,16 +52,18 @@ export function normalizeOpsText(raw: unknown): string {
 
 const has = (q: string, ...words: string[]) => words.some((w) => q.includes(w))
 
-function periodDays(q: string): number {
-  if (has(q, 'امبارح', 'امس')) return 2 // handled as yesterday window upstream via days=2 marker below
-  if (has(q, 'النهارده', 'اليوم', 'انهارده')) return 1
-  if (has(q, 'الاسبوع', 'اسبوع')) return 7
-  if (has(q, 'الشهر', 'شهر')) return 30
-  const m = q.match(/(\d+)\s*(يوم|ايام|أيام)/)
-  if (m) return Math.min(365, Math.max(1, Number(m[1])))
-  const m2 = q.match(/(\d+)\s*(شهر|شهور)/)
-  if (m2) return Math.min(365, Math.max(30, Number(m2[1]) * 30))
-  return 30
+function periodDays(q: string): { days: number; explicit: boolean } {
+  if (has(q, 'امبارح', 'امس')) return { days: 2, explicit: true }
+  // Explicit counts first: «آخر 3 شهور» is 90, not the generic month=30,
+  // and «راكد من 90 يوم» must keep its 90.
+  const mMonths = q.match(/(\d+)\s*(شهر|شهور)/)
+  if (mMonths) return { days: Math.min(365, Math.max(30, Number(mMonths[1]) * 30)), explicit: true }
+  const mDays = q.match(/(\d+)\s*(يوم|ايام|أيام)/)
+  if (mDays) return { days: Math.min(365, Math.max(1, Number(mDays[1]))), explicit: true }
+  if (has(q, 'النهارده', 'اليوم', 'انهارده')) return { days: 1, explicit: true }
+  if (has(q, 'الاسبوع', 'اسبوع')) return { days: 7, explicit: true }
+  if (has(q, 'الشهر', 'شهر')) return { days: 30, explicit: true }
+  return { days: 30, explicit: false }
 }
 
 /** Yesterday is its own window, not "last 2 days". */
@@ -67,14 +71,41 @@ export function isYesterday(q: string): boolean {
   return has(normalizeOpsText(q), 'امبارح', 'امس')
 }
 
+const INTENT_GROUPS: string[][] = [
+  ['واقف', 'راكد'],
+  ['قرب يخلص', 'هيخلص', 'نفدت'],
+  ['عليه دين', 'ديون العملا'],
+  ['علينا للموردين', 'ديون الموردين'],
+  ['طلبات المتجر'],
+  ['غايب', 'ماجاش'],
+  ['ورديه مفتوحه', 'وردية مفتوحة'],
+  ['بيعنا كام', 'مبيعات'],
+  ['اطلب ايه', 'اعاده شراء'],
+  ['مين سال', 'مين سأل'],
+]
+function intentCount(q: string): number {
+  // Warehouse sales is one intent, not sales+warehouse.
+  if (has(q, 'مخزن', 'مخازن') && has(q, 'مبيعات', 'باع')) return 1
+  return INTENT_GROUPS.filter((g) => g.some((w) => q.includes(normalizeOpsText(w)))).length
+}
+
 export function translateOpsQuestion(raw: unknown): OpsTranslation {
   const q = normalizeOpsText(raw)
-  const days = periodDays(q)
-  const base = { days, normalized: q }
+  const { days, explicit } = periodDays(q)
+  const base = { days, normalized: q, explicitDays: explicit }
+
+  // Negation («مش واقف») and two questions in one breath are ambiguous:
+  // ask instead of confidently answering the opposite / half the question.
+  if (/(^|\s)(مش|ما|لا|ليس)\s+\S*(واقف|راكد|قرب|نفد|خلص|غايب)/.test(q)
+    || intentCount(q) >= 2) {
+    return { ...base, tool: 'overview', needsProduct: false, confidence: 0.4 }
+  }
 
   // Product movement first: «دخل كام دستة من البراه وبالتواريخ» must not
   // fall into generic sales/stock buckets.
-  if (has(q, 'دخل', 'جبنا', 'اشترينا', 'حركه', 'حركة', 'بالتواريخ', 'تواريخ')
+  // «دخلنا كام» (money in) is sales; «دخل كام دستة من البراه» is movement.
+  if ((has(q, 'جبنا', 'اشترينا', 'حركه', 'حركة', 'بالتواريخ', 'تواريخ')
+      || (has(q, 'دخل') && has(q, 'دسته', 'قطعه', 'صنف', 'من ال', 'امتي', 'إمتى')))
     && !has(q, 'مورد', 'موردين')) {
     return { ...base, tool: 'product_movement', needsProduct: true, confidence: 0.9 }
   }
@@ -128,7 +159,7 @@ const STOP = new Set([
   'كام', 'دسته', 'دستة', 'قطعه', 'قطعة', 'من', 'في', 'علي', 'على', 'ال', 'دخل',
   'جبنا', 'اشترينا', 'باع', 'بيعنا', 'مبيعات', 'مخزون', 'فاضل', 'عندنا',
   'موجود', 'باقي', 'النهارده', 'امبارح', 'الاسبوع', 'الشهر', 'يوم', 'ايام',
-  'بالتواريخ', 'تواريخ', 'حركه', 'حركة', 'صنف', 'الصنف', 'ايه', 'إيه', 'هو',
+  'بالتواريخ', 'تواريخ', 'حركه', 'حركة', 'صنف', 'الصنف', 'ايه', 'إيه', 'هو', 'امتي', 'متي', 'فين', 'مين',
   'هي', 'ده', 'دي', 'لي', 'لو', 'سأل', 'سال', 'عليه', 'علينا',
 ])
 
@@ -138,7 +169,21 @@ export function productMatchScore(question: string, productName: string): number
   const pTokens = normalizeOpsText(productName).split(' ').filter(Boolean)
   if (!pTokens.length || !qTokens.size) return 0
   let hit = 0
-  for (const t of pTokens) if (qTokens.has(t)) hit++
+  for (const t of pTokens) {
+    if (qTokens.has(t)) { hit++; continue }
+    // One-letter typo on a long token still suggests the product
+    // («بيجاما» for «بيجامة» after normalization), at partial credit.
+    if (t.length >= 4) {
+      for (const qt of qTokens) {
+        if (qt.length >= 4 && Math.abs(qt.length - t.length) <= 1) {
+          let diff = 0
+          const n = Math.min(qt.length, t.length)
+          for (let i = 0; i < n; i++) if (qt[i] !== t[i]) diff++
+          if (diff + Math.abs(qt.length - t.length) <= 1) { hit += 0.6; break }
+        }
+      }
+    }
+  }
   // Full-name containment is the strongest signal («براه حريمي عرض»).
   const contained = normalizeOpsText(question).includes(normalizeOpsText(productName)) ? 1 : 0
   return contained + hit / pTokens.length

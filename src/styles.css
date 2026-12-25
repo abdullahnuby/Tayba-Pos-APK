@@ -2852,3 +2852,9 @@ input[type="checkbox"]::after, input[type="radio"]::after {
     border-radius: 22px !important;
   }
 }
+
+/* Assistant hardening (2026-12-25): no section may push the page wider
+   than the phone — long Arabic names/numbers wrap inside their card. */
+.kayan-app-main { min-width: 0; }
+.kayan-app-content { min-width: 0; max-width: 100%; overflow-x: clip; }
+.kayan-app-content img, .kayan-app-content table { max-width: 100%; }

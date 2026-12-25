@@ -21,8 +21,13 @@ export type VoiceInvoiceAction =
 
 const NUMBER_START = /^(واحد|واحدة|اتنين|اثنين|تنين|تلاتة|ثلاثة|اربعة|أربعة|خمسة|ستة|سبعة|تمانية|ثمانية|تسعة|عشرة|دستة|دسته|نص|نصف|ربع|ضيف|زود|هات|\d+)(\s|$)/
 
+const FILLER = /^(ممم+|اه+|ايوه|تمام|طيب|يعني|كده|خلاص|ماشي|اوك|ok|الجو|النهارده حلو)$/
+
 export function parseVoiceInvoice(raw: string): VoiceInvoiceAction[] {
+  // Arabic-Indic digits («٣ شرابات») speak the same as Western digits.
   const text = raw.trim()
+    .replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+    .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
   if (!text) return []
   const norm = normalizeArabic(text)
 
@@ -57,7 +62,9 @@ export function parseVoiceInvoice(raw: string): VoiceInvoiceAction[] {
   const actions: VoiceInvoiceAction[] = []
   for (const seg of segments) {
     const parsed = parseVoiceCommand(seg)
-    if (!parsed.query || parsed.query === seg && /^(ضيف|زود|هات)$/.test(normalizeArabic(seg))) {
+    if (!parsed.query || FILLER.test(normalizeArabic(seg))
+      || /^(ضيف|زود|هات|عايز|عاوز)$/.test(normalizeArabic(seg))
+      || /^(دسته|دستة|نص|ربع|واحد|اتنين|تلاته|تلاتة)$/.test(normalizeArabic(seg))) {
       actions.push({ kind: 'unknown', transcript: seg })
       continue
     }

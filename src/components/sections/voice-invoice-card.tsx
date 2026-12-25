@@ -123,6 +123,7 @@ export function VoiceInvoiceCard() {
       if (!draft.length) throw new Error('الفاتورة فاضية — قول صنف الأول')
       const shifts = await (await fetch('/api/register-sessions')).json().catch(() => ({}))
       const open = (shifts.items ?? []).find((x: any) => x.status === 'open')
+      if (!open) throw new Error('مفيش وردية مفتوحة — افتح وردية من قسم الورديات الأول وبعدين اعمل الفاتورة بالصوت')
       const draftSubtotal = draft.reduce((s, l) => s + l.price * l.quantity, 0)
       const draftTotal = vatInclusive || vatRate === 0 ? draftSubtotal : draftSubtotal * (1 + vatRate / 100)
       const payload = {
@@ -188,6 +189,7 @@ export function VoiceInvoiceCard() {
           : 'الفاتورة فاضية لسه')
       } else if (action.kind === 'finalize') {
         if (!linesRef.current.length) { speak('الفاتورة فاضية، قول صنف الأول'); continue }
+        if (finalizeRef.current.isPending) continue // «خلص كاش» twice = one invoice
         finalizeRef.current.mutate(action.method)
       } else if (action.kind === 'add') {
         const ranked = products
@@ -247,12 +249,12 @@ export function VoiceInvoiceCard() {
   }
 
   return (
-    <Card className="border-primary/30">
-      <CardContent className="p-3 sm:p-5">
-        <h3 className="flex items-center gap-2 text-base font-black">
+    <Card className="min-w-0 max-w-full overflow-hidden border-primary/30">
+      <CardContent className="min-w-0 p-3 sm:p-5">
+        <h3 className="flex min-w-0 flex-wrap items-center gap-2 break-words text-base font-black">
           <ReceiptText className="size-5 text-primary" /> فاتورة بالصوت
         </h3>
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className="mt-1 break-words text-xs leading-5 text-muted-foreground">
           افتح الصوت وقول الأصناف: «اتنين براه حريمي عرض»… «دستة شرابات»…
           وبعدين «خلص كاش». المساعد بيضيف وينطق التأكيد، و«امسح آخر حاجة» للتراجع.
         </p>
@@ -267,7 +269,7 @@ export function VoiceInvoiceCard() {
             : <><Mic className="size-5" /> افتح الصوت واعمل فاتورة</>}
         </Button>
         {heard && (
-          <p className="mt-2 rounded-xl bg-muted px-3 py-2 text-sm">سمعنا: <b>{heard}</b></p>
+          <p className="mt-2 break-words rounded-xl bg-muted px-3 py-2 text-sm">سمعنا: <b>{heard}</b></p>
         )}
         {candidates.length > 0 && (
           <div className="mt-2 space-y-2">
@@ -275,14 +277,14 @@ export function VoiceInvoiceCard() {
             {candidates.map(({ product, variant, quantity, unit }) => (
               <button key={variant.id} type="button"
                 onClick={() => addLine(product, variant, quantity, unit)}
-                className="flex w-full items-center justify-between gap-2 rounded-2xl border p-3 text-right hover:border-primary">
-                <span>
-                  <b className="block text-sm">{product.name}</b>
+                className="flex w-full min-w-0 items-center justify-between gap-2 rounded-2xl border p-3 text-right hover:border-primary">
+                <span className="min-w-0 flex-1">
+                  <b className="block break-words text-sm">{product.name}</b>
                   <small className="text-muted-foreground">
                     {variant.size || 'مقاس عام'}{variant.color ? ` · ${variant.color}` : ''} · {variant.quantity} متاح
                   </small>
                 </span>
-                <b className="text-primary">{formatEGP(unitPrice(variant, unit))} ج.م</b>
+                <b className="shrink-0 text-primary">{formatEGP(unitPrice(variant, unit))} ج.م</b>
               </button>
             ))}
           </div>
@@ -290,7 +292,7 @@ export function VoiceInvoiceCard() {
         {lines.length > 0 && (
           <div className="mt-3 space-y-1.5">
             {lines.map((l, i) => (
-              <div key={`${l.variantId}-${l.unit}`} className="flex items-center gap-2 rounded-xl bg-secondary/50 px-3 py-2 text-sm">
+              <div key={`${l.variantId}-${l.unit}`} className="flex min-w-0 items-center gap-2 rounded-xl bg-secondary/50 px-3 py-2 text-sm">
                 <span className="min-w-0 flex-1 truncate font-bold">
                   {l.name}{l.size ? ` · ${l.size}` : ''}{l.color ? ` · ${l.color}` : ''}
                 </span>

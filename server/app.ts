@@ -2262,7 +2262,11 @@ const opsDozens = (qty: number) => {
 async function opsVariantIntel(db: Db, branchId: string) {
   const rows = await db.query(`SELECT v.id variant_id,pr.name,v.sku,v.size,v.color,bi.quantity,
       v.min_quantity,v.cost_price,v.sell_price,
-      COALESCE(SUM(si.quantity) FILTER(WHERE s.created_at>=now()-interval '30 days'),0)::int sold30,
+      (COALESCE(SUM(si.quantity) FILTER(WHERE s.created_at>=now()-interval '30 days'),0)
+       - COALESCE((SELECT SUM(sri.quantity) FROM sale_return_items sri
+           JOIN sale_returns sr ON sr.id=sri.sale_return_id
+           WHERE sri.variant_id=v.id AND sr.branch_id=$1 AND sr.status='completed'
+             AND sr.created_at>=now()-interval '30 days'),0))::int sold30,
       MAX(s.created_at) last_sale_at, bi.first_stocked_at, v.created_at variant_created_at,
       (SELECT sp.name FROM purchase_items pi JOIN purchases pu ON pu.id=pi.purchase_id
         JOIN suppliers sp ON sp.id=pu.supplier_id
@@ -2389,28 +2393,38 @@ async function opsFollowups(db: Db, orgId: string, branchId: string, branchName:
   })
   return { arrived, debt, absent, storeOrders }
 }
-async function opsOverview(db: Db, orgId: string, branchId: string) {
+async function opsOverview(db: Db, orgId: string, branchId: string, stagnantDays = 60) {
   const branchRow = (await db.query('SELECT name FROM branches WHERE id=$1', [branchId]))[0]
   const branchName = branchRow?.name || 'المحل'
   const intel = await opsVariantIntel(db, branchId)
   const low = intel.filter((x) => x.quantity <= x.minQuantity
     || (x.coverageDays !== null && x.coverageDays <= 7))
-    .sort((a, b) => (a.coverageDays ?? 999) - (b.coverageDays ?? 999))
+    // Zero-stock fast sellers first, then shortest coverage.
+    .sort((a, b) => (a.quantity <= 0 ? 0 : 1) - (b.quantity <= 0 ? 0 : 1)
+      || b.sold30 - a.sold30 || (a.coverageDays ?? 999) - (b.coverageDays ?? 999))
   const stagnant = intel.filter((x) => x.quantity > 0 && x.stockAgeDays !== null
-    && x.stockAgeDays >= 60
-    && (!x.lastSaleAt || Date.now() - new Date(x.lastSaleAt).getTime() >= 60 * 86400000))
+    && x.stockAgeDays >= stagnantDays
+    && (!x.lastSaleAt || Date.now() - new Date(x.lastSaleAt).getTime() >= stagnantDays * 86400000))
     .sort((a, b) => b.tiedValue - a.tiedValue)
-  const reorder = intel.filter((x) => x.suggestedQty > 0 && x.supplierId)
-    .sort((a, b) => b.suggestedQty - a.suggestedQty).slice(0, 30)
+  const stagnantIds = new Set(stagnant.map((x) => x.variantId))
+  const reorder = intel.filter((x) => x.suggestedQty > 0 && x.supplierId
+      && !stagnantIds.has(x.variantId))
+    .sort((a, b) => (a.quantity <= 0 ? 0 : 1) - (b.quantity <= 0 ? 0 : 1)
+      || b.sold30 - a.sold30 || b.suggestedQty - a.suggestedQty).slice(0, 30)
     .map((x) => ({ ...x, suggestedDozens: Math.ceil(x.suggestedQty / 12),
       suggestedLabel: opsDozens(Math.ceil(x.suggestedQty / 12) * 12) }))
   const salesRows = await db.query(
     `SELECT
-       COALESCE(SUM(total) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date),0) today_total,
-       COUNT(*) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int today_count,
-       COALESCE(SUM(total) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1),0) yesterday_total,
-       COUNT(*) FILTER(WHERE created_at::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1)::int yesterday_count
+       COALESCE(SUM(total) FILTER(WHERE (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date),0) today_total,
+       COUNT(*) FILTER(WHERE (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date)::int today_count,
+       COALESCE(SUM(total) FILTER(WHERE (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1),0) yesterday_total,
+       COUNT(*) FILTER(WHERE (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1)::int yesterday_count
      FROM sales WHERE branch_id=$1 AND status='completed'`, [branchId])
+  const returnsRows = await db.query(
+    `SELECT
+       COALESCE(SUM(total) FILTER(WHERE (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date),0) today_returns,
+       COALESCE(SUM(total) FILTER(WHERE (created_at AT TIME ZONE 'Africa/Cairo')::date=(now() AT TIME ZONE 'Africa/Cairo')::date-1),0) yesterday_returns
+     FROM sale_returns WHERE branch_id=$1 AND status='completed'`, [branchId])
   const shifts = await db.query(
     `SELECT rs.id,rs.opened_at,u.name user_name FROM register_sessions rs
      JOIN users u ON u.id=rs.user_id
@@ -2435,9 +2449,14 @@ async function opsOverview(db: Db, orgId: string, branchId: string) {
     alerts.push({ level: 'medium', title: `${low.length} صنف قرب يخلص`,
       detail: low.slice(0, 3).map((x) => `${x.name} (${x.quantity})`).join('، '), section: 'products' })
   if (stagnant.length)
-    alerts.push({ level: 'medium', title: `${stagnant.length} صنف واقف من 60 يوم+`,
+    alerts.push({ level: 'medium', title: `${stagnant.length} صنف واقف من ${stagnantDays} يوم+`,
       detail: `رأس مال محبوس ${money(stagnant.reduce((s, x) => s + x.tiedValue, 0))} جنيه — ما تجيبش منه تاني`,
       section: 'products' })
+  const negative = intel.filter((x) => x.quantity < 0)
+  if (negative.length)
+    alerts.push({ level: 'high', title: `${negative.length} صنف مخزونه بالسالب`,
+      detail: negative.slice(0, 3).map((x) => `${x.name} (${x.quantity})`).join('، ')
+        + ' — راجع الجرد قبل ما تبيع منه', section: 'products' })
   const staleShift = shifts.find((s: any) =>
     Date.now() - new Date(s.opened_at).getTime() > 16 * 3600000)
   if (staleShift)
@@ -2446,11 +2465,13 @@ async function opsOverview(db: Db, orgId: string, branchId: string) {
   return {
     branchName,
     sales: {
-      todayTotal: money(salesRows[0]?.today_total), todayCount: Number(salesRows[0]?.today_count || 0),
-      yesterdayTotal: money(salesRows[0]?.yesterday_total),
+      todayTotal: money(Number(salesRows[0]?.today_total || 0) - Number(returnsRows[0]?.today_returns || 0)),
+      todayCount: Number(salesRows[0]?.today_count || 0),
+      yesterdayTotal: money(Number(salesRows[0]?.yesterday_total || 0) - Number(returnsRows[0]?.yesterday_returns || 0)),
       yesterdayCount: Number(salesRows[0]?.yesterday_count || 0),
     },
     alerts,
+    stagnantDays, negativeStock: negative.length,
     lowStock: low.slice(0, 20), lowStockTotal: low.length,
     stagnant: stagnant.slice(0, 20), stagnantTotal: stagnant.length,
     stagnantTiedValue: money(stagnant.reduce((s, x) => s + x.tiedValue, 0)),
@@ -4773,6 +4794,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if(!refKey)fail('مرجع المتابعة مطلوب')
       // The owner pressed send himself (WhatsApp draft); we only record it
       // so the same customer is not reminded again inside the cooldown.
+      // Rapid double-taps / re-logging inside 7 days are one follow-up.
+      const dup=await db.query(
+        `SELECT 1 FROM audit_logs WHERE organization_id=$1 AND action='ops_followup'
+          AND after_json->>'refKey'=$2 AND created_at>=now()-interval '7 days' LIMIT 1`,
+        [orgId,refKey])
+      if(dup.length)return json({ok:true,duplicate:true})
       await db.query(
         'INSERT INTO audit_logs(organization_id,branch_id,user_id,action,entity,entity_id,after_json) VALUES ($1,$2,$3,$4,$5,$6,$7)',
         [orgId,branchId,user.id,'ops_followup','ops_agent',null,
@@ -4784,6 +4811,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const bad=needBranch();if(bad)return bad
       const question=String(body.question||'').replace(/\s+/g,' ').trim().slice(0,500)
       if(!question)fail('اكتب سؤالك')
+      const recentAsks=await db.query(
+        `SELECT COUNT(*)::int c FROM audit_logs WHERE organization_id=$1 AND user_id=$2
+          AND action='ops_ask' AND created_at>=now()-interval '1 minute'`,[orgId,user.id])
+      if(Number(recentAsks[0]?.c||0)>=240)fail('أسئلة كتير ورا بعض — استنى دقيقة وكمل',429)
       const t=translateOpsQuestion(question)
       const yesterday=isYesterday(question)
       const rowsOut:any[]=[]
@@ -4793,27 +4824,48 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       const branchName=branchRow?.name||'المحل'
       const matchProduct=async()=>{
         const products=await db.query(
-          'SELECT id,name FROM products WHERE organization_id=$1 ORDER BY name LIMIT 2000',[orgId])
-        const scored=products.map((p:any)=>({p,score:productMatchScore(question,p.name)}))
-          .filter((x:any)=>x.score>=0.5).sort((a:any,b:any)=>b.score-a.score)
+          `SELECT pr.id,pr.name,
+             COALESCE(string_agg(DISTINCT COALESCE(v.sku,'')||' '||COALESCE(v.barcode,'')||' '
+               ||COALESCE(v.size,'')||' '||COALESCE(v.color,''),' '),'') variants_text
+           FROM products pr LEFT JOIN product_variants v ON v.product_id=pr.id
+           WHERE pr.organization_id=$1 GROUP BY pr.id,pr.name ORDER BY pr.name LIMIT 2000`,[orgId])
+        const digits=question.replace(/[^0-9]/g,'')
+        const scored=products.map((p:any)=>{
+          let score=productMatchScore(question,p.name)
+          // Barcode / SKU spoken or typed matches its variant's product.
+          if(digits.length>=4&&String(p.variants_text||'').replace(/[^0-9]/g,' ').split(' ').includes(digits))
+            score=Math.max(score,2)
+          else if(score>0&&productMatchScore(question,`${p.name} ${p.variants_text||''}`)>score)
+            score=Math.min(1.5,score+0.2)
+          return {p,score}
+        }).filter((x:any)=>x.score>=0.5).sort((a:any,b:any)=>b.score-a.score)
         return scored
       }
       if(t.confidence<0.5){
         clarification='مش متأكد قصدك إيه. جرّب: «بيعنا كام النهارده؟» أو «إيه الواقف؟» أو «دخل كام دستة من البراه وبالتواريخ؟» أو «مين عليه دين؟»'
         answer=clarification
       } else if(t.tool==='sales_summary'){
+        const dayExpr=`(created_at AT TIME ZONE 'Africa/Cairo')::date`
+        const win=yesterday
+          ? `${dayExpr}=(now() AT TIME ZONE 'Africa/Cairo')::date-1`
+          : `${dayExpr}>(now() AT TIME ZONE 'Africa/Cairo')::date-($2||' days')::interval
+             AND ${dayExpr}<=(now() AT TIME ZONE 'Africa/Cairo')::date`
         const r=(await db.query(
           `SELECT COALESCE(SUM(total),0) total,COUNT(*)::int cnt,
                   COALESCE(SUM(total-paid),0) credit
-           FROM sales WHERE branch_id=$1 AND status='completed'
-             AND created_at>=${yesterday
-               ? "(now() AT TIME ZONE 'Africa/Cairo')::date-1 AND created_at<(now() AT TIME ZONE 'Africa/Cairo')::date"
-               : `now()-($2||' days')::interval`}`,
+           FROM sales WHERE branch_id=$1 AND status='completed' AND ${win}`,
           yesterday?[branchId]:[branchId,String(t.days)]))[0]
+        const ret=(await db.query(
+          `SELECT COALESCE(SUM(total),0) total,COUNT(*)::int cnt
+           FROM sale_returns WHERE branch_id=$1 AND status='completed' AND ${win}`,
+          yesterday?[branchId]:[branchId,String(t.days)]))[0]
+        r.total=money(Number(r.total||0)-Number(ret.total||0))
+        r.returns=money(ret.total);r.returnCount=Number(ret.cnt||0)
         const label=yesterday?'امبارح':t.days===1?'النهارده':`آخر ${t.days} يوم`
         answer=`مبيعات ${label}: ${money(r.total)} جنيه في ${Number(r.cnt)} فاتورة${money(r.credit)>0?`، منها ${money(r.credit)} جنيه آجل`:''}.`
-        rowsOut.push({label:'إجمالي المبيعات',value:`${money(r.total)} جنيه`},
+        rowsOut.push({label:'إجمالي المبيعات (بعد المرتجعات)',value:`${money(r.total)} جنيه`},
           {label:'عدد الفواتير',value:String(Number(r.cnt))},
+          {label:'مرتجعات الفترة',value:`${money(r.returns)} جنيه (${r.returnCount})`},
           {label:'آجل',value:`${money(r.credit)} جنيه`})
       } else if(t.tool==='warehouse_sales'){
         const r=await db.query(
@@ -4823,9 +4875,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            FROM sale_items si JOIN sales s ON s.id=si.sale_id
            LEFT JOIN warehouses w ON w.id=si.warehouse_id
            WHERE s.branch_id=$1 AND s.status='completed'
-             AND s.created_at>=now()-($2||' days')::interval
+             AND (s.created_at AT TIME ZONE 'Africa/Cairo')::date
+                 >(now() AT TIME ZONE 'Africa/Cairo')::date-($2||' days')::interval
            GROUP BY w.name ORDER BY total DESC`,[branchId,String(t.days)])
-        answer=r.length?`مبيعات المخازن آخر ${t.days} يوم:`:'مفيش مبيعات مسجلة على مخازن في الفترة دي.'
+        // «مبيعات مخزن الرجالي» answers that warehouse, not all of them.
+        const named=r.filter((x:any)=>productMatchScore(question,String(x.name||''))>=1
+          && !/كل المخازن|المخازن كلها/.test(question))
+        const shown=named.length?named:[...r]
+        answer=shown.length?`مبيعات ${named.length?shown[0].name:'المخازن'} آخر ${t.days} يوم:`:'مفيش مبيعات مسجلة على مخازن في الفترة دي.'
+        r.length=0;r.push(...shown)
         for(const x of r)rowsOut.push({label:x.name,
           value:`${money(x.total)} جنيه`,
           detail:`${Number(x.qty)} قطعة · ${Number(x.invoices)} فاتورة`})
@@ -4877,7 +4935,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           }
         }
       } else if(t.tool==='low_stock'||t.tool==='stagnant'||t.tool==='reorder'){
-        const ov=await opsOverview(db,orgId,branchId!)
+        const ov=await opsOverview(db,orgId,branchId!,
+          t.tool==='stagnant'&&t.explicitDays?t.days:60)
         if(t.tool==='low_stock'){
           answer=ov.lowStockTotal?`${ov.lowStockTotal} صنف قرب يخلص أو نفد:`:'المخزون تمام، مفيش صنف قرب يخلص.'
           for(const x of ov.lowStock)rowsOut.push({label:x.name,
@@ -4885,8 +4944,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             detail:x.coverageDays!==null?`يكفي حوالي ${x.coverageDays} يوم على معدل بيعه`:'تحت حد التنبيه'})
         }else if(t.tool==='stagnant'){
           answer=ov.stagnantTotal
-            ?`${ov.stagnantTotal} صنف واقف من 60 يوم أو أكتر، حابس ${ov.stagnantTiedValue} جنيه. دول ما تجيبش منهم تاني.`
-            :'مفيش واقف من 60 يوم أو أكتر.'
+            ?`${ov.stagnantTotal} صنف واقف من ${ov.stagnantDays} يوم أو أكتر، حابس ${ov.stagnantTiedValue} جنيه. دول ما تجيبش منهم تاني.`
+            :`مفيش واقف من ${ov.stagnantDays} يوم أو أكتر.`
           for(const x of ov.stagnant)rowsOut.push({label:x.name,
             value:`${x.quantity} قطعة`,detail:`محبوس ${x.tiedValue} جنيه`})
         }else{
@@ -4904,10 +4963,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         for(const x of ov.followups.arrived)rowsOut.push({label:x.name||x.phone,
           value:x.query,detail:`وصل: ${x.matchedProduct} (مخزون ${x.stock})`})
       } else if(t.tool==='customer_debt'){
-        const ov=await opsOverview(db,orgId,branchId!)
-        answer=`ديون العملاء ${ov.customerDebt} جنيه على ${ov.debtors} عميل.`
-        for(const x of ov.followups.debt)rowsOut.push({label:x.name,
-          value:`${x.balance} جنيه`,detail:x.phone})
+        const debtors=await db.query(
+          `SELECT name,phone,balance FROM customers
+           WHERE organization_id=$1 AND balance>0 ORDER BY balance DESC LIMIT 30`,[orgId])
+        const totalDebt=debtors.reduce((sum:any,x:any)=>sum+money(x.balance),0)
+        answer=`ديون العملاء ${money(totalDebt)} جنيه على ${debtors.length} عميل.`
+        for(const x of debtors)rowsOut.push({label:x.name,
+          value:`${money(x.balance)} جنيه`,detail:x.phone||'من غير رقم موبايل'})
       } else if(t.tool==='supplier_dues'){
         const r=await db.query(
           `SELECT name,phone,balance FROM suppliers
@@ -4976,7 +5038,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       }
       const requested=[...requestedMap.values()].sort((a,b)=>b.requests-a.requests||new Date(b.last_asked_at).getTime()-new Date(a.last_asked_at).getTime()).slice(0,20)
       const variants=await db.query(`SELECT v.id variant_id,pr.name,v.sku,v.size,v.color,bi.quantity,v.min_quantity,v.reorder_qty,v.cost_price,
-        COALESCE(SUM(si.quantity) FILTER(WHERE s.created_at>=now()-interval '30 days'),0)::int sold30,
+        (COALESCE(SUM(si.quantity) FILTER(WHERE s.created_at>=now()-interval '30 days'),0)
+       - COALESCE((SELECT SUM(sri.quantity) FROM sale_return_items sri
+           JOIN sale_returns sr ON sr.id=sri.sale_return_id
+           WHERE sri.variant_id=v.id AND sr.branch_id=$1 AND sr.status='completed'
+             AND sr.created_at>=now()-interval '30 days'),0))::int sold30,
         COALESCE(SUM(si.quantity) FILTER(WHERE s.created_at>=now()-interval '90 days'),0)::int sold90,
         MAX(s.created_at) last_sale_at,
         bi.first_stocked_at,

@@ -31,6 +31,7 @@ import { KayanBrand, KayanMark } from '@/components/kayan-brand'
 import { SectionErrorBoundary } from '@/components/section-error-boundary'
 import { PwaInstallButton } from '@/components/pwa-install'
 import { onSoundsChange, setSoundsEnabled, soundsEnabled } from '@/lib/sounds'
+import { OpsAgentFab } from '@/components/ops-agent-fab'
 
 // Each section is its own chunk: the cashier opening POS does not download
 // reports/accounting/settings (recharts, xlsx, …) and vice versa.
@@ -209,6 +210,7 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
         <main className="kayan-app-main min-w-0 flex-1"><div className={cn('kayan-app-content mx-auto w-full max-w-7xl p-3 sm:p-4 lg:p-6', activeSection === 'sales' && 'kayan-app-content--sales max-w-none p-0 lg:p-3')}><SectionErrorBoundary key={activeSection} sectionLabel={currentLabel}><Suspense fallback={<div className="flex min-h-40 items-center justify-center"><div className="size-8 animate-pulse rounded-full bg-primary/30" /></div>}><SectionRenderer section={activeSection} user={user} onLogout={onLogout} /></Suspense></SectionErrorBoundary></div></main>
       </div>
       <nav className="touch-bottom-nav lg:hidden" aria-label="تنقل سريع"><div className="touch-bottom-nav__inner">{MOBILE_NAV_KEYS.map(key => NAV_ITEMS.find(i => i.key === key)).filter((i): i is NavItem => !!i && i.roles.includes(user.role)).map(item => { const isPos = item.key === 'sales'; const Icon = isPos ? Store : item.icon; const active = activeSection === item.key; return <button key={item.key} type="button" onClick={() => setSection(item.key)} className={cn('touch-bottom-nav__item', isPos && 'is-pos-center', active && 'is-active')} aria-current={active ? 'page' : undefined}><span className="touch-bottom-nav__icon relative"><Icon className="size-5" />{item.key === 'store-orders' && newOrders > 0 && <span className="absolute -top-1.5 -end-2 inline-flex min-w-4 items-center justify-center rounded-full bg-[#dc2626] px-0.5 text-[9px] font-black text-white" aria-label={`${newOrders} طلب جديد`}>{newOrders}</span>}</span><span>{item.mobileLabel ?? item.label}</span></button> })}{user.role !== 'cashier' && <button type="button" onClick={() => setMobileOpen(true)} className="touch-bottom-nav__item" aria-label="المزيد — كل الأقسام"><span className="touch-bottom-nav__icon"><MoreHorizontal className="size-5" /></span><span>المزيد</span></button>}</div></nav>
+      <OpsAgentFab role={user.role} />
       <footer className={cn('kayan-app-footer border-t py-3 text-center text-[11px] font-bold tracking-normal text-muted-foreground', activeSection === 'sales' && 'hidden lg:block')}>© {new Date().getFullYear()} كيان — نظام تشغيل المتاجر</footer>
     </div>
   )

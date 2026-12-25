@@ -27,7 +27,7 @@
 export type SoundName =
   | 'tap' | 'nav' | 'key' | 'toggle' | 'add' | 'remove'
   | 'barcode' | 'scanError' | 'success' | 'error' | 'warning'
-  | 'cash' | 'print' | 'notify'
+  | 'cash' | 'print' | 'notify' | 'assistant'
 
 const STORAGE_KEY = 'kayan-sounds'
 let ctx: AudioContext | null = null
@@ -179,6 +179,14 @@ export function playSound(name: SoundName, label = '') {
           { f: 392, d: 0.06, type: 'square', g: 0.05 },
           { f: 392, t: 0.09, d: 0.06, type: 'square', g: 0.05 },
           { f: 523, t: 0.18, d: 0.1, type: 'square', g: 0.05 },
+        ])
+        break
+      case 'assistant':
+        // The floating assistant has its own two-note signature.
+        tone([
+          { f: 880, d: 0.08, type: 'sine', g: 0.14 },
+          { f: 1175, t: 0.07, d: 0.13, type: 'sine', g: 0.14 },
+          { f: 1568, t: 0.16, d: 0.1, type: 'triangle', g: 0.08 },
         ])
         break
       case 'notify':
