@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Download, RefreshCw, Share, Smartphone, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { KAYAN_APK_DOWNLOAD_URL, isNativeShell, shouldShowApkDownload } from '@/lib/apk-download'
 import {
   PWA_UPDATE_EVENT,
   applyPwaUpdate,
@@ -29,6 +30,42 @@ function useInstallState() {
 }
 
 /**
+ * Direct Android APK download. One tap starts downloading the file —
+ * no store, no preview page. The APK is the server-mode shell, so it
+ * shares the exact same data as the web app. Hidden on iOS (an APK
+ * cannot install there) and inside the APK itself.
+ */
+export function ApkDownloadButton({ compact = false, className }: { compact?: boolean; className?: string }) {
+  const platform =
+    typeof navigator === 'undefined'
+      ? 'other'
+      : detectInstallPlatform(navigator.userAgent, navigator.maxTouchPoints)
+  if (!shouldShowApkDownload(platform, isNativeShell())) return null
+  return (
+    <div className={className}>
+      <Button
+        asChild
+        variant="outline"
+        className={cn(
+          'w-full rounded-2xl border-emerald-300 bg-emerald-50 font-black text-emerald-800 hover:bg-emerald-100',
+          compact ? 'h-10 text-sm' : 'h-12 text-base',
+        )}
+      >
+        <a href={KAYAN_APK_DOWNLOAD_URL} download="kayan-pos.apk" rel="noopener">
+          <Smartphone className="size-5" />
+          تحميل تطبيق أندرويد APK
+        </a>
+      </Button>
+      {!compact && (
+        <p className="mt-1.5 text-center text-[11px] font-bold text-muted-foreground">
+          تحميل مباشر على طول — ونفس بيانات البرنامج بالظبط
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
  * Clear "install the app" affordance for the login screen and the app
  * drawer/sidebar. Uses the native prompt when Chrome/Edge offer it and
  * falls back to short manual steps (iOS Safari has no install prompt).
@@ -44,16 +81,18 @@ export function PwaInstallButton({ compact = false, className }: { compact?: boo
 
   if (installed) {
     return (
-      <div
-        className={cn(
-          'flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 text-sm font-bold text-emerald-700',
-          compact ? 'h-10' : 'h-12 justify-center',
-          className,
-        )}
-        role="status"
-      >
-        <CheckCircle2 className="size-4 shrink-0" />
-        <span>تطبيق كيان مثبّت على جهازك</span>
+      <div className={className}>
+        <div
+          className={cn(
+            'flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 text-sm font-bold text-emerald-700',
+            compact ? 'h-10' : 'h-12 justify-center',
+          )}
+          role="status"
+        >
+          <CheckCircle2 className="size-4 shrink-0" />
+          <span>تطبيق كيان مثبّت على جهازك</span>
+        </div>
+        <ApkDownloadButton compact={compact} className="mt-2" />
       </div>
     )
   }
@@ -109,6 +148,7 @@ export function PwaInstallButton({ compact = false, className }: { compact?: boo
           ))}
         </ol>
       )}
+      <ApkDownloadButton compact={compact} className="mt-2" />
     </div>
   )
 }

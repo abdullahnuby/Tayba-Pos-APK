@@ -105,5 +105,12 @@
       "path": "/api/cron/expire-reservations",
       "schedule": "17 2 * * *"
     }
+  ],
+  "redirects": [
+    {
+      "source": "/download/kayan.apk",
+      "destination": "https://drive.usercontent.google.com/download?id=1EqiKv3zEmoQK0fDLJuOr2qsdN509wAhT&export=download&confirm=t",
+      "permanent": false
+    }
   ]
 }
