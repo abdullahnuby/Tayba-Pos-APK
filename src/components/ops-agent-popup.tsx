@@ -37,7 +37,7 @@ export function OpsAgentPopup() {
         type="button" aria-label="إغلاق المساعد" onClick={close}
         className="ops-popup-backdrop absolute inset-0 h-full w-full cursor-default bg-[#1e1b4b]/45 backdrop-blur-[2px]"
       />
-      <div className="ops-popup-panel absolute inset-x-2 bottom-[5.5rem] flex max-h-[calc(100dvh-9rem)] flex-col overflow-hidden rounded-3xl bg-[#f6f3ff] shadow-2xl ring-1 ring-black/10 sm:inset-x-auto sm:end-4 sm:bottom-24 sm:w-[27.5rem] sm:max-w-[calc(100vw-2rem)] lg:bottom-6 lg:max-h-[calc(100dvh-3rem)]">
+      <div className="ops-popup-panel absolute inset-x-2 bottom-[5.5rem] flex h-[min(42rem,calc(100dvh-9rem))] flex-col overflow-hidden rounded-3xl bg-[#f6f3ff] shadow-2xl ring-1 ring-black/10 sm:inset-x-auto sm:end-4 sm:bottom-24 sm:w-[27.5rem] sm:max-w-[calc(100vw-2rem)] lg:bottom-6 lg:h-[min(44rem,calc(100dvh-3rem))]">
         <div className="flex shrink-0 items-center gap-2 bg-primary px-4 py-3 text-primary-foreground">
           <span className="flex size-9 items-center justify-center rounded-full bg-white/20">
             <Bot className="size-5" />
@@ -53,9 +53,9 @@ export function OpsAgentPopup() {
             <X className="size-5" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5 sm:p-3">
+        <div className="min-h-0 flex-1">
           <Suspense fallback={<div className="flex min-h-40 items-center justify-center"><div className="size-8 animate-pulse rounded-full bg-primary/30" /></div>}>
-            <OpsAgentSection variant="popup" />
+            <OpsAgentSection />
           </Suspense>
         </div>
       </div>

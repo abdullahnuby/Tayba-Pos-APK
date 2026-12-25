@@ -198,7 +198,7 @@ describe('T091–T100 UI, floating button, audit', () => {
     expect(parseFabPos('{"x":400,"y":700}', vp(430)).x).toBeLessThanOrEqual(430 - FAB_SIZE)
   })
   it('T095 768/1280 سليم', () => {
-    expect(section).toContain('lg:grid-cols-2')
+    expect(section).toContain('max-w-[94%]')
     expect(defaultFabPos(vp(1280, 900)).x).toBe(10)
   })
   it('T096 اسم/رقم طويل يلتف', () => {

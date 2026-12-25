@@ -33,17 +33,30 @@ describe('assistant popup chat', () => {
     expect(popup).toContain('إغلاق شات المساعد')
     expect(popup).toContain("e.key === 'Escape'")
     expect(popup).toContain('role="dialog"')
-    expect(popup).toContain('variant="popup"')
-    expect(popup).toContain('max-h-[calc(100dvh-9rem)]')
+    expect(popup).toContain('<OpsAgentSection />')
+    expect(popup).toContain('h-[min(42rem,calc(100dvh-9rem))]')
   })
   it('fab toggles popup instead of navigating', () => {
     expect(fab).toContain('setAssistantOpen(!assistantOpen)')
     expect(fab).not.toContain("setSection('ops-agent')")
   })
-  it('popup variant: chat first, no hero, sticky input', () => {
-    expect(section).toContain("variant = 'page'")
-    expect(section).toContain("'order-1")
-    expect(section).toContain('sticky bottom-0')
-    expect(section).toContain('{!popup && (<>')
+  it('chat only: smart stuff as messages/small cards, tappable suggestions', () => {
+    // no dashboard tiles / page sections inside the chat
+    expect(section).not.toContain('grid-cols-2')
+    expect(section).not.toContain('FollowupList')
+    expect(section).not.toContain('مفيش حاجة دلوقتي')
+    // greeting, alerts, follow-ups, reorder, voice invoice are bubbles
+    expect(section).toContain('function Bubble')
+    expect(section).toContain('أهلًا')
+    expect(section).toContain('followupGroups')
+    expect(section).toContain('.filter((g) => g.items.length > 0)')
+    expect(section).toContain('اعمل فاتورة بالصوت — قول الأصناف')
+    // tappable suggestions, contextual first
+    expect(section).toContain('function Chip')
+    expect(section).toContain('const suggestions')
+    expect(section).toContain('🎙 فاتورة بالصوت')
+    // chat input pinned, stream scrolls
+    expect(section).toContain('overflow-y-auto overscroll-contain')
+    expect(section).toContain('scrollTo({ top: el.scrollHeight')
   })
 })
