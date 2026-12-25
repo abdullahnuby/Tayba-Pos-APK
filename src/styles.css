@@ -2833,3 +2833,22 @@ input[type="checkbox"]::after, input[type="radio"]::after {
   .supplier-details-table th,
   .supplier-details-table td { padding: .38rem .42rem; }
 }
+
+/* ============================================================
+   Dialog placement (Abdullah, 2026-12-25): every window opens
+   centered in the page — no bottom sheets on phones, and no
+   exceptions: the barcode camera scanner centers too.
+   ============================================================ */
+@media (max-width: 767px) {
+  [data-slot="dialog-content"], [data-slot="alert-dialog-content"] {
+    top: 50% !important; bottom: auto !important;
+    left: 50% !important; right: auto !important;
+    translate: -50% -50% !important;
+    width: calc(100vw - 1rem) !important;
+    max-width: calc(100vw - 1rem) !important; min-width: 0 !important;
+    box-sizing: border-box !important;
+    max-height: 92dvh !important;
+    overflow-x: hidden !important; overflow-y: auto;
+    border-radius: 22px !important;
+  }
+}

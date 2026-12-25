@@ -47,7 +47,7 @@ describe('POS scanner closes after the item is added', () => {
   })
 })
 
-describe('purchases barcode reader like sales, camera on top', () => {
+describe('purchases barcode reader like sales, dialogs centered', () => {
   const purchases = read('src/components/sections/purchases-section.tsx')
   const dialog = read('src/components/sections/sales/BarcodeScannerDialog.tsx')
 
@@ -61,8 +61,10 @@ describe('purchases barcode reader like sales, camera on top', () => {
     expect(purchases).toContain('scanPurchaseBarcode(code)')
   })
 
-  it('scanner dialog is anchored to the top of the screen', () => {
-    expect(dialog).toContain('top-2')
-    expect(dialog).toContain('translate-y-0')
+  it('every dialog centers in the page, camera scanner included', () => {
+    const styles = read('src/styles.css')
+    expect(dialog).not.toContain('top-2')
+    expect(styles).toContain('translate: -50% -50% !important')
+    expect(styles).toContain('top: 50% !important')
   })
 })

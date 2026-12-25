@@ -443,7 +443,7 @@ export function BarcodeScannerDialog({ open, onOpenChange, onScan, continuous = 
         showCloseButton={false}
         onOpenAutoFocus={event => event.preventDefault()}
         onCloseAutoFocus={event => event.preventDefault()}
-        className="top-2 max-h-[calc(100dvh-1rem)] max-w-md translate-y-0 overflow-y-auto rounded-3xl p-0"
+        className="max-h-[calc(100dvh-1rem)] max-w-md overflow-y-auto rounded-3xl p-0"
       >
         <DialogHeader className="px-4 pt-4">
           <DialogTitle className="flex items-center gap-2 text-base font-black">
