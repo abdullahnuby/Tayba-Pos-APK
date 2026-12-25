@@ -8,19 +8,27 @@ export interface Db {
 }
 
 let pool: pg.Pool | null = null
+let cached: Db | null = null
 
 export function getDb(): Db {
   if (!pool) {
     const url = process.env.DATABASE_URL
     if (!url) throw new Error('DATABASE_URL is not set')
+    // TLS for every non-local database, not only Neon: a DATABASE_URL
+    // without sslmode must not silently downgrade to a plaintext link.
+    let local = false
+    try { local = ['localhost', '127.0.0.1', '::1'].includes(new URL(url).hostname) } catch { /* keep TLS */ }
     pool = new pg.Pool({
       connectionString: url,
-      // Neon requires TLS; local Postgres usually does not offer it.
-      ssl: /neon\.tech|sslmode=require/.test(url) ? { rejectUnauthorized: true } : undefined,
+      ssl: local ? undefined : { rejectUnauthorized: true },
       max: 5,
     })
   }
-  return wrap(pool)
+  // One wrapper per process: schema-ensure caches key on Db identity
+  // (WeakMap), so a fresh wrapper per request re-ran ~40 DDL statements
+  // under a global advisory lock on EVERY request, public ones included.
+  if (!cached) cached = wrap(pool)
+  return cached
 }
 
 function wrap(client: pg.Pool | pg.PoolClient): Db {

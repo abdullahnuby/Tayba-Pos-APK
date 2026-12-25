@@ -195,7 +195,7 @@ function createWindow() {
     backgroundColor: '#ffffff',
     icon: appIconPath,
     autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   })
 
   Menu.setApplicationMenu(null)
@@ -206,6 +206,12 @@ function createWindow() {
     win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
 
+  // Navigation guard: the IPC bridge (print/drawer/backup) must only ever
+  // serve the bundled app, never a remote page navigated into the window.
+  win.webContents.on('will-navigate', (event, url) => {
+    const dev = isDev && process.env.VITE_DEV_SERVER_URL && url.startsWith(process.env.VITE_DEV_SERVER_URL)
+    if (!dev && !url.startsWith('file://')) event.preventDefault()
+  })
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http')) { shell.openExternal(url); return { action: 'deny' } }
     return { action: 'allow' }

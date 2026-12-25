@@ -2,7 +2,7 @@
 // (auth, roles, stock, money) is enforced here on the server against Postgres.
 // The client is never trusted for prices, totals, stock, or identity.
 import type { Db } from './db.js'
-import { createHash, randomInt, randomBytes } from 'node:crypto'
+import { createHash, randomInt, randomBytes, timingSafeEqual } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import {
   driveConfig, driveAuthUrl, hashState, exchangeCode, googleEmail,
@@ -65,6 +65,8 @@ export const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
   'X-Frame-Options': 'DENY',
+  'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
+  'Cross-Origin-Opener-Policy': 'same-origin',
 }
 
 // Per-route request-body caps (bytes). Before this, every non-backup route
@@ -114,6 +116,14 @@ export function clientIp(req: Request): string {
   if (real) return real
   const forwarded = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim()
   return forwarded || 'local'
+}
+// Timing-safe cron bearer check, fail-closed when CRON_SECRET is unset.
+export function cronAuthorized(req: Request): boolean {
+  const secret = process.env.CRON_SECRET || ''
+  if (!secret) return false
+  const given = Buffer.from(req.headers.get('authorization') || '')
+  const expected = Buffer.from(`Bearer ${secret}`)
+  return given.length === expected.length && timingSafeEqual(given, expected)
 }
 
 // Half-up decimal rounding (src/lib/money): Math.round(v*100) ate a
@@ -166,7 +176,22 @@ export function validProductImage(raw: unknown): string | null {
   const v = String(raw).trim()
   if (!v) return null
   if (v.length > 2_000_000) fail('حجم الصورة كبير جدًا', 413)
-  if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(v)) return v
+  const dataImg = v.match(/^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i)
+  if (dataImg) {
+    // Prefix alone is not an image: decode the head and check magic bytes
+    // so a renamed payload cannot ride in as a product photo.
+    let head: Buffer
+    try { head = Buffer.from(dataImg[2].slice(0, 64), 'base64') } catch { return fail('بيانات الصورة غير صالحة') }
+    const kind = dataImg[1].toLowerCase()
+    const okMagic =
+      (kind === 'png' && head.subarray(0, 8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))) ||
+      ((kind === 'jpg' || kind === 'jpeg') && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) ||
+      (kind === 'gif' && head.subarray(0, 4).toString('latin1') === 'GIF8') ||
+      (kind === 'webp' && head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP')
+    if (!okMagic) fail('ملف الصورة غير صالح — ارفع صورة PNG أو JPG أو WebP حقيقية')
+    return v
+  }
+  if (/^data:/i.test(v)) fail('رابط الصورة غير صحيح — الصق رابط صورة https أو امسحه للرجوع للصورة العامة')
   let url: URL
   try { url = new URL(v) } catch { return fail('رابط الصورة غير صحيح — الصق رابط صورة https أو امسحه للرجوع للصورة العامة') }
   if (url.protocol !== 'https:')
@@ -2315,15 +2340,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       } catch { return back('error') }
     }
     if (p === '/cron/expire-reservations' && method === 'GET') {
-      const secret = process.env.CRON_SECRET || ''
-      if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`)
-        return err('غير مصرح', 401)
+      if (!cronAuthorized(req)) return err('غير مصرح', 401)
+      // Housekeeping rides the cron: expired sessions and stale login
+      // attempt rows must not accumulate forever.
+      await db.query(`DELETE FROM sessions WHERE expires_at < now() - interval '7 days'`).catch(() => undefined)
+      await db.query(`DELETE FROM login_attempts WHERE updated_at < now() - interval '30 days' AND (locked_until IS NULL OR locked_until < now())`).catch(() => undefined)
       return json({ ok: true, ...(await expireAllStaleOnlineOrders(db)) })
     }
     if (p === '/cron/drive-backups' && method === 'GET') {
-      const secret = process.env.CRON_SECRET || ''
-      if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`)
-        return err('غير مصرح', 401)
+      if (!cronAuthorized(req)) return err('غير مصرح', 401)
       // Piggyback: reservation expiry rides this cron too, so it still runs
       // on plans where the dedicated hourly cron slot is unavailable.
       await expireAllStaleOnlineOrders(db).catch(() => undefined)
@@ -2811,6 +2836,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if (!(await reserveAttempt(db, `setup:${clientIp(req)}`, 5, 60)))
         fail('محاولات كثيرة، حاول بعد قليل', 429)
       return await db.tx(async (tx) => {
+        // Serialize first-run setup: two concurrent requests on an empty
+        // DB must not both pass the no-users check and both become
+        // platform admins.
+        await tx.query(`SELECT pg_advisory_xact_lock(hashtext('kayan-first-setup'))`)
         const existing = await tx.query('SELECT 1 FROM users LIMIT 1')
         if (existing.length) fail('النظام مُهيأ بالفعل', 409)
         // First-run owner install: grandfathered legacy plan, no trial expiry.
@@ -3926,9 +3955,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       return await db.tx(async (tx) => {
         await assertPlanLimit(tx, tenant, 'users')
         const rows = await tx.query(
-          `INSERT INTO users(organization_id, username, pin_hash, password_hash, name, role, branch_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, username, name, role, branch_id, active, organization_id`,
-          [orgId, username, pinHash, passwordHash, name, role, targetBranch])
+          `INSERT INTO users(organization_id, username, pin_hash, password_hash, name, role, branch_id, must_change_pin, must_change_password)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) RETURNING id, username, name, role, branch_id, active, organization_id`,
+          [orgId, username, pinHash, passwordHash, name, role, targetBranch, role !== 'cashier'])
         if (targetBranch) await tx.query(
           'INSERT INTO user_branches(organization_id, user_id, branch_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
           [orgId, rows[0].id, targetBranch])
@@ -7639,13 +7668,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         const pinErr = validateCashierPin(String(body.pin))
         if (pinErr) fail(pinErr)
         vals.push(await hashPin(String(body.pin))); sets.push(`pin_hash=$${vals.length}`)
-        sets.push('must_change_pin=false')
+        sets.push(userMatch[1] === user.id ? 'must_change_pin=false' : 'must_change_pin=true')
       }
       if (body.password !== undefined) {
         const pwErr = validateStrongPassword(String(body.password), targetUser.username)
         if (pwErr) fail(pwErr)
         vals.push(await hashSecret(String(body.password))); sets.push(`password_hash=$${vals.length}`)
-        sets.push('must_change_password=false')
+        sets.push(userMatch[1] === user.id ? 'must_change_password=false' : 'must_change_password=true')
       }
       if (body.pin !== undefined || body.password !== undefined || changesRole)
         sets.push('credential_version=credential_version+1')
