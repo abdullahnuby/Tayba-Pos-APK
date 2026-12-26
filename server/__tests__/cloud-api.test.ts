@@ -7,6 +7,7 @@ import path from 'node:path'
 import { handleRequest } from '../app'
 import { gunzipSync } from 'node:zlib'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let cookie = ''
@@ -453,6 +454,7 @@ describe('cloud API', () => {
       username: 'cashier1', pin: '246810', name: 'كاشير', role: 'cashier', branchId,
     })
     expect(cashier.status).toBe(201)
+    await markCredentialUpgraded(db, cashier.data.id)
     const adminCookie = cookie
     await call('POST', '/api/auth/login', { username: 'cashier1', pin: '246810', shopCode: orgShopCode }, false)
     expect((await call('GET','/api/customers/export.csv')).status).toBe(403)

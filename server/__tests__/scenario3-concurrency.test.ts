@@ -224,6 +224,10 @@ describe('scenario3 concurrency: same idempotency key racing itself', () => {
     const body = {
       category: 'مصروف سباق', amount: 50, expenseType: 'operating',
       paymentMethod: 'cash', idempotencyKey: 's3-expense-race',
+      // Cash sales now land in the drawer, not the treasury (Claude
+      // review #2 P1-2), so a treasury expense needs the overdraft
+      // confirm here; the race under test is idempotency, not funding.
+      confirmOverdraft: true,
     }
     // A parks right before inserting; B inserts; A resumes.
     const { aRes, bRes } = await race('INSERT INTO expenses', 'before',

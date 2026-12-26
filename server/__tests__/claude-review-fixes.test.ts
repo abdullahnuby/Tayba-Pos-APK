@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let cookie = ''
@@ -98,6 +99,7 @@ async function makeCashier(username: string, pin: string) {
     username, pin, name: username, role: 'cashier', branchId,
   })
   expect(created.status, JSON.stringify(created.data)).toBe(201)
+  await markCredentialUpgraded(db, created.data.id)
   const login = await call('POST', '/api/auth/login',
     { username, pin, shopCode }, '')
   expect(login.status, JSON.stringify(login.data)).toBe(200)

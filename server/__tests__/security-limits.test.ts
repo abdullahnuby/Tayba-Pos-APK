@@ -257,7 +257,7 @@ describe('Secure cookie + security headers', () => {
     expect(CONTENT_SECURITY_POLICY).toContain("object-src 'none'")
     expect(CONTENT_SECURITY_POLICY).toContain("frame-ancestors 'none'")
     expect(PERMISSIONS_POLICY).toContain('camera=(self)')
-    expect(PERMISSIONS_POLICY).toContain('microphone=()')
+    expect(PERMISSIONS_POLICY).toContain('microphone=(self)')
   })
 
   it('vercel.json headers match the server constants (no drift)', () => {

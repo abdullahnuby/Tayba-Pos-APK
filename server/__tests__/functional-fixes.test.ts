@@ -10,6 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let cookie = ''
@@ -268,6 +269,7 @@ describe('functional package', () => {
       username: 'cashier-fn', pin: '246810', name: 'كاشير', role: 'cashier', branchId,
     })
     expect(cashier.status).toBe(201)
+    await markCredentialUpgraded(db, cashier.data.id)
     await call('POST', '/api/auth/login',
       { username: 'cashier-fn', pin: '246810', shopCode }, false)
     const wild = await call('GET', '/api/customers?q=%25%25')

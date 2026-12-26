@@ -36,3 +36,23 @@ android\app\build\outputs\apk\release\app-release.apk
 - ابنِ Release من جديد.
 
 هذا يسمح بتثبيت التحديث فوق النسخة الحالية بدون حذف بيانات SQLite المحلية، طالما ظل Application ID والتوقيع ثابتين.
+
+## دومين الـAPI الثابت وسلامة ملف التحميل (2026-12-26)
+
+- الـAPK يتصل دائمًا بـ `https://kayan-pos.vercel.app` (ثابت
+  `PRODUCTION_API_BASE` في `src/lib/api-base.ts`): ده دومين الإنتاج
+  الصحيح لعبدالله — نفس قاعدة بيانات الويب — ولا يُغيَّر، لأن تغييره
+  يفصل الـAPK عن بيانات المحل الحية. الويب نفسه يبقى same-origin.
+- زر التحميل `/download/kayan.apk` يحوّل لملف ثابت على Google Drive
+  (في `vercel.json`). سلامة الملف موثقة بهاش SHA-256 في
+  `public/apk-sha256.txt` ويُقدَّم على `/apk-sha256.txt`؛ أي استبدال
+  لملف Drive من غير تحديث الهاش يظهر فورًا عند المقارنة
+  (`sha256sum kayan-pos.apk`).
+- مع كل بناء/رفع APK جديد: شغّل
+  `node scripts/apk-sha256.mjs <path-to-apk>` قبل الرفع واعتمد
+  `public/apk-sha256.txt` المحدّث مع الإصدار. خطوة CI
+  «Record APK SHA-256» تسجل هاش البناء مع الـartifact أيضًا.
+- صلاحيات أندرويد (P2-13): مشروع Capacitor المتولد بلا
+  CAMERA/RECORD_AUDIO/INTERNET؛ سكربت
+  `scripts/ensure-android-permissions.mjs` يضيفها للمانيفست بعد
+  `cap sync` في CI وفي `scripts/prepare-android.mjs` محليًا.

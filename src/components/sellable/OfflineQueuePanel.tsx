@@ -33,8 +33,8 @@ const STATUS_LABEL: Record<QueuedSale['status'], string> = {
 
 const CONFLICT_ACTIONS: Array<{ strategy: ConflictStrategy; label: string; hint: string }> = [
   { strategy: 'adjust-to-available', label: 'قلّص للمتاح', hint: 'ينقص الكمية للي موجود فعلًا، ويشيل الصنف اللي اتحذف، ولو السعر اتغير مع نقص المخزون ياخد سعر السيرفر، ويعيد حساب الإجمالي' },
-  { strategy: 'accept-server-price', label: 'اقبل سعر السيرفر', hint: 'يثبت الكمية وياخد السعر الحالي' },
-  { strategy: 'retry-as-is', label: 'أعد كما هي', hint: 'تجاوز صريح: ممكن المخزون يبقى سالب — بصلاحية ومسؤولية' },
+  { strategy: 'accept-server-price', label: 'اقبل سعر السيرفر', hint: 'يثبت الكمية وياخد السعر/الضريبة الحاليين، ولو الإجمالي زاد عن اللي اتقبض ومفيش عميل الفرق بيتحسب خصم فرق سعر موثق والإجمالي يفضل قد المدفوع (فرق أكبر من 5% يحتاج مدير يزامن)' },
+  { strategy: 'retry-as-is', label: 'أعد كما هي', hint: 'تجاوز صريح بالسعر والضريبة الأصليين وممكن المخزون يبقى سالب — يحتاج مدير أو مالك يزامن الفاتورة' },
   { strategy: 'cancel', label: 'إلغاء الفاتورة', hint: 'مش هتتبعت تاني أبدًا' },
 ]
 
@@ -137,11 +137,23 @@ export function OfflineQueuePanel() {
   }
 
   function resolve(sale: QueuedSale, strategy: ConflictStrategy) {
-    if (strategy === 'retry-as-is' && !window.confirm('إعادة كما هي ممكن تخلي المخزون سالب على السيرفر. متأكد؟')) return
+    if (strategy === 'retry-as-is' && !window.confirm('إعادة كما هي بالسعر والضريبة الأصليين وممكن تخلي المخزون سالب على السيرفر، ولازم مدير أو مالك يزامنها. متأكد؟')) return
     if (strategy === 'cancel' && !window.confirm('إلغاء الفاتورة محليًا نهائيًا ومش هتتبعت؟')) return
+    const paidTaken = sale.payload.payments?.reduce((sum, pay) => sum + pay.amount, 0)
+      ?? sale.payload.paid ?? null
+    const riseWithoutCustomer = strategy === 'accept-server-price'
+      && !sale.payload.customerId && paidTaken != null
+      && sale.conflicts.some(c => c.reason === 'tax_changed'
+        || (c.serverPrice != null && c.clientPrice != null && c.serverPrice > c.clientPrice))
+    if (riseWithoutCustomer && !window.confirm(
+      'السعر/الضريبة على السيرفر أعلى من اللي العميل دفعه ومفيش عميل يتحمل الفرق. الفرق هيتحسب خصم فرق سعر موثق والإجمالي هيفضل قد المدفوع فعلًا، ولو الفرق أكبر من 5% لازم مدير يزامن الفاتورة. أكمل؟')) return
     try {
-      saleQueue.resolveConflict(sale.idempotencyKey, strategy)
-      toast.success('اتسجل الحل — الفاتورة رجعت لطابور المزامنة بنفس المفتاح')
+      const resolved = saleQueue.resolveConflict(sale.idempotencyKey, strategy)
+      const honored = resolved.payload.honorPaidTotal
+        && paidTaken != null && resolved.payload.total > paidTaken
+        && (resolved.payload.total - paidTaken) / resolved.payload.total > 0.05
+      if (honored) toast.warning('اتسجل الحل — فرق السعر أكبر من 5%، لازم مدير أو مالك يسجل دخوله ويزامن الفاتورة عشان تتطبق')
+      else toast.success('اتسجل الحل — الفاتورة رجعت لطابور المزامنة بنفس المفتاح')
       refresh()
       if (navigator.onLine) void sync()
     } catch (e) {
@@ -202,6 +214,14 @@ export function OfflineQueuePanel() {
           : 'في الوضع المحلي البيانات على الجهاز أصلًا؛ طابور المزامنة يخص وضع السيرفر.'}
       </HonestNote>
 
+      {!status.queuePersistence.ok && (
+        <div className="rounded-2xl border border-red-300 bg-red-50 p-3 text-sm font-black text-red-800" role="alert">
+          تخزين الجهاز مليان أو غير متاح — فواتير الأوفلاين مش محفوظة على الجهاز وممكن تضيع لو التطبيق اتقفل.
+          فضّي مساحة على الجهاز، وما تقفلش التطبيق، وحاول الحفظ/المزامنة تاني.
+          {status.queuePersistence.error ? ` (${status.queuePersistence.error})` : ''}
+        </div>
+      )}
+
       <div className="rounded-2xl border bg-muted/30 p-3">
         <div className="flex items-center gap-2 text-sm font-black"><ShoppingBasket className="size-4 text-[#0b2a5b]" /> بيع أوفلاين طارئ من الكاش</div>
         <p className="mt-1 text-[11px] leading-4 text-muted-foreground">الأسعار والمخزون من آخر كاش{status.catalog ? ` (${formatAge(status.catalog.ageMs)})` : ''} — التعارض الحقيقي بيتحسم عند المزامنة. مفتاح الفاتورة ثابت: <span dir="ltr" className="font-mono">{draftKey.slice(0, 18)}…</span></p>
@@ -258,7 +278,7 @@ export function OfflineQueuePanel() {
                       <td className="kt-hide-sm">{sale.payload.paymentMethod}</td>
                       <td className="kt-num">{sale.attempts}</td>
                       <td>{sale.status === 'failed' && (
-                        <Button variant="outline" size="sm" className="h-9 rounded-lg text-[11px]" onClick={() => { saleQueue.requeue(sale.idempotencyKey); refresh(); if (navigator.onLine) void sync() }}>
+                        <Button variant="outline" size="sm" className="h-9 rounded-lg text-[11px]" onClick={() => { try { saleQueue.requeue(sale.idempotencyKey) } catch (e) { toast.error(e instanceof Error ? e.message : 'تعذر حفظ الفاتورة على الجهاز') } refresh(); if (navigator.onLine) void sync() }}>
                           إعادة للطابور
                         </Button>
                       )}</td>
@@ -271,7 +291,7 @@ export function OfflineQueuePanel() {
                             <div className="mt-1 space-y-2">
                               {sale.conflicts.map((c, i) => (
                                 <p key={i} className="font-bold text-[#92400e]">
-                                  {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason === 'unknown_variant' ? 'صنف اتحذف أو مش موجود على السيرفر' : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
+                                  {c.reason === 'insufficient_stock' ? 'مخزون غير كافٍ' : c.reason === 'price_changed' ? 'السعر اتغير' : c.reason === 'unknown_variant' ? 'صنف اتحذف أو مش موجود على السيرفر' : c.reason === 'tax_changed' ? `الضريبة اتغيرت على السيرفر (بقت ${c.serverTaxRate ?? '؟'}%${c.serverTaxInclusive ? ' ضمن السعر' : ''})` : c.reason}: مطلوب {c.requested}، متاح {c.available ?? '؟'}{c.serverPrice != null ? `، سعر السيرفر ${c.serverPrice} ج` : ''}
                                 </p>
                               ))}
                               <div className="flex flex-wrap gap-1.5">

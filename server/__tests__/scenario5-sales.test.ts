@@ -30,6 +30,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let ownerCookie = ''
@@ -375,6 +376,7 @@ describe('scenario5 sales combinations', () => {
         username, pin, role: 'cashier', name: username, branchId,
       })
       expect(r.status, JSON.stringify(r.data)).toBe(201)
+      await markCredentialUpgraded(db, r.data.id)
       const session = await login(username, pin)
       expect(session.status, JSON.stringify(session.data)).toBe(200)
       expect((await call('POST', '/api/register-sessions',

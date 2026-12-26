@@ -17,6 +17,7 @@
     "electron:build:linux": "npm run build && electron-builder --linux",
     "electron:build:mac": "npm run build && electron-builder --mac",
     "typecheck": "tsc -b --pretty false",
+    "pretest": "node scripts/extract-pwa-assets.mjs",
     "test": "vitest run",
     "cap:sync": "node scripts/prepare-android.mjs",
     "cap:open": "npx cap open android",

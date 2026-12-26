@@ -300,7 +300,7 @@ export function backupLimits() {
 // branches are upserted (never deleted: users/sessions point at them) and
 // sales.online_order_id is back-filled after online_orders exist.
 export const BACKUP_TABLES = [
-  'branches', 'warehouses', 'categories', 'brands', 'settings', 'online_order_sequences',
+  'branches', 'warehouses', 'user_warehouses', 'categories', 'brands', 'settings', 'online_order_sequences',
   'customers', 'suppliers', 'products', 'product_variants', 'warehouse_inventory',
   'warehouse_stocktake_sessions', 'warehouse_stocktake_items', 'branch_inventory',
   'document_sequences', 'register_sessions', 'recurring_expenses',
@@ -321,7 +321,7 @@ const BACKUP_TABLE_SET = new Set<string>(BACKUP_TABLES)
 const FORBIDDEN_TABLES = new Set([
   'organizations', 'subscription_plans', 'subscriptions', 'payment_transactions',
   'sessions', 'drive_connections', 'drive_oauth_states', 'users', 'user_branches',
-  'organization_onboarding', 'audit_logs', 'error_logs', 'backup_records', 'user_warehouses',
+  'organization_onboarding', 'audit_logs', 'error_logs', 'backup_records',
   'backup_snapshots', 'login_attempts', 'eta_documents', 'hardware_jobs',
 ])
 
@@ -331,6 +331,7 @@ const FORBIDDEN_TABLES = new Set([
 const COLUMN_SPECS: Record<BackupTable, string> = {
   branches: 'id:uuid! code:text! name:text! address:text phone:text active:boolean! created_at:timestamptz! organization_id:uuid!',
   warehouses: 'id:uuid! organization_id:uuid! branch_id:uuid! name:text! code:text is_sellable:boolean! include_in_store:boolean! priority:integer! allow_negative:boolean! active:boolean! created_at:timestamptz! updated_at:timestamptz!',
+  user_warehouses: 'organization_id:uuid! user_id:uuid! warehouse_id:uuid! created_at:timestamptz!',
   categories: 'id:uuid! name:text! created_at:timestamptz! organization_id:uuid!',
   brands: 'id:uuid! name:text! created_at:timestamptz! organization_id:uuid!',
   settings: 'key:text! value:text! organization_id:uuid!',
@@ -388,6 +389,7 @@ const PRIMARY_KEYS: Partial<Record<BackupTable, string[]>> = {
   online_order_sequences: ['organization_id', 'date_key'],
   branch_inventory: ['branch_id', 'variant_id'],
   warehouse_inventory: ['warehouse_id', 'variant_id'],
+  user_warehouses: ['user_id', 'warehouse_id'],
   warehouse_stocktake_items: ['session_id', 'variant_id'],
   document_sequences: ['branch_id', 'document_type', 'date_key'],
   offline_sale_sync: ['organization_id', 'device_id', 'idempotency_key'],
@@ -400,6 +402,7 @@ const primaryKeyOf = (t: BackupTable) => PRIMARY_KEYS[t] ?? ['id']
 const FOREIGN_KEYS: Partial<Record<BackupTable, Array<[string, string]>>> = {
   branches: [['organization_id', 'organizations']],
   warehouses: [['branch_id', 'branches'], ['organization_id', 'organizations']],
+  user_warehouses: [['organization_id', 'organizations'], ['user_id', 'users'], ['warehouse_id', 'warehouses']],
   categories: [['organization_id', 'organizations']],
   brands: [['organization_id', 'organizations']],
   settings: [['organization_id', 'organizations']],
@@ -660,6 +663,10 @@ export interface RestoreOptions {
 }
 export interface VerifiedBackup {
   signed: boolean
+  // False for backups taken before user_warehouses joined the backup
+  // (P1-7): restore then preserves current assignments instead of
+  // wiping them (a user with no assignments is unrestricted).
+  hasUserWarehouses: boolean
   legacyUnsigned: boolean
   tables: Record<BackupTable, any[]>
   totalRows: number
@@ -733,7 +740,7 @@ export function verifyShopBackup(
   // tables: they restore with branch stock, and the next request's
   // warehouse ensure migrates each branch into its single warehouse.
   const WAREHOUSE_TABLES = new Set(['warehouses', 'warehouse_inventory',
-    'warehouse_stocktake_sessions', 'warehouse_stocktake_items'])
+    'warehouse_stocktake_sessions', 'warehouse_stocktake_items', 'user_warehouses'])
   for (const table of BACKUP_TABLES) {
     if (!(table in backup.tables)) {
       if (WAREHOUSE_TABLES.has(table)) { tables[table] = []; continue }
@@ -759,7 +766,7 @@ export function verifyShopBackup(
   const bytes = Buffer.byteLength(JSON.stringify(backup), 'utf8')
   if (bytes > limits.maxBytes)
     throw new RestoreError('حجم النسخة أكبر من الحد المسموح — الاستعادة مرفوضة', 413)
-  return { signed, legacyUnsigned: !signed, tables, totalRows, idsByTable }
+  return { signed, legacyUnsigned: !signed, hasUserWarehouses: 'user_warehouses' in backup.tables, tables, totalRows, idsByTable }
 }
 
 // Ownership predicate for export/delete: rows of this shop, plus legacy
@@ -824,6 +831,14 @@ async function ensureOnlineOrderTaxColumns(db: Db): Promise<void> {
   await db.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS idempotency_key text')
   await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_expenses_org_idempotency
     ON expenses(organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL`)
+  // P1-7: warehouse assignments are part of the backup; make sure the
+  // table exists even if no warehouse screen ran the app-side ensure yet.
+  await db.query(`CREATE TABLE IF NOT EXISTS user_warehouses (
+    organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    warehouse_id uuid NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, warehouse_id))`)
 }
 
 async function exportShopDataTx(db: Db, organizationId: string) {
@@ -1085,6 +1100,25 @@ export async function restoreShopBackup(
           updates ? `ON CONFLICT (id) DO UPDATE SET ${updates}` : 'ON CONFLICT (id) DO NOTHING')
       }
 
+      // P1-7: a backup from before user_warehouses was backed up carries
+      // no assignments; restoring it must not silently un-restrict every
+      // user, so current assignments are captured and re-applied below
+      // for warehouses that still exist after the restore.
+      let preservedAssignments = verified.hasUserWarehouses ? [] : await tx.query(
+        `SELECT organization_id, user_id, warehouse_id, created_at
+           FROM user_warehouses WHERE organization_id = $1`, [organizationId])
+        .catch(() => [] as any[])
+      if (preservedAssignments.length) {
+        // Only assignments of this shop's current users survive; adding
+        // them to ownUserIds stops cleanRow nulling their user_id (the
+        // old backup may not reference them anywhere else).
+        const validUsers = new Set((await tx.query(
+          `SELECT id FROM users WHERE organization_id = $1 AND id = ANY($2::uuid[])`,
+          [organizationId, [...new Set(preservedAssignments.map((r: any) => r.user_id))]]))
+          .map((r: any) => r.id))
+        preservedAssignments = preservedAssignments.filter((r: any) => validUsers.has(r.user_id))
+        for (const id of validUsers) ownUserIds.add(id)
+      }
       // Delete current shop data, children first, explicitly per table —
       // never relying on cascade (RESTRICT FKs to variants/sales/...).
       await tx.query('DELETE FROM user_warehouses WHERE organization_id = $1', [organizationId])
@@ -1097,7 +1131,12 @@ export async function restoreShopBackup(
       const restored: Record<string, number> = {}
       for (const table of BACKUP_TABLES) {
         if (table === 'branches') { restored[table] = verified.tables.branches.length; continue }
-        restored[table] = await insertRows(table, verified.tables[table])
+        // Assignments of a since-deleted user are dropped, not nulled
+        // (user_id is part of the PK); a foreign user already rejected.
+        const rows = table === 'user_warehouses'
+          ? verified.tables[table].filter((r) => ownUserIds.has(r.user_id))
+          : verified.tables[table]
+        restored[table] = await insertRows(table, rows)
       }
       // Pre-warehouse backup: each branch's restored stock enters one
       // warehouse named after the branch (migration 0020 rules).
@@ -1115,6 +1154,17 @@ export async function restoreShopBackup(
          JOIN LATERAL (SELECT id FROM warehouses WHERE branch_id = bi.branch_id
            ORDER BY priority, created_at, id LIMIT 1) w ON true
          ON CONFLICT (warehouse_id, variant_id) DO NOTHING`, [organizationId])
+      if (preservedAssignments.length) {
+        const live = new Set((await tx.query(
+          'SELECT id FROM warehouses WHERE organization_id = $1', [organizationId]))
+          .map((r: any) => r.id))
+        const keep = preservedAssignments
+          .filter((r: any) => live.has(r.warehouse_id))
+          .map((r: any) => ({ ...r, created_at: r.created_at instanceof Date
+            ? r.created_at.toISOString() : r.created_at }))
+        restored.user_warehouses = await insertRows('user_warehouses', keep,
+          'ON CONFLICT DO NOTHING')
+      }
       // Historical lines from a pre-warehouse backup belong to their
       // branch's (single, migrated) warehouse — same as migration 0020.
       const firstWh = (branchExpr: string) =>

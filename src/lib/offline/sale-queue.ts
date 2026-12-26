@@ -14,7 +14,9 @@
 import { scopeMatches, type OfflineScope } from './scope'
 import {
   defaultStorage,
+  isPersistentStorage,
   newId,
+  readableLocalStorage,
   payloadFingerprint,
   roundMoney,
   writeJson,
@@ -70,6 +72,23 @@ export interface OfflineSalePayload {
   note: string | null
   /** Set only by the 'retry-as-is' conflict resolution. */
   allowNegativeStock?: boolean
+  /**
+   * Set by accept-server-price / adjust-to-available when the server
+   * total rose above the amount actually taken and there is no customer
+   * to carry the difference: the server books the shortfall as an
+   * audited price-difference discount so the invoice total equals the
+   * money already in the drawer (never an invented receivable).
+   */
+  honorPaidTotal?: boolean
+  /** Total the customer actually paid under, before the rise. The server
+   *  verifies paid >= this before honoring (partial payments refuse). */
+  offlineOriginalTotal?: number
+  /**
+   * Set only by 'retry-as-is': apply the sale at the exact price/tax
+   * terms it was rung up under. Manager-only on the server, like
+   * allowNegativeStock.
+   */
+  honorOfflineTerms?: boolean
 }
 
 export interface OfflineSaleInput {
@@ -91,6 +110,9 @@ export interface OfflineSaleInput {
   taxInclusive?: boolean
   note?: string | null
   allowNegativeStock?: boolean
+  honorPaidTotal?: boolean
+  offlineOriginalTotal?: number
+  honorOfflineTerms?: boolean
 }
 
 export interface SaleConflict {
@@ -104,6 +126,9 @@ export interface SaleConflict {
    *  as pieces AND as a dozen at different per-piece prices. */
   factor?: number
   unit?: string
+  /** tax_changed conflicts: the shop tax terms now in force. */
+  serverTaxRate?: number
+  serverTaxInclusive?: boolean
 }
 
 export interface ConflictResolution {
@@ -135,6 +160,29 @@ export interface QueuedSale {
   updatedAt: string
 }
 
+/**
+ * The queue could not be persisted (storage full / unavailable). Thrown
+ * by human-facing actions (enqueue, conflict resolution, requeue) so the
+ * seller is told immediately and keeps the cart — a sale must never be
+ * reported saved when it only exists in memory and a reload would lose it.
+ */
+export class QueuePersistenceError extends Error {
+  constructor(cause: string) {
+    super(`تعذّر حفظ الفاتورة على الجهاز (التخزين مليان أو غير متاح: ${cause}) — الفاتورة ما اتحفظتش، فضّي مساحة وحاول تاني وما تسلّمش البضاعة قبل ما تتحفظ`)
+    this.name = 'QueuePersistenceError'
+  }
+}
+
+export interface QueuePersistenceStatus {
+  /** True when the queue is durably stored (or storage is injected). */
+  ok: boolean
+  /** Storage backend survives a reload. */
+  persistent: boolean
+  /** In-memory state is ahead of storage (last write failed). */
+  dirty: boolean
+  error: string | null
+}
+
 export class IdempotencyConflictError extends Error {
   constructor(key: string) {
     super(
@@ -146,6 +194,8 @@ export class IdempotencyConflictError extends Error {
 
 export interface SaleQueueOptions {
   storage?: KeyValueStorage
+  /** Override persistence detection (injected storage defaults to trusted). */
+  persistent?: boolean
   scope?: OfflineScope | null
   now?: () => number
   /** Base for exponential backoff; attempt n waits base * 2^(n-1), capped. */
@@ -236,6 +286,10 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
       ? roundMoney(net + roundMoney(net * taxRate / 100)) : net,
     note: input.note ?? null,
     ...(input.allowNegativeStock ? { allowNegativeStock: true } : {}),
+    ...(input.honorPaidTotal ? { honorPaidTotal: true } : {}),
+    ...(input.honorPaidTotal && input.offlineOriginalTotal != null
+      ? { offlineOriginalTotal: roundMoney(Number(input.offlineOriginalTotal)) } : {}),
+    ...(input.honorOfflineTerms ? { honorOfflineTerms: true } : {}),
   }
 }
 
@@ -273,6 +327,8 @@ export class SaleQueue {
    *  until reload, and the next successful save flushes everything. */
   private memory: QueuedSale[] | null = null
   private memoryDirty = false
+  private persistent: boolean
+  private lastPersistenceError: string | null = null
   private quarantinedRaw: string | null = null
   private now: () => number
   private baseRetryMs: number
@@ -282,7 +338,13 @@ export class SaleQueue {
 
   constructor(options: SaleQueueOptions = {}) {
     this.scope = options.scope ?? null
-    this.storage = options.storage ?? defaultStorage()
+    // Prefer readable localStorage over the memory fallback: a full
+    // storage must fail writes loudly (enqueue throws) instead of
+    // silently "saving" sales into memory that a reload would lose,
+    // and existing queued sales must stay visible.
+    this.storage = options.storage ?? readableLocalStorage() ?? defaultStorage()
+    this.persistent = options.persistent
+      ?? (options.storage ? true : isPersistentStorage(this.storage))
     this.now = options.now ?? (() => Date.now())
     this.baseRetryMs = options.baseRetryMs ?? DEFAULT_BASE_RETRY_MS
     this.maxRetryMs = options.maxRetryMs ?? DEFAULT_MAX_RETRY_MS
@@ -424,16 +486,50 @@ export class SaleQueue {
     return sales
   }
 
-  private saveAll(sales: QueuedSale[]): void {
+  private saveAll(sales: QueuedSale[]): boolean {
     this.memory = structuredClone(sales)
+    if (!this.persistent) {
+      // Memory-only backend: nothing here survives a reload. Keep the
+      // in-memory copy for this session, but report not-saved so
+      // human-facing actions throw instead of claiming success.
+      this.memoryDirty = true
+      this.lastPersistenceError = 'persistent storage unavailable'
+      return false
+    }
     try {
       writeJson(this.storage, SALE_QUEUE_KEY, sales)
       this.memoryDirty = false
-    } catch {
+      this.lastPersistenceError = null
+      return true
+    } catch (e) {
       // Quota/private-mode: keep serving from memory; a later save
-      // retries persistence. Never throw into sync/checkout paths.
+      // retries persistence. Sync marks must not throw (the sale is
+      // safe in memory + idempotency key), but enqueue/resolve/requeue
+      // check this result and surface the failure to the seller.
       this.memoryDirty = true
+      this.lastPersistenceError = e instanceof Error ? e.message : String(e)
+      return false
     }
+  }
+
+  /** Durability of the queue right now, for UI warnings. */
+  persistenceStatus(): QueuePersistenceStatus {
+    return {
+      ok: this.persistent && !this.memoryDirty,
+      persistent: this.persistent,
+      dirty: this.memoryDirty,
+      error: this.lastPersistenceError,
+    }
+  }
+
+  /** Retry persisting the in-memory queue (e.g. after freeing space). */
+  flushPersistence(): boolean {
+    if (!this.memoryDirty) return this.persistent
+    return this.saveAll(this.loadAll())
+  }
+
+  private requirePersisted(saved: boolean): void {
+    if (!saved) throw new QueuePersistenceError(this.lastPersistenceError ?? 'unknown')
   }
 
   private touch(sale: QueuedSale): void {
@@ -475,6 +571,9 @@ export class SaleQueue {
       if (payloadFingerprint(existingRest) !== payloadFingerprint(newRest)) {
         throw new IdempotencyConflictError(key)
       }
+      // A deduped sale that never reached storage is still not saved:
+      // retry the write (space may have freed) and fail loudly if not.
+      if (this.memoryDirty || !this.persistent) this.requirePersisted(this.flushPersistence())
       return { sale: existing, deduped: true }
     }
     const nowIso = new Date(this.now()).toISOString()
@@ -494,7 +593,10 @@ export class SaleQueue {
       updatedAt: nowIso,
     }
     sales.push(sale)
-    this.saveAll(sales)
+    // Never report "saved" for a memory-only copy: the caller keeps the
+    // cart and warns the seller. The entry stays in memory so a sync
+    // before reload can still apply it exactly once (same key).
+    this.requirePersisted(this.saveAll(sales))
     return { sale, deduped: false }
   }
 
@@ -603,7 +705,7 @@ export class SaleQueue {
       sale.status = 'pending'
       sale.nextRetryAt = null
       sale.lastError = null
-    })
+    }, true)
   }
 
   /**
@@ -618,14 +720,37 @@ export class SaleQueue {
       }
       const at = new Date(this.now()).toISOString()
       let detail = ''
+      // Money actually taken at the counter, and whether it covered the
+      // original total in full. When a server price/tax rise pushes the
+      // new total above that and no customer can carry the difference,
+      // honorPaidTotal tells the server to book the shortfall as an
+      // audited price-difference discount — otherwise the resubmitted
+      // sale is rejected forever as partial payment without a customer.
+      const paidTaken = sale.payload.payments?.length
+        ? roundMoney(sale.payload.payments.reduce((sum, pay) => sum + pay.amount, 0))
+        : sale.payload.paid ?? null
+      const paidInFull = paidTaken != null && paidTaken >= sale.payload.total - 0.01
+      // Cash tendered over the original total was handed back as change;
+      // only the original total stayed in the drawer.
+      const keptPaid = paidTaken != null ? Math.min(paidTaken, sale.payload.total) : null
+      const taxChanged = sale.conflicts.some((c) => c.reason === 'tax_changed')
+      const honorFor = (newTotal: number): boolean =>
+        !sale.payload.customerId && paidInFull
+        && (newTotal > (keptPaid as number) + 0.005 || taxChanged)
+      const honorDetail = (newTotal: number): string =>
+        `honorPaidTotal: total ${newTotal} over paid ${keptPaid}, difference booked as price-difference discount; `
 
       if (strategy === 'cancel') {
         sale.status = 'cancelled'
         detail = 'Cancelled locally; will not be sent again'
       } else if (strategy === 'retry-as-is') {
-        sale.payload = { ...sale.payload, allowNegativeStock: true }
+        // Force means the original terms: stock may go negative AND the
+        // price/tax the customer actually paid under is honored. Without
+        // honorOfflineTerms a price_changed sale conflicted forever.
+        const { honorPaidTotal: _dropped, ...rest } = sale.payload
+        sale.payload = { ...rest, allowNegativeStock: true, honorOfflineTerms: true }
         sale.status = 'pending'
-        detail = 'Forced retry; server may drive stock negative'
+        detail = 'Forced retry at original price/tax terms; server may drive stock negative (manager-only)'
       } else if (strategy === 'adjust-to-available') {
         const items: OfflineSaleItem[] = []
         // Available stock is shared across lines of one variant (piece +
@@ -682,17 +807,24 @@ export class SaleQueue {
           let payments = sale.payload.payments
           let paid = sale.payload.paid
           if (payments?.length) {
-            let room = total
+            let room = Math.min(total, sale.payload.total)
             payments = [...payments]
               .sort((a, b) => (a.method === 'cash' ? 1 : 0) - (b.method === 'cash' ? 1 : 0))
               .map(pay => { const kept = roundMoney(Math.min(pay.amount, room)); room = roundMoney(room - kept); return { ...pay, amount: kept } })
               .filter(pay => pay.amount > 0)
             paid = roundMoney(payments.reduce((sum, pay) => sum + pay.amount, 0))
           } else if (paid != null) {
-            paid = Math.min(paid, total)
+            paid = Math.min(paid, total, sale.payload.total)
           }
+          const honor = honorFor(total)
+          if (honor) detail += honorDetail(total)
           sale.payload = normalizeSalePayload(
-            { ...sale.payload, items, discount, payments, paid },
+            {
+              ...sale.payload, items, discount, payments, paid,
+              honorPaidTotal: honor || undefined,
+              offlineOriginalTotal: honor ? sale.payload.total : undefined,
+              honorOfflineTerms: undefined,
+            },
             this.now(),
           )
           sale.status = 'pending'
@@ -712,6 +844,15 @@ export class SaleQueue {
           }
           return item
         })
+        // A tax rise arrives as its own conflict: adopt the server tax
+        // terms so the queued total matches what sync will compute.
+        const taxConflict = sale.conflicts.find(
+          (c) => c.reason === 'tax_changed' && c.serverTaxRate != null)
+        const taxRate = taxConflict ? taxConflict.serverTaxRate : sale.payload.taxRate
+        const taxInclusive = taxConflict
+          ? Boolean(taxConflict.serverTaxInclusive) : sale.payload.taxInclusive
+        if (taxConflict)
+          detail += `tax ${sale.payload.taxRate ?? 0}% -> ${taxRate}%; `
         // A price DROP can leave discount over the new subtotal and a
         // card payment over the new total — both terminally rejected at
         // sync. Cap them like adjust-to-available (excess refunded).
@@ -719,22 +860,30 @@ export class SaleQueue {
           (sum, i) => sum + i.quantity * roundMoney(i.unitPrice), 0))
         const discount = Math.min(sale.payload.discount, subtotal)
         const net = roundMoney(subtotal - discount)
-        const total = sale.payload.taxRate && !sale.payload.taxInclusive
-          ? roundMoney(net + roundMoney(net * sale.payload.taxRate / 100)) : net
+        const total = taxRate && !taxInclusive
+          ? roundMoney(net + roundMoney(net * taxRate / 100)) : net
         let payments = sale.payload.payments
         let paid = sale.payload.paid
         if (payments?.length) {
-          let room = total
+          let room = Math.min(total, sale.payload.total)
           payments = [...payments]
             .sort((a, b) => (a.method === 'cash' ? 1 : 0) - (b.method === 'cash' ? 1 : 0))
             .map(pay => { const kept = roundMoney(Math.min(pay.amount, room)); room = roundMoney(room - kept); return { ...pay, amount: kept } })
             .filter(pay => pay.amount > 0)
           paid = roundMoney(payments.reduce((sum, pay) => sum + pay.amount, 0))
         } else if (paid != null) {
-          paid = Math.min(paid, total)
+          paid = Math.min(paid, total, sale.payload.total)
         }
+        const honor = honorFor(total)
+        if (honor) detail += honorDetail(total)
         sale.payload = normalizeSalePayload(
-          { ...sale.payload, items, discount, payments, paid },
+          {
+            ...sale.payload, items, discount, payments, paid,
+            ...(taxConflict ? { taxRate, taxInclusive } : {}),
+            honorPaidTotal: honor || undefined,
+            offlineOriginalTotal: honor ? sale.payload.total : undefined,
+            honorOfflineTerms: undefined,
+          },
           this.now(),
         )
         sale.status = 'pending'
@@ -745,7 +894,7 @@ export class SaleQueue {
       sale.nextRetryAt = null
       sale.lastError = null
       sale.resolutions.push({ strategy, at, detail: detail.trim() || strategy })
-    })
+    }, true)
   }
 
   /** Drop synced/cancelled entries older than maxAgeMs. Returns removed count.
@@ -766,13 +915,18 @@ export class SaleQueue {
     return sales.length - kept.length
   }
 
-  private update(key: string, mutate: (sale: QueuedSale) => void): QueuedSale {
+  private update(
+    key: string,
+    mutate: (sale: QueuedSale) => void,
+    requirePersist = false,
+  ): QueuedSale {
     const sales = this.loadAll()
     const sale = sales.find((s) => s.idempotencyKey === key)
     if (!sale) throw new Error(`Queued sale not found: ${key}`)
     mutate(sale)
     this.touch(sale)
-    this.saveAll(sales)
+    const saved = this.saveAll(sales)
+    if (requirePersist) this.requirePersisted(saved)
     return sale
   }
 }

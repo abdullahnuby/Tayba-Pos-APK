@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { handleRequest } from '../app'
 import { exportShopData, restoreShopBackup } from '../drive'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 function wrap(pg: PGlite): Db {
   const self: Db = {
@@ -475,7 +476,9 @@ describe('branch invoice mixes warehouses', () => {
       { variantId: v, quantity: 2, unitCost: 20, warehouseId: kidsWh },
     ])
     expect(purchase.status).toBe(201)
-    const voided = await call('PATCH', `/api/purchases/${purchase.data.id}`, {})
+    // Voiding requires the explicit action (review #2): a bare PATCH used
+    // to cancel the invoice.
+    const voided = await call('PATCH', `/api/purchases/${purchase.data.id}`, { action: 'void' })
     expect(voided.status, JSON.stringify(voided.data)).toBe(200)
     expect(await whStock(menWh, v)).toBe(0)
     expect(await whStock(kidsWh, v)).toBe(0)
@@ -840,8 +843,12 @@ describe('online store reserves from store warehouses only', () => {
 describe('accounts, alerts and warehouse lifecycle', () => {
   it('76) warehouse expense hits that warehouse accounts only', async () => {
     const before = (await call('GET', `/api/warehouses/${kidsWh}`)).data.accounts
+    // Cash sales now book to the drawer, not the treasury (review #2),
+    // so a treasury-paid expense needs the explicit overdraft confirm
+    // until a drawer->treasury sweep exists.
     const res = await call('POST', '/api/expenses', {
       title: 'نقل بضاعة أطفال', amount: 120, category: 'تشغيل', warehouseId: kidsWh,
+      confirmOverdraft: true,
     })
     expect(res.status, JSON.stringify(res.data)).toBe(201)
     const after = (await call('GET', `/api/warehouses/${kidsWh}`)).data.accounts
@@ -945,6 +952,7 @@ describe('accounts, alerts and warehouse lifecycle', () => {
       name: 'كاشير مخازن', username: 'whcashier', role: 'cashier', pin: '246810', branchId,
     })
     expect([200, 201]).toContain(user.status)
+    await markCredentialUpgraded(db, user.data.id)
     const login = await call('POST', '/api/auth/login', {
       username: 'whcashier', pin: '246810', shopCode,
     }, false)

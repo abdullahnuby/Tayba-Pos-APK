@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let shopCode = ''
@@ -83,11 +84,13 @@ beforeAll(async () => {
     username: 'cashier1', pin: '246810', name: 'كاشير', role: 'cashier', branchId,
   }, adminCookie)
   cashierId = cashier.data.id
+  await markCredentialUpgraded(db, cashierId)
   const manager = await call('POST', '/api/users', {
     username: 'manager1', pin: '975310', password: 'ManagerPass2026',
     name: 'مدير', role: 'manager', branchId,
   }, adminCookie)
   managerId = manager.data.id
+  await markCredentialUpgraded(db, managerId)
   cashierCookie = (await login('cashier1', '246810')).cookie
 }, 60000)
 
@@ -251,9 +254,10 @@ describe('security hardening', () => {
       shiftId: ownShift.id, createdAt: new Date().toISOString() })
     expect(okSync.data.results[0].status).toBe('applied')
     // Cash sale with no shift anywhere: a fresh cashier with no shift.
-    await call('POST', '/api/users', {
+    const noshift = await call('POST', '/api/users', {
       username: 'noshift', pin: '667788', name: 'بلا وردية', role: 'cashier', branchId,
     }, adminCookie)
+    await markCredentialUpgraded(db, noshift.data.id)
     const noShiftCookie = (await login('noshift', '667788')).cookie
     const noShift = await sync({ ...base, idempotencyKey: 'sec-noshift',
       createdAt: new Date().toISOString() }, noShiftCookie)

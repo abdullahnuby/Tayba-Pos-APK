@@ -10,6 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let ownerCookie = ''
@@ -53,6 +54,7 @@ async function makeUser(username: string, pin: string, role = 'cashier', passwor
     ...(password ? { password } : {}),
   })
   expect(r.status, JSON.stringify(r.data)).toBe(201)
+  await markCredentialUpgraded(db, r.data.id)
   return r.data
 }
 
@@ -87,11 +89,17 @@ describe('admin credential reset clears lockouts', () => {
     expect(reset.status, JSON.stringify(reset.data)).toBe(200)
     const relogin = await login('cash1', '975310')
     expect(relogin.status, JSON.stringify(relogin.data)).toBe(200)
+    // Admin reset re-arms the forced change: restricted until the cashier
+    // sets their own PIN, then the new PIN opens/closes the shift.
+    expect(relogin.data.user.mustChangeCredential).toBe(true)
+    const upgraded = await call('POST', '/api/auth/change-credential',
+      { currentSecret: '975310', newPin: '975311' }, relogin.cookie)
+    expect(upgraded.status, JSON.stringify(upgraded.data)).toBe(200)
     const shift = await call('POST', '/api/register-sessions',
-      { pin: '975310', openingFloat: 0 }, relogin.cookie)
+      { pin: '975311', openingFloat: 0 }, upgraded.cookie)
     expect(shift.status, JSON.stringify(shift.data)).toBe(201)
     const close = await call('PATCH', '/api/register-sessions',
-      { sessionId: shift.data.id, pin: '975310', closingFloat: 0 }, relogin.cookie)
+      { sessionId: shift.data.id, pin: '975311', closingFloat: 0 }, upgraded.cookie)
     expect(close.status, JSON.stringify(close.data)).toBe(200)
   })
 

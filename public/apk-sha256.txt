@@ -1,0 +1,8 @@
+# KAYAN POS Android APK — SHA-256 integrity record (P1-11)
+# Download: /download/kayan.apk (redirects to Google Drive)
+# Verify: sha256sum kayan-pos.apk  must equal the hash below.
+# Regenerate on every APK build/upload: node scripts/apk-sha256.mjs <apk>
+file: kayan-pos.apk
+sha256: 3cbc7b86bbfc10c15ae48933f787ae5917715062003514adb7ce10ec5b617394
+size_bytes: 7504122
+recorded_at: 2026-12-26T06:27:58.174Z

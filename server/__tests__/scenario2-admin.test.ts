@@ -13,6 +13,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest, assertValidPeriod, isValidDateOnly } from '../app'
 import { listBackupFiles, pruneBackupFiles } from '../drive'
+import { markCredentialUpgraded } from './activate-user'
 import type { Db } from '../db'
 
 let db: Db
@@ -145,6 +146,7 @@ describe('disabled branch / revoked primary grant', () => {
       username: 'cash1', pin: '246810', name: 'كاشير', role: 'cashier', branchId: branch2.data.id,
     })
     expect(cashier.status).toBe(201)
+    await markCredentialUpgraded(db, cashier.data.id)
     const session = await login('cash1', '246810')
     expect(session.status).toBe(200)
     const before = await call('GET', '/api/branches', undefined, session.cookie)
@@ -207,6 +209,7 @@ describe('platform admin takeover', () => {
       name: 'أدمن محل', role: 'admin', branchId,
     })
     expect(admin2.status, JSON.stringify(admin2.data)).toBe(201)
+    await markCredentialUpgraded(db, admin2.data.id)
     const session = await login('admin2', 'AdminTwo2026')
     expect(session.status).toBe(200)
     expect((await call('PATCH', `/api/users/${ownerId}`,

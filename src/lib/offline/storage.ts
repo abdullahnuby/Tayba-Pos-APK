@@ -48,6 +48,25 @@ export function isPersistentStorage(storage: KeyValueStorage): boolean {
   return !(storage instanceof MemoryStorage)
 }
 
+/**
+ * localStorage when it is merely full/private-mode-write-blocked but still
+ * readable. defaultStorage() falls back to memory in that case, which is
+ * fine for caches/drafts but fatal for the sale queue: existing queued
+ * sales would vanish from view and new ones would "save" into memory only.
+ * The queue uses this instead so reads see the real queue and a failed
+ * write surfaces as an error the seller can act on. Null only when
+ * localStorage is absent or unreadable (disabled storage).
+ */
+export function readableLocalStorage(): KeyValueStorage | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    localStorage.getItem('__kayan_offline_probe__')
+    return localStorage
+  } catch {
+    return null
+  }
+}
+
 /** Read + JSON.parse, returning null on missing/corrupt data (never throws). */
 export function readJson<T>(storage: KeyValueStorage, key: string): T | null {
   try {

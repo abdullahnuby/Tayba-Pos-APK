@@ -23,6 +23,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { handleRequest } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let ownerCookie = ''
@@ -71,6 +72,7 @@ async function makeUser(username: string, pin: string, role = 'cashier',
     ...(password ? { password } : {}),
   }, cookie)
   expect(r.status, JSON.stringify(r.data)).toBe(201)
+  await markCredentialUpgraded(db, r.data.id)
   return r.data
 }
 async function makeProduct(cookie: string, name: string, sku: string,

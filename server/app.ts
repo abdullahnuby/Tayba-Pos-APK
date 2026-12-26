@@ -58,7 +58,7 @@ export const CONTENT_SECURITY_POLICY = [
   'upgrade-insecure-requests',
 ].join('; ')
 export const PERMISSIONS_POLICY =
-  'camera=(self), microphone=(), geolocation=(), payment=(), usb=(self), serial=(), bluetooth=(), ' +
+  'camera=(self), microphone=(self), geolocation=(), payment=(), usb=(self), serial=(), bluetooth=(), ' +
   'accelerometer=(), gyroscope=(), magnetometer=(), midi=(), display-capture=(), fullscreen=(self)'
 export const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy': CONTENT_SECURITY_POLICY,
@@ -1696,10 +1696,11 @@ async function voidOnlineOrderSale(tx: Db, order: any, user: SessionUser) {
       ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [user.id, sale.branch_id]))[0]
   await tx.query(
     `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id,
-       entry_type, reference_type, reference_id, amount_out, note)
-     VALUES ($1,$2,$3,$4,'SALE_RETURN','online_order',$5,$6,$7)`,
+       entry_type, reference_type, reference_id, amount_out, note, account)
+     VALUES ($1,$2,$3,$4,'SALE_RETURN','online_order',$5,$6,$7,$8)`,
     [order.organization_id, sale.branch_id, session?.id || sale.register_session_id || null,
-     user.id, order.id, money(sale.total), `رد قيمة مرتجع طلب متجر ${order.order_no}`])
+     user.id, order.id, money(sale.total), `رد قيمة مرتجع طلب متجر ${order.order_no}`,
+     (session?.id || sale.register_session_id) ? 'drawer' : 'treasury'])
 }
 
 
@@ -2025,71 +2026,87 @@ async function generateDueRecurring(tx: Db, orgId: string, branchId: string, use
       ? String(r.start_date).slice(0, 10) : null
     const endDate = isValidDateOnly(String(r.end_date || '').slice(0, 10))
       ? String(r.end_date).slice(0, 10) : null
-    const startPeriod = (startDate || today).slice(0, 7)
-    // Only the CURRENT period is ever generated. A start date (or a long
-    // pause) in the past must not backfill months of expenses and drain
-    // the treasury in one lazy read; past months are skipped for good.
+    const createdPeriod = r.created_at
+      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
+          .format(new Date(r.created_at)).slice(0, 7) : ''
+    const startPeriod = startDate ? startDate.slice(0, 7)
+      : (/^\d{4}-\d{2}$/.test(createdPeriod) ? createdPeriod : period)
     if (startPeriod > period) continue
     if (startDate && startDate > today) continue
-    if (r.last_generated_period && String(r.last_generated_period) >= period) continue
+    const lastGenerated = r.last_generated_period
+      ? String(r.last_generated_period).slice(0, 7) : null
+    if (lastGenerated && lastGenerated >= period) continue
     const dueDay = Math.min(28, Math.max(1, Number(r.day_of_month || 1)))
-    // First period: never post dated before the start date. Starting on
-    // the 20th with day_of_month=1 posts on the 20th, not backdated to
-    // the 1st; starting on the 20th with day 28 still waits for the 28th.
-    let date = `${period}-${String(dueDay).padStart(2, '0')}`
-    if (startDate && startPeriod === period && date < startDate) date = startDate
-    if (endDate && date > endDate) {
-      // Ended before this period's due date: nothing posts, ever, for
-      // this period (end_date used to be ignored and rent kept posting).
-      await tx.query('UPDATE recurring_expenses SET last_generated_period = $2, updated_at = now() WHERE id = $1',
-        [r.id, period])
-      continue
+    // First generation anchors at the creation month: a definition created
+    // today with a start date years ago must not backfill years of rent
+    // in one lazy read. Once it has generated, months missed while the
+    // app was unused ARE due — they post oldest-first (capped per run,
+    // resuming next call) instead of being silently skipped for good.
+    // Anchor the first generation at the creation month, not the start
+    // date: months before the definition existed never backfill, months
+    // since creation do (even if the first due day had not arrived yet
+    // when it was created).
+    const firstPeriod = /^\d{4}-\d{2}$/.test(createdPeriod)
+        && createdPeriod >= startPeriod && createdPeriod < period
+      ? createdPeriod : period
+    const periods: string[] = []
+    for (let p = lastGenerated ? addMonths(lastGenerated, 1) : firstPeriod;
+         p <= period && periods.length < 36; p = addMonths(p, 1)) {
+      if (p >= startPeriod) periods.push(p)
     }
-    if (date > today) {
-      // Not due yet this month; mark past months skipped.
-      const prev = addMonths(period, -1)
-      if (!r.last_generated_period || String(r.last_generated_period) < prev)
-        await tx.query('UPDATE recurring_expenses SET last_generated_period = $2, updated_at = now() WHERE id = $1', [r.id, prev])
-      continue
-    }
-    // Deleting the generated expense keeps last_generated_period, so it
-    // never re-posts. Deleting + recreating the definition orphans the
-    // old expense (FK SET NULL) — match that orphan by its generated
-    // identity so recreation cannot double-post the same month.
-    const exists = await tx.query(
-      `SELECT 1 FROM expenses WHERE period_month = $2 AND branch_id = $3
-         AND (recurring_expense_id = $1
-           OR (recurring_expense_id IS NULL AND expense_type = 'fixed'
-               AND category = $4 AND amount = $5 AND note = $6))
-       LIMIT 1`,
-      [r.id, period, branchId, r.category, money(r.amount), r.note || r.name])
-    if (!exists.length) {
-      const paymentMethod = ['cash', 'card', 'transfer'].includes(r.payment_method)
-        ? r.payment_method : 'cash'
-      if (paymentMethod === 'cash' && !opts.confirmOverdraft) {
-        const guard = await assertCashAvailable(tx, { orgId, branchId,
-          amount: money(r.amount), confirmOverdraft: false }).catch((e: any) => e)
-        if (guard instanceof HttpError && guard.status === 409) {
-          if (opts.explicit) throw guard
-          deferred++ // lazy read: never drive treasury negative silently
-          continue
-        }
-        if (guard instanceof Error) throw guard
+    for (const p of periods) {
+      // First period: never post dated before the start date. Starting on
+      // the 20th with day_of_month=1 posts on the 20th, not backdated to
+      // the 1st; starting on the 20th with day 28 still waits for the 28th.
+      let date = `${p}-${String(dueDay).padStart(2, '0')}`
+      if (startDate && startPeriod === p && date < startDate) date = startDate
+      if (endDate && date > endDate) {
+        // Ended before this period's due date: nothing posts for this or
+        // any later period (end_date used to be ignored, rent kept posting).
+        await tx.query('UPDATE recurring_expenses SET last_generated_period = $2, updated_at = now() WHERE id = $1',
+          [r.id, period])
+        break
       }
-      const exp = (await tx.query(
-        `INSERT INTO expenses(organization_id,branch_id,category,amount,note,user_id,legacy_date,expense_type,recurring_expense_id,period_month,payment_method,created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'fixed',$8,$9,$10,($7::text::date+time '12:00') AT TIME ZONE 'Africa/Cairo')
-         RETURNING id`,
-        [orgId, branchId, r.category, money(r.amount), r.note || r.name, userId, date, r.id, period, paymentMethod]))[0]
-      if (paymentMethod === 'cash') await treasuryEntry(tx, {
-        orgId, branchId, userId, type: 'EXPENSE', refType: 'expense', refId: exp.id,
-        amountOut: money(r.amount), note: `مصروف ثابت — ${r.name || r.category}`,
-        createdAt: `${date}T12:00:00`,
-      })
-      created++
+      if (date > today) break // not due yet this month; retry next read
+      // Deleting the generated expense keeps last_generated_period, so it
+      // never re-posts. Deleting + recreating the definition orphans the
+      // old expense (FK SET NULL) — match that orphan by its generated
+      // identity so recreation cannot double-post the same month.
+      const exists = await tx.query(
+        `SELECT 1 FROM expenses WHERE period_month = $2 AND branch_id = $3
+           AND (recurring_expense_id = $1
+             OR (recurring_expense_id IS NULL AND expense_type = 'fixed'
+                 AND category = $4 AND amount = $5 AND note = $6))
+         LIMIT 1`,
+        [r.id, p, branchId, r.category, money(r.amount), r.note || r.name])
+      if (!exists.length) {
+        const paymentMethod = ['cash', 'card', 'transfer'].includes(r.payment_method)
+          ? r.payment_method : 'cash'
+        if (paymentMethod === 'cash' && !opts.confirmOverdraft) {
+          const guard = await assertCashAvailable(tx, { orgId, branchId,
+            amount: money(r.amount), confirmOverdraft: false }).catch((e: any) => e)
+          if (guard instanceof HttpError && guard.status === 409) {
+            if (opts.explicit) throw guard
+            deferred++ // lazy read: never drive treasury negative silently
+            break // keep order: later months wait behind this one
+          }
+          if (guard instanceof Error) throw guard
+        }
+        const exp = (await tx.query(
+          `INSERT INTO expenses(organization_id,branch_id,category,amount,note,user_id,legacy_date,expense_type,recurring_expense_id,period_month,payment_method,created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'fixed',$8,$9,$10,($7::text::date+time '12:00') AT TIME ZONE 'Africa/Cairo')
+           RETURNING id`,
+          [orgId, branchId, r.category, money(r.amount), r.note || r.name, userId, date, r.id, p, paymentMethod]))[0]
+        if (paymentMethod === 'cash') await treasuryEntry(tx, {
+          orgId, branchId, userId, type: 'EXPENSE', refType: 'expense', refId: exp.id,
+          amountOut: money(r.amount), note: `مصروف ثابت — ${r.name || r.category}`,
+          createdAt: `${date}T12:00:00`,
+        })
+        created++
+      }
+      await tx.query('UPDATE recurring_expenses SET last_generated_period = $2, updated_at = now() WHERE id = $1',
+        [r.id, p])
     }
-    await tx.query('UPDATE recurring_expenses SET last_generated_period = $2, updated_at = now() WHERE id = $1',
-      [r.id, period])
   }
   return { created, deferred }
 }
@@ -2380,7 +2397,9 @@ async function opsFollowups(db: Db, orgId: string, branchId: string, branchName:
     `SELECT id,order_no,status,customer_name,customer_phone,total,created_at
      FROM online_orders
      WHERE organization_id=$1 AND status IN ('new','confirmed','preparing','ready')
-     ORDER BY created_at ASC LIMIT 50`, [orgId])
+       AND (COALESCE(pickup_branch_id, branch_id) IS NULL
+            OR COALESCE(pickup_branch_id, branch_id) = $2)
+     ORDER BY created_at ASC LIMIT 50`, [orgId, branchId])
   const storeOrders = orders.map((r: any) => {
     const refKey = `order:${r.id}`
     const msg = `أهلًا ${r.customer_name}، طلبك رقم ${r.order_no} من ${branchName} إجماليه ${money(r.total)} جنيه وبيتجهز. هنأكد معاك قبل التوصيل.`
@@ -3497,22 +3516,31 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       COALESCE((SELECT SUM(wi.quantity * v.sell_price) FROM warehouse_inventory wi
         JOIN product_variants v ON v.id = wi.variant_id
         WHERE wi.warehouse_id = w.id), 0) AS sell_value,
-      COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+      COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END))
         FROM sale_items si JOIN sales s ON s.id = si.sale_id
         WHERE si.warehouse_id = w.id AND s.status = 'completed'
           AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
             = (now() AT TIME ZONE 'Africa/Cairo')::date), 0)
-      - COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
-        JOIN sale_returns sr ON sr.id = sri.sale_return_id
+      - COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)) FROM sale_return_items sri
+        JOIN sale_returns sr ON sr.id = sri.sale_return_id JOIN sales os ON os.id = sr.sale_id
         WHERE sri.warehouse_id = w.id AND sr.status = 'completed'
           AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
             = (now() AT TIME ZONE 'Africa/Cairo')::date), 0) AS today_sales,
-      COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0))
+      COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END)
           - si.quantity * si.unit_cost)
         FROM sale_items si JOIN sales s ON s.id = si.sale_id
         WHERE si.warehouse_id = w.id AND s.status = 'completed'
           AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
-            = (now() AT TIME ZONE 'Africa/Cairo')::date), 0) AS today_profit,
+            = (now() AT TIME ZONE 'Africa/Cairo')::date), 0)
+      - COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)
+            - sri.quantity * si2.unit_cost)
+          FROM sale_return_items sri
+          JOIN sale_returns sr ON sr.id = sri.sale_return_id
+          JOIN sale_items si2 ON si2.id = sri.sale_item_id
+          JOIN sales os ON os.id = sr.sale_id
+          WHERE sri.warehouse_id = w.id AND sr.status = 'completed'
+            AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
+              = (now() AT TIME ZONE 'Africa/Cairo')::date), 0) AS today_profit,
       (SELECT MAX(completed_at) FROM warehouse_stocktake_sessions st
         WHERE st.warehouse_id = w.id AND st.status = 'completed') AS last_stocktake_at`
     if (p === '/warehouses' && method === 'GET') {
@@ -3690,7 +3718,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
              WHERE pri.warehouse_id = $1 AND pr.status = 'completed'
                AND (pr.created_at AT TIME ZONE 'Africa/Cairo')::date BETWEEN $2::date AND $3::date), 0) AS purchase_returns,
-           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+           COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END))
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = $1 AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
@@ -3704,8 +3732,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              WHERE si.warehouse_id = $1 AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
                  BETWEEN $2::date AND $3::date), 0)::int AS sales_pieces,
-           COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
-             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+           COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id JOIN sales os ON os.id = sr.sale_id
              WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
                AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
                  BETWEEN $2::date AND $3::date), 0) AS sale_returns,
@@ -3715,7 +3743,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
              WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
                AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
                  BETWEEN $2::date AND $3::date), 0) AS sale_returns_cogs,
-           COALESCE((SELECT SUM(i.quantity * COALESCE(i.unit_cost, v.cost_price))
+           COALESCE((SELECT SUM(COALESCE(i.received_quantity, i.quantity) * COALESCE(i.unit_cost, v.cost_price))
              FROM stock_transfer_items i JOIN stock_transfers t ON t.id = i.transfer_id
              JOIN product_variants v ON v.id = i.variant_id
              WHERE t.to_warehouse_id = $1 AND t.status = 'completed'
@@ -3742,12 +3770,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         [wh.id, from, to])
       const daily = await db.query(
         `SELECT d::date AS day,
-           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+           COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END))
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = $1 AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0)
-           - COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
-             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+           - COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id JOIN sales os ON os.id = sr.sale_id
              WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
                AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS sales,
            COALESCE((SELECT SUM(si.quantity) FROM sale_items si JOIN sales s ON s.id = si.sale_id
@@ -3789,10 +3817,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         `SELECT COUNT(*)::int AS total FROM warehouse_inventory wi
          JOIN product_variants v ON v.id = wi.variant_id
          JOIN products pr ON pr.id = v.product_id
-         WHERE wi.warehouse_id = $1
+         WHERE wi.warehouse_id = $1 AND pr.organization_id = $4
            AND ($2 = '' OR pr.name ILIKE '%' || $2 || '%' OR v.sku ILIKE '%' || $2 || '%'
                 OR v.barcode = $3)`,
-        [wh.id, escapeLike(q), canonicalBarcode(q)])
+        [wh.id, escapeLike(q), canonicalBarcode(q), orgId])
       const rows = await db.query(
         `SELECT wi.quantity, wi.reserved, wi.min_quantity, wi.first_stocked_at,
            v.id AS variant_id, v.sku, v.barcode, v.size, v.color,
@@ -3807,11 +3835,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          FROM warehouse_inventory wi
          JOIN product_variants v ON v.id = wi.variant_id
          JOIN products pr ON pr.id = v.product_id
-         WHERE wi.warehouse_id = $1
+         WHERE wi.warehouse_id = $1 AND pr.organization_id = $7
            AND ($2 = '' OR pr.name ILIKE '%' || $2 || '%' OR v.sku ILIKE '%' || $2 || '%'
                 OR v.barcode = $3)
          ORDER BY pr.name, v.sku LIMIT $5 OFFSET $6`,
-        [wh.id, escapeLike(q), canonicalBarcode(q), wh.branch_id, pageSize, offset])
+        [wh.id, escapeLike(q), canonicalBarcode(q), wh.branch_id, pageSize, offset, orgId])
       return json({ warehouse: warehouseJson(wh),
         items: rows.map((r: any) => ({
           variantId: r.variant_id, productName: r.product_name, sku: r.sku,
@@ -3836,8 +3864,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
          JOIN product_variants v ON v.id = sm.variant_id
          JOIN products pr ON pr.id = v.product_id
          LEFT JOIN users usr ON usr.id = sm.user_id
-         WHERE sm.warehouse_id = $1 ORDER BY sm.created_at DESC LIMIT $2 OFFSET $3`,
-        [wh.id, pageSize, offset])
+         WHERE sm.warehouse_id = $1 AND pr.organization_id = $4
+         ORDER BY sm.created_at DESC LIMIT $2 OFFSET $3`,
+        [wh.id, pageSize, offset, orgId])
       return json({ warehouse: warehouseJson(wh),
         items: rows.map((r: any) => ({ ...aliasRow(r),
           quantity: Number(r.quantity), unitCost: r.unit_cost == null ? null : cost4(r.unit_cost),
@@ -3854,18 +3883,24 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if (from > to) fail('تاريخ بداية الفترة بعد تاريخ نهايتها — راجع الفترة')
       const rows = await db.query(
         `SELECT d::date AS day,
-           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+           COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END))
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = $1 AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS gross,
-           COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
-             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+           COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id JOIN sales os ON os.id = sr.sale_id
              WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
                AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS returns,
            COALESCE((SELECT SUM(si.quantity * si.unit_cost)
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = $1 AND s.status = 'completed'
-               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS cogs,
+               AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0)
+           - COALESCE((SELECT SUM(sri.quantity * si2.unit_cost)
+               FROM sale_return_items sri
+               JOIN sale_returns sr ON sr.id = sri.sale_return_id
+               JOIN sale_items si2 ON si2.id = sri.sale_item_id
+               WHERE sri.warehouse_id = $1 AND sr.status = 'completed'
+                 AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0) AS cogs,
            COALESCE((SELECT SUM(si.quantity) FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = $1 AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date) = d::date), 0)::int AS pieces,
@@ -3914,8 +3949,10 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            typeof body.notes === 'string' ? body.notes.slice(0, 500) : null, user.id]))[0]
         await tx.query(
           `INSERT INTO warehouse_stocktake_items(session_id, variant_id, expected_quantity)
-           SELECT $1, variant_id, quantity FROM warehouse_inventory WHERE warehouse_id = $2`,
-          [session.id, wh.id])
+           SELECT $1, wi.variant_id, wi.quantity FROM warehouse_inventory wi
+           JOIN product_variants v ON v.id = wi.variant_id AND v.organization_id = $3
+           WHERE wi.warehouse_id = $2`,
+          [session.id, wh.id, orgId])
         await audit(tx, user, 'create', 'warehouse_stocktake', session.id, { warehouseId: wh.id })
         return json({ ...aliasRow(session), warehouseId: wh.id }, 201)
       })
@@ -3926,6 +3963,14 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       if (!isUuid(body.variantId)) fail('صنف غير صالح')
       const minQuantity = body.minQuantity == null ? null
         : strictInt(body.minQuantity, 'حد التنبيه', { min: 0 })
+      // Variant ids are public (storefront payload): without this check a
+      // manager could plant another shop's variant in this warehouse and
+      // then read its name/SKU/barcode/cost back through inventory, and
+      // the foreign row later broke the victim shop's backup restore.
+      const owned = await db.query(
+        'SELECT 1 FROM product_variants WHERE id = $1 AND organization_id = $2',
+        [body.variantId, orgId])
+      if (!owned.length) fail('صنف غير موجود في متجرك', 404)
       await db.query(
         `INSERT INTO warehouse_inventory(warehouse_id, variant_id, quantity, min_quantity)
          VALUES ($1,$2,0,$3)
@@ -4035,9 +4080,9 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }
         const items = await tx.query(
           `SELECT i.*, v.cost_price FROM warehouse_stocktake_items i
-           JOIN product_variants v ON v.id = i.variant_id
+           JOIN product_variants v ON v.id = i.variant_id AND v.organization_id = $2
            WHERE i.session_id = $1 AND i.counted_quantity IS NOT NULL
-           ORDER BY i.variant_id FOR UPDATE OF i`, [session.id])
+           ORDER BY i.variant_id FOR UPDATE OF i`, [session.id, orgId])
         if (!items.length) fail('لا توجد أصناف معدودة لاعتمادها')
         const results: any[] = []
         for (const i of items) {
@@ -4046,18 +4091,25 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             [session.warehouse_id, i.variant_id]))[0]
           const before = Number(cur?.quantity || 0)
           const actual = Number(i.counted_quantity)
-          if (actual !== before) {
+          // Settle the COUNT shortage (counted - expected at snapshot
+          // time), not counted - current: pieces legitimately sold or
+          // received between counting and approval must stay moved.
+          // Counted 92 of expected 100, then 7 sold, approves to 85 —
+          // the old math resurrected the 7 back to 92.
+          const difference = actual - Number(i.expected_quantity || 0)
+          if (difference !== 0) {
             await adjustWarehouseStock(tx, { branchId: session.branch_id,
               warehouseId: session.warehouse_id, variantId: i.variant_id,
-              delta: actual - before, allowNegative: true })
+              delta: difference, allowNegative: true })
             await stockMovement(tx, { orgId, branchId: session.branch_id,
               warehouseId: session.warehouse_id, variantId: i.variant_id,
-              type: 'ADJUSTMENT', quantity: actual - before,
+              type: 'ADJUSTMENT', quantity: difference,
               referenceType: 'stocktake', referenceId: session.id,
               userId: user.id, unitCost: cost4(i.cost_price) })
           }
           results.push({ variantId: i.variant_id, before, actual,
-            difference: actual - before })
+            expected: Number(i.expected_quantity || 0), difference,
+            after: before + difference })
         }
         await tx.query(
           `UPDATE warehouse_stocktake_sessions SET status = 'completed', completed_at = now()
@@ -4144,22 +4196,31 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            COALESCE((SELECT SUM(wi.quantity * v.cost_price) FROM warehouse_inventory wi
              JOIN product_variants v ON v.id = wi.variant_id
              WHERE wi.warehouse_id = w.id), 0) AS cost_value,
-           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0)))
+           COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END))
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = w.id AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
                  BETWEEN $3::date AND $4::date), 0)
-           - COALESCE((SELECT SUM(sri.total) FROM sale_return_items sri
-             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+           - COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)) FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id JOIN sales os ON os.id = sr.sale_id
              WHERE sri.warehouse_id = w.id AND sr.status = 'completed'
                AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
                  BETWEEN $3::date AND $4::date), 0) AS net_sales,
-           COALESCE((SELECT SUM(si.total * (1 - s.discount / NULLIF(s.subtotal, 0))
+           COALESCE((SELECT SUM(si.total * (1 - CASE WHEN s.subtotal > 0 THEN (s.discount + CASE WHEN s.tax_inclusive THEN COALESCE(s.tax_amount,0) ELSE 0 END) / s.subtotal ELSE 0 END)
                - si.quantity * si.unit_cost)
              FROM sale_items si JOIN sales s ON s.id = si.sale_id
              WHERE si.warehouse_id = w.id AND s.status = 'completed'
                AND COALESCE(s.legacy_date::date, (s.created_at AT TIME ZONE 'Africa/Cairo')::date)
-                 BETWEEN $3::date AND $4::date), 0) AS gross_profit,
+                 BETWEEN $3::date AND $4::date), 0)
+           - COALESCE((SELECT SUM(sri.total * (CASE WHEN os.total > 0 THEN (os.total - COALESCE(os.tax_amount,0)) / os.total ELSE 0 END)
+                 - sri.quantity * si2.unit_cost)
+               FROM sale_return_items sri
+               JOIN sale_returns sr ON sr.id = sri.sale_return_id
+               JOIN sale_items si2 ON si2.id = sri.sale_item_id
+               JOIN sales os ON os.id = sr.sale_id
+               WHERE sri.warehouse_id = w.id AND sr.status = 'completed'
+                 AND COALESCE(sr.legacy_date::date, (sr.created_at AT TIME ZONE 'Africa/Cairo')::date)
+                   BETWEEN $3::date AND $4::date), 0) AS gross_profit,
            COALESCE((SELECT SUM(pi.total - pi.discount_amount) FROM purchase_items pi
              JOIN purchases pu ON pu.id = pi.purchase_id
              WHERE pi.warehouse_id = w.id AND pu.status = 'completed'
@@ -5603,8 +5664,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         await insertSalePayments(tx, orgId, branchId!, sale.id, isDraft ? [] : payment.allocations)
         if (!isDraft && payment.cash > 0) {
           await tx.query(
-            `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in)
-             VALUES ($1,$2,$3,$4,'SALE','sale',$5,$6)`,
+            `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in, account)
+             VALUES ($1,$2,$3,$4,'SALE','sale',$5,$6,'drawer')`,
             [orgId, branchId, session.id, user.id, sale.id, payment.cash])
         }
         if (!isDraft && payment.receivable > 0 && customerId) {
@@ -6076,8 +6137,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }
         if (cashPortion > 0) {
           await tx.query(
-            `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_out)
-             VALUES ($1,$2,$3,$4,'SALE_RETURN','sale_return',$5,$6)`,
+            `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_out, account)
+             VALUES ($1,$2,$3,$4,'SALE_RETURN','sale_return',$5,$6,'drawer')`,
             [orgId, branchId, session.id, user.id, ret.id, cashPortion])
         }
         if (creditApplied > 0 && sale.customer_id) {
@@ -6190,8 +6251,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           : await allocateSupplierPayment(tx, orgId, partyId, payment.id, amount, preferredPurchaseId)
         if (methodPay === 'cash' && session) {
           await tx.query(
-            `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in, amount_out)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+            `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in, amount_out, account)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'drawer')`,
             [orgId, branchId, session.id, user.id, isCustomer ? 'CUSTOMER_PAYMENT' : 'SUPPLIER_PAYMENT',
              payTable, payment.id, isCustomer ? amount : 0, isCustomer ? 0 : amount])
         }
@@ -7230,6 +7291,20 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     const purchaseMatch = p.match(/^\/purchases\/([0-9a-f-]{36})$/i)
     if (purchaseMatch && method === 'PATCH') {
       if (!isManager) fail('صلاحية غير كافية', 403)
+      // Any PATCH used to void the invoice (a notes-only edit cancelled
+      // the purchase and pulled its stock). Voiding requires the explicit
+      // action the UI sends; a notes-only PATCH edits notes; anything
+      // else is refused, mirroring the local purchase route.
+      if (body.action !== 'void') {
+        if (typeof body.notes === 'string' && body.action === undefined) {
+          const rows = await db.query(
+            'UPDATE purchases SET notes = $2 WHERE id = $1 AND organization_id = $3 RETURNING *',
+            [purchaseMatch[1], body.notes.slice(0, 1000) || null, orgId])
+          if (!rows.length) fail('فاتورة الشراء غير موجودة', 404)
+          return json(aliasRow(rows[0]))
+        }
+        fail('إجراء غير معروف — إلغاء الفاتورة يحتاج action: void')
+      }
       return await db.tx(async (tx) => {
         const pu = (await tx.query('SELECT * FROM purchases WHERE id=$1 AND organization_id=$2 FOR UPDATE', [purchaseMatch[1], orgId]))[0]
         if (!pu) fail('فاتورة الشراء غير موجودة', 404)
@@ -7792,7 +7867,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           if (cashDelta !== 0) {
             const open = (await tx.query(`SELECT id FROM register_sessions WHERE user_id=$1 AND branch_id=$2 AND status='open' FOR UPDATE`, [user.id, sale.branch_id]))[0]
             if (!open) fail('افتح وردية أولًا لتسجيل فرق النقد بعد التعديل', 409)
-            await tx.query(`INSERT INTO cash_ledger(organization_id,branch_id,register_session_id,user_id,entry_type,reference_type,reference_id,amount_in,amount_out,note) VALUES ($1,$2,$3,$4,'SALE','sale_edit',$5,$6,$7,'فرق نقد تعديل فاتورة')`,
+            await tx.query(`INSERT INTO cash_ledger(organization_id,branch_id,register_session_id,user_id,entry_type,reference_type,reference_id,amount_in,amount_out,note,account) VALUES ($1,$2,$3,$4,'SALE','sale_edit',$5,$6,$7,'فرق نقد تعديل فاتورة','drawer')`,
               [orgId, sale.branch_id, open.id, user.id, sale.id, cashDelta > 0 ? cashDelta : 0, cashDelta < 0 ? -cashDelta : 0])
           }
           await tx.query('DELETE FROM sale_items WHERE sale_id=$1', [sale.id])
@@ -9519,37 +9594,52 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             receivedMap.set(key, strictInt(it.receivedQuantity ?? it.quantity,
               'كمية الاستلام', { min: 0 }))
           }
+          // receivedQuantity is the CUMULATIVE total received for the
+          // line. A partial receipt used to complete the transfer and
+          // the missing pieces vanished from every screen; now the
+          // transfer stays 'shipped' (visible in pending alerts) with
+          // the remainder still in transit until it arrives or the
+          // transfer is cancelled (which returns only the remainder).
+          let shortage = 0
           for (const i of items) {
+            const already = Number(i.received_quantity || 0)
             const received = receivedMap.get(String(i.variant_id).toLowerCase())
               ?? receivedMap.get(String(i.id).toLowerCase())
               ?? Number(i.quantity)
             if (received > Number(i.quantity))
               fail('كمية الاستلام أكبر من كمية التحويل', 409)
+            if (received < already)
+              fail('كمية الاستلام التراكمية أقل من المستلم قبل كده — راجع الاستلام', 409)
+            const delta = received - already
             await tx.query(
               'UPDATE stock_transfer_items SET received_quantity = $2 WHERE id = $1',
               [i.id, received])
-            if (received > 0) {
+            if (delta > 0) {
               await adjustWarehouseStock(tx, { branchId: transfer.to_branch_id,
-                warehouseId: toWhId, variantId: i.variant_id, delta: received })
+                warehouseId: toWhId, variantId: i.variant_id, delta })
               await stockMovement(tx, { orgId, branchId: transfer.to_branch_id,
                 warehouseId: toWhId, variantId: i.variant_id, type: 'TRANSFER_IN',
-                quantity: received, referenceType: 'stock_transfer',
+                quantity: delta, referenceType: 'stock_transfer',
                 referenceId: transfer.id, userId: user.id, unitCost: cost4(i.unit_cost) })
             }
             i.received_quantity = received
+            shortage += Number(i.quantity) - received
           }
-          nextStatus = 'completed'
+          nextStatus = shortage > 0 ? 'shipped' : 'completed'
         } else if (action === 'cancel') {
           if (['completed', 'cancelled'].includes(transfer.status))
             fail('لا يمكن إلغاء تحويل مكتمل أو ملغى', 409)
           if (transfer.status === 'shipped') {
-            // Goods come back to the source warehouse.
+            // Only the unreceived remainder comes back to the source;
+            // pieces already received stay at the destination.
             for (const i of items) {
+              const remainder = Number(i.quantity) - Number(i.received_quantity || 0)
+              if (remainder <= 0) continue
               await adjustWarehouseStock(tx, { branchId: transfer.from_branch_id,
-                warehouseId: fromWhId, variantId: i.variant_id, delta: Number(i.quantity) })
+                warehouseId: fromWhId, variantId: i.variant_id, delta: remainder })
               await stockMovement(tx, { orgId, branchId: transfer.from_branch_id,
                 warehouseId: fromWhId, variantId: i.variant_id, type: 'TRANSFER_IN',
-                quantity: Number(i.quantity), referenceType: 'stock_transfer',
+                quantity: remainder, referenceType: 'stock_transfer',
                 referenceId: transfer.id, userId: user.id, unitCost: cost4(i.unit_cost) })
             }
           }
@@ -9557,7 +9647,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         }
         const rows = await tx.query(
           `UPDATE stock_transfers SET status = $2,
-             shipped_at = CASE WHEN $2 = 'shipped' THEN now() ELSE shipped_at END,
+             shipped_at = CASE WHEN $2 = 'shipped' THEN COALESCE(shipped_at, now()) ELSE shipped_at END,
              received_at = CASE WHEN $2 = 'completed' THEN now() ELSE received_at END,
              completed_at = CASE WHEN $2 = 'completed' THEN now() ELSE completed_at END
            WHERE id = $1 RETURNING *`, [transfer.id, nextStatus])
@@ -9565,6 +9655,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         return json({ ...aliasRow(rows[0]), items: items.map((i: any) => ({
           id: i.id, variantId: i.variant_id, quantity: Number(i.quantity),
           receivedQuantity: i.received_quantity == null ? null : Number(i.received_quantity),
+          remainingQuantity: Number(i.quantity) - Number(i.received_quantity || 0),
           unitCost: cost4(i.unit_cost) })) })
       })
     }
@@ -9605,6 +9696,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       return json({ ...aliasRow(transfer), items: items.map((r: any) => ({
         id: r.id, variantId: r.variant_id, quantity: Number(r.quantity),
         receivedQuantity: r.received_quantity == null ? null : Number(r.received_quantity),
+        remainingQuantity: Number(r.quantity) - Number(r.received_quantity || 0),
         unitCost: cost4(r.unit_cost),
         sku: r.sku, size: r.size, color: r.color, productName: r.product_name })) })
     }
@@ -10071,8 +10163,15 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           const discount = money(saleIn.discount)
           if (discount < 0) { results.push(rejected('خصم غير صالح')); continue }
           const allowNegative = saleIn.allowNegativeStock === true
-          if (allowNegative && !isManager) {
-            results.push(rejected('تجاوز المخزون (allowNegativeStock) يحتاج مديرًا أو مالكًا')); continue
+          // retry-as-is resolution: apply at the exact price/tax terms the
+          // sale was rung up under. Manager-only, like negative stock —
+          // a cashier forcing old prices would bypass current pricing.
+          const honorOfflineTerms = saleIn.honorOfflineTerms === true
+          // accept-server-price resolution: book the rise over the amount
+          // actually taken as a price-difference discount (see below).
+          const honorPaidTotal = saleIn.honorPaidTotal === true
+          if ((allowNegative || honorOfflineTerms) && !isManager) {
+            results.push(rejected('تجاوز المخزون/السعر الأصلي (retry-as-is) يحتاج مديرًا أو مالكًا يزامن الفاتورة')); continue
           }
           // Merge only identical variant+pack factor, exactly like online
           // checkout: a dozen line keeps its pack price instead of
@@ -10188,13 +10287,16 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               const packPrice = factor === 3 ? v.quarter_dozen_price
                 : factor === 6 ? v.half_dozen_price
                 : factor === 12 ? v.dozen_price : null
-              const lineTotal = factor > 1 && packPrice != null
-                ? money(Number(packPrice) * (qty / factor))
-                : factor === saleFactor && saleFactor > 1
-                  ? money(Number(v.sell_price) * (qty / factor))
-                  : money((Number(v.sell_price) / saleFactor) * qty)
+              const honoredLine = honorOfflineTerms && clientPrice !== null && clientPrice >= 0
+              const lineTotal = honoredLine
+                ? money(clientPrice * qty)
+                : factor > 1 && packPrice != null
+                  ? money(Number(packPrice) * (qty / factor))
+                  : factor === saleFactor && saleFactor > 1
+                    ? money(Number(v.sell_price) * (qty / factor))
+                    : money((Number(v.sell_price) / saleFactor) * qty)
               const serverPrice = Math.round((lineTotal / qty) * 10000) / 10000
-              if (clientPrice !== null && Math.abs(clientPrice - serverPrice) > 0.01)
+              if (!honoredLine && clientPrice !== null && Math.abs(clientPrice - serverPrice) > 0.01)
                 conflicts.push({ variantId, reason: 'price_changed', requested: qty,
                   available: Number(v.available), clientPrice, serverPrice, factor, unit })
               if (!allowNegative && !stockChecked.has(variantId)) {
@@ -10233,9 +10335,18 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             // Tax terms come from shop settings on the server ONLY.
             // A device-supplied taxRate/taxInclusive is never trusted:
             // a tampered queue could otherwise invent or erase VAT.
-            const taxRate = shopTax.enabled ? shopTax.rate : 0
-            const taxInclusive = shopTax.inclusive
-            const { taxAmount, total } = computeTax(money(subtotal - discount), taxRate, taxInclusive)
+            // Sole exception: a manager's explicit retry-as-is
+            // (honorOfflineTerms) applies the terms the customer paid
+            // under, clamped to a sane rate.
+            const clientTaxRate = saleIn.taxRate != null && Number.isFinite(Number(saleIn.taxRate))
+              ? Math.max(0, Math.min(100, Number(saleIn.taxRate))) : null
+            const taxRate = honorOfflineTerms && clientTaxRate != null
+              ? clientTaxRate : shopTax.enabled ? shopTax.rate : 0
+            const taxInclusive = honorOfflineTerms && clientTaxRate != null
+              ? Boolean(saleIn.taxInclusive) : shopTax.inclusive
+            let { taxAmount, total } = computeTax(money(subtotal - discount), taxRate, taxInclusive)
+            let effectiveDiscount = discount
+            let honoredDifference = 0
             // Legacy queue entries carry no paid/payments: they were full
             // payment by the single method. New entries carry allocations
             // (split/partial) and must reconcile exactly.
@@ -10248,8 +10359,56 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             } catch (e: any) {
               return rejected(e?.message || 'بيانات دفع غير صالحة')
             }
-            if (payment.receivable > 0 && !customerId)
+            if (payment.receivable > 0 && !customerId && honorPaidTotal) {
+              // Price/tax rose after the customer paid in full and left:
+              // there is nobody to carry the difference as receivable.
+              // Book it as an audited price-difference discount so the
+              // invoice total equals the money actually taken — stock
+              // still deducts, revenue never invents the shortfall.
+              const originalTotal = Number(saleIn.offlineOriginalTotal)
+              if (!Number.isFinite(originalTotal) || originalTotal < 0
+                  || payment.paid < originalTotal - 0.01)
+                return rejected('فرق السعر لا يُكرَّم إلا لفاتورة مدفوعة بالكامل بسعرها الأصلي — الدفع الجزئي يحتاج عميلًا')
+              // Cash tendered over the original total was change handed
+              // back; honor only up to what stayed in the drawer.
+              const honorTarget = money(Math.min(payment.paid, originalTotal))
+              const net = money(subtotal - discount)
+              honoredDifference = taxRate > 0 && !taxInclusive
+                ? money(net - honorTarget / (1 + taxRate / 100))
+                : money(total - honorTarget)
+              if (honoredDifference < 0) honoredDifference = 0
+              // Same authority line as discounts: a cashier may honor a
+              // small rise alone; a big one needs a manager to sync it
+              // (the sale stays queued and requeueable, never stranded).
+              if (!isManager && subtotal > 0 && honoredDifference / subtotal > 0.05)
+                return rejected('فرق سعر/ضريبة أكبر من 5% يحتاج مديرًا أو مالكًا يزامن الفاتورة — الفاتورة محفوظة في الطابور')
+              effectiveDiscount = money(discount + honoredDifference)
+              total = honorTarget
+              taxAmount = money(total - money(subtotal - effectiveDiscount))
+              if (taxAmount < 0) taxAmount = 0
+              try {
+                payment = normalizeSalePayments(saleIn, total, false)
+              } catch (e: any) {
+                return rejected(e?.message || 'بيانات دفع غير صالحة')
+              }
+            }
+            if (payment.receivable > 0 && !customerId) {
+              // A tax rise alone produced no price conflict, so the sale
+              // used to die here terminally. Return it as a resolvable
+              // conflict carrying the server tax terms instead.
+              const clientTaxTotal = computeTax(
+                money(subtotal - discount), clientTaxRate ?? 0, Boolean(saleIn.taxInclusive)).total
+              if (!honorOfflineTerms && total > clientTaxTotal + 0.01) {
+                const first = [...merged.values()][0]
+                return { idempotencyKey: key, status: 'conflict', conflicts: [{
+                  variantId: first.variantId, reason: 'tax_changed',
+                  requested: first.qty, available: null,
+                  clientPrice: first.clientPrice, serverPrice: null,
+                  serverTaxRate: taxRate, serverTaxInclusive: taxInclusive,
+                }] }
+              }
               return rejected('الدفع الجزئي/الآجل يحتاج عميلًا')
+            }
             const warnings: string[] = []
             let session: any = null
             if (isUuid(saleIn.shiftId)) {
@@ -10279,13 +10438,16 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               : null
             const invoiceNo = await nextInvoiceNo(tx, targetBranchId, branch.code, 'sale', 'S')
             const note = [saleIn.note ? String(saleIn.note).slice(0, 500) : null,
-              `[offline device=${deviceId} key=${key}]`].filter(Boolean).join(' ')
+              `[offline device=${deviceId} key=${key}]`,
+              honoredDifference > 0 ? `[offline price difference honored: ${honoredDifference}]` : null,
+              honorOfflineTerms ? '[offline original terms honored]' : null,
+            ].filter(Boolean).join(' ')
             const sale = (await tx.query(
               `INSERT INTO sales(organization_id, branch_id, invoice_no, user_id, customer_id, register_session_id,
                  subtotal, discount, tax_rate, tax_amount, tax_inclusive, total, paid, change_amount, payment_method, notes, idempotency_key, status, legacy_date)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'completed',$18) RETURNING *`,
               [orgId, targetBranchId, invoiceNo, sellerId, customerId, session.id,
-               subtotal, discount, taxRate, taxAmount, taxInclusive && taxRate > 0, total, payment.paid,
+               subtotal, effectiveDiscount, taxRate, taxAmount, taxInclusive && taxRate > 0, total, payment.paid,
                payment.change, payment.primary, note, `sync:${key}`.slice(0, 256),
                legacyDate && legacyDate !== cairoDate() ? legacyDate : null]))[0]
             for (const l of lines) {
@@ -10318,8 +10480,8 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             await insertSalePayments(tx, orgId, targetBranchId, sale.id, payment.allocations)
             if (payment.cash > 0) {
               await tx.query(
-                `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in)
-                 VALUES ($1,$2,$3,$4,'SALE','offline_sync',$5,$6)`,
+                `INSERT INTO cash_ledger(organization_id, branch_id, register_session_id, user_id, entry_type, reference_type, reference_id, amount_in, account)
+                 VALUES ($1,$2,$3,$4,'SALE','offline_sync',$5,$6,'drawer')`,
                 [orgId, targetBranchId, session.id, sellerId, sale.id, payment.cash])
               if (session.status === 'closed') {
                 // The cash was physically in the drawer at close; move the
@@ -10342,7 +10504,11 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
               [orgId, deviceId, key,
                typeof saleIn.payloadHash === 'string' ? saleIn.payloadHash.slice(0, 128) : null,
                targetBranchId, sale.id, user.id])
-            await audit(tx, user, 'sync_sale', 'sale', sale.id, { invoiceNo, total, deviceId, key, sellerId })
+            await audit(tx, user, 'sync_sale', 'sale', sale.id, {
+              invoiceNo, total, deviceId, key, sellerId,
+              ...(honoredDifference > 0 ? { honoredDifference } : {}),
+              ...(honorOfflineTerms ? { honorOfflineTerms: true } : {}),
+            })
             return { idempotencyKey: key, status: 'applied', serverSaleId: sale.id,
               invoiceNo, total, ...(warnings.length ? { warnings } : {}) }
           })

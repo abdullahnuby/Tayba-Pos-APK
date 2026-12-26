@@ -12,6 +12,7 @@ import {
   addMonthsClamped, assertValidPeriod,
 } from '../app'
 import type { Db } from '../db'
+import { markCredentialUpgraded } from './activate-user'
 
 let db: Db
 let cookie = ''
@@ -192,6 +193,7 @@ describe('sale money guards', () => {
       username: 'sc-cashier2', pin: '246810', name: 'كاشير مرتجع', role: 'cashier', branchId,
     })
     expect(cashier.status).toBe(201)
+    await markCredentialUpgraded(db, cashier.data.id)
     const login = await call('POST', '/api/auth/login',
       { username: 'sc-cashier2', pin: '246810', shopCode }, false, 'none')
     const ck = login.setCookie
@@ -412,6 +414,7 @@ describe('customer requests', () => {
       username: 'sc-cashier', pin: '246810', name: 'كاشير سيناريو', role: 'cashier', branchId,
     })
     expect(cashier.status).toBe(201)
+    await markCredentialUpgraded(db, cashier.data.id)
     const login = await call('POST', '/api/auth/login',
       { username: 'sc-cashier', pin: '246810', shopCode }, false, 'none')
     const cashierView = await call('GET', '/api/customer-requests', undefined, true, login.setCookie)

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { CatalogCache } from '../catalog-cache'
-import { SaleQueue, IdempotencyConflictError, SALE_QUEUE_KEY, SALE_QUEUE_CORRUPT_KEY } from '../sale-queue'
+import { SaleQueue, IdempotencyConflictError, QueuePersistenceError, SALE_QUEUE_KEY, SALE_QUEUE_CORRUPT_KEY } from '../sale-queue'
 import { MemoryStorage } from '../storage'
 
 const T0 = Date.parse('2026-12-22T10:00:00.000Z')
@@ -187,11 +187,17 @@ describe('SaleQueue corrupt JSON', () => {
     expect(recovered.get('new-1')?.status).toBe('pending')
   })
 
-  it('storage write failure keeps queue in memory instead of throwing', () => {
+  it('storage write failure throws on enqueue instead of claiming saved (P1-6)', () => {
     const storage = new MemoryStorage()
     storage.setItem = () => { throw new Error('QuotaExceededError') }
     const queue = new SaleQueue({ storage, now: () => T0, random: () => 0 })
-    queue.enqueue({ idempotencyKey: 'mem-1', items: [{ variantId: 'v1', quantity: 1, unitPrice: 45 }] })
+    // The seller must be told immediately; a memory-only copy would be
+    // lost on reload while the UI said "saved".
+    expect(() => queue.enqueue({
+      idempotencyKey: 'mem-1', items: [{ variantId: 'v1', quantity: 1, unitPrice: 45 }],
+    })).toThrow(QueuePersistenceError)
+    expect(queue.persistenceStatus()).toMatchObject({ ok: false, dirty: true })
+    // Still held in memory for this session so sync can apply it once.
     expect(queue.get('mem-1')?.status).toBe('pending')
     expect(queue.dueForSync()).toHaveLength(1)
   })

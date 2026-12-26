@@ -456,7 +456,8 @@ const scenarios: Scenario[] = [
   }],
   ['S096', 'أرقام ملايين تلتف ولا تقص', () => {
     const section = src('src/components/sections/ops-agent-section.tsx')
-    expect(section).toContain('break-words text-base font-black')
+    expect(section).toContain('className="break-words font-bold"')
+    expect(section).toContain('text-base font-black leading-tight')
   }],
   ['S097', 'كتم أصوات يوقف كل الأصوات', () => {
     const sounds = src('src/lib/sounds.ts')

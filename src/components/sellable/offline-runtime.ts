@@ -21,7 +21,7 @@
  */
 import { useEffect, useState } from 'react'
 import { CatalogCache } from '../../lib/offline/catalog-cache'
-import { SaleQueue, type OfflineSaleInput } from '../../lib/offline/sale-queue'
+import { QueuePersistenceError, SaleQueue, type OfflineSaleInput } from '../../lib/offline/sale-queue'
 import { SaleSyncClient, type SyncSummary } from '../../lib/offline/sync-client'
 import { ErrorReporter, installGlobalErrorHandlers } from '../../lib/offline/error-reporter'
 import { newId } from '../../lib/offline/storage'
@@ -139,7 +139,13 @@ export function enqueueOfflineSale(input: OfflineSaleInput & { idempotencyKey: s
       (existing.payload.branchId ?? null) === (input.branchId ?? null) &&
       (existing.payload.paid ?? null) === (input.paid ?? null) &&
       JSON.stringify(existing.payload.payments ?? []) === JSON.stringify(input.payments ?? [])
-    if (sameItems && sameMeta) return { sale: existing, deduped: true }
+    if (sameItems && sameMeta) {
+      // Deduped is only "saved" if it actually reached storage (P1-6):
+      // retry the write and fail loudly while storage is still full.
+      if (!saleQueue.flushPersistence())
+        throw new QueuePersistenceError(saleQueue.persistenceStatus().error ?? 'unknown')
+      return { sale: existing, deduped: true }
+    }
   }
   const result = saleQueue.enqueue(input)
   notify()
@@ -295,6 +301,8 @@ export function installOfflineRuntime(): () => void {
 export interface OfflineStatus {
   online: boolean
   stats: ReturnType<SaleQueue['stats']>
+  /** Queue durability: ok=false means sales exist in memory only. */
+  queuePersistence: ReturnType<SaleQueue['persistenceStatus']>
   /** Pending entries belonging to another shop/user on this device. */
   foreignQueued: number
   catalog: { productCount: number; variantCount: number; ageMs: number | null; stale: boolean } | null
@@ -306,6 +314,7 @@ export function readOfflineStatus(): OfflineStatus {
   return {
     online: typeof navigator !== 'undefined' ? navigator.onLine : true,
     stats: saleQueue.stats(),
+    queuePersistence: saleQueue.persistenceStatus(),
     foreignQueued: saleQueue.foreignCount(),
     catalog: snap
       ? { productCount: snap.productCount, variantCount: snap.variantCount, ageMs: catalogCache.ageMs(snap), stale: catalogCache.isStale(snap) }
