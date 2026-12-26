@@ -345,8 +345,8 @@ const COLUMN_SPECS: Record<BackupTable, string> = {
   warehouse_stocktake_items: 'session_id:uuid! variant_id:uuid! expected_quantity:integer! counted_quantity:integer reason:text',
   branch_inventory: 'branch_id:uuid! variant_id:uuid! quantity:integer! updated_at:timestamptz! first_stocked_at:timestamptz',
   document_sequences: 'branch_id:uuid! document_type:text! date_key:text! current_value:integer!',
-  register_sessions: 'id:uuid! branch_id:uuid! user_id:uuid! opened_at:timestamptz! closed_at:timestamptz opening_float:numeric! closing_float:numeric expected_cash:numeric difference:numeric status:text! notes:text cash_sales:numeric card_sales:numeric transfer_sales:numeric organization_id:uuid!',
-  recurring_expenses: 'id:uuid! branch_id:uuid name:text! category:text! amount:numeric! frequency:text! day_of_month:integer start_date:text end_date:text active:boolean! note:text last_generated_period:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid payment_method:text!',
+  register_sessions: 'id:uuid! branch_id:uuid! user_id:uuid! opened_at:timestamptz! closed_at:timestamptz opening_float:numeric! closing_float:numeric expected_cash:numeric difference:numeric status:text! notes:text cash_sales:numeric card_sales:numeric transfer_sales:numeric keep_float:numeric swept_amount:numeric organization_id:uuid!',
+  recurring_expenses: 'id:uuid! branch_id:uuid name:text! category:text! amount:numeric! frequency:text! day_of_month:integer start_date:text end_date:text active:boolean! note:text last_generated_period:text created_at:timestamptz! updated_at:timestamptz! organization_id:uuid payment_method:text! paused_from_period:text paused_through_period:text',
   stock_transfers: 'id:uuid! organization_id:uuid! from_branch_id:uuid! to_branch_id:uuid! status:text! notes:text idempotency_key:text created_by:uuid created_at:timestamptz! completed_at:timestamptz from_warehouse_id:uuid to_warehouse_id:uuid shipped_at:timestamptz received_at:timestamptz',
   stock_transfer_items: 'id:uuid! transfer_id:uuid! variant_id:uuid! quantity:integer! unit_cost:numeric received_quantity:integer',
   purchases: 'id:uuid! branch_id:uuid! invoice_no:text! supplier_id:uuid! user_id:uuid subtotal:numeric! discount:numeric! total:numeric! paid:numeric! status:text! notes:text idempotency_key:text created_at:timestamptz! legacy_date:text tax_rate:numeric tax_amount:numeric register_session_id:uuid organization_id:uuid! due_date:date supplier_invoice_no:text returned_amount:numeric!',
@@ -831,6 +831,10 @@ async function ensureOnlineOrderTaxColumns(db: Db): Promise<void> {
   await db.query('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS idempotency_key text')
   await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_expenses_org_idempotency
     ON expenses(organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL`)
+  // Migration 0022: recurring-expense pause interval, so a restore does
+  // not resurrect paused months on the next resume.
+  await db.query('ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS paused_from_period text')
+  await db.query('ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS paused_through_period text')
   // P1-7: warehouse assignments are part of the backup; make sure the
   // table exists even if no warehouse screen ran the app-side ensure yet.
   await db.query(`CREATE TABLE IF NOT EXISTS user_warehouses (

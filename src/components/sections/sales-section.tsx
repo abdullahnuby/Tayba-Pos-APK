@@ -195,7 +195,7 @@ export function SalesSection({ user, onLogout }: { user: SessionUser; onLogout: 
 }
 
 const { data: shiftData, isLoading: shiftLoading } = useQuery<{
-  items: OpenShift[]
+  items: OpenShift[]; lastKeepFloat?: number | null
 }>({
     queryKey: ['register-sessions'],
     queryFn: async () => {
@@ -234,9 +234,10 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
   const [shiftPin,setShiftPin]=useState('')
   const [openingFloat,setOpeningFloat]=useState(0)
   const [closingFloat,setClosingFloat]=useState(0)
+  const [keepFloat,setKeepFloat]=useState(0)
   const [shiftNotes,setShiftNotes]=useState('')
   const openShiftMutation=useMutation({mutationFn:async()=>{const r=await fetch('/api/register-sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({openingFloat,pin:shiftPin,notes:shiftNotes})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل فتح الوردية');return j},onSuccess:()=>{qc.invalidateQueries({queryKey:['register-sessions']});setShiftOpenDialog(false);setShiftPin('');setShiftNotes('');toast.success('تم فتح الوردية — يمكنك بدء البيع')},onError:(e:Error)=>toast.error(e.message)})
-  const closeShiftMutation=useMutation({mutationFn:async()=>{if(!openShift)throw new Error('لا توجد وردية مفتوحة');const r=await fetch('/api/register-sessions',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:openShift.id,closingFloat,pin:shiftPin,notes:shiftNotes})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل إغلاق الوردية');return j},onSuccess:(j)=>{qc.invalidateQueries({queryKey:['register-sessions']});setShiftPin('');setShiftNotes('');setShiftCloseDialog(false);setShiftReport(j.report||null);toast.success('تم إغلاق الوردية بنجاح')},onError:(e:Error)=>toast.error(e.message)})
+  const closeShiftMutation=useMutation({mutationFn:async()=>{if(!openShift)throw new Error('لا توجد وردية مفتوحة');const r=await fetch('/api/register-sessions',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:openShift.id,closingFloat,keepFloat,pin:shiftPin,notes:shiftNotes})});const j=await r.json();if(!r.ok)throw new Error(j.error||'فشل إغلاق الوردية');return j},onSuccess:(j)=>{qc.invalidateQueries({queryKey:['register-sessions']});setShiftPin('');setShiftNotes('');setShiftCloseDialog(false);setShiftReport(j.report||null);toast.success('تم إغلاق الوردية بنجاح')},onError:(e:Error)=>toast.error(e.message)})
 
   const productsQuery = useQuery<{ items: Product[]; total: number }>({
     queryKey: ['pos-products'],
@@ -999,12 +1000,12 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
                   <div className="flex items-center justify-between rounded-xl bg-secondary px-3 py-2.5"><span className="text-muted-foreground">التشغيل</span><b>متاح</b></div>
                   <div className="flex items-center justify-between rounded-xl bg-secondary px-3 py-2.5"><span className="text-muted-foreground">الحساب</span><b>يبدأ مع الوردية</b></div>
                 </div>
-                <Button type="button" className="mt-5 h-12 rounded-2xl text-sm font-black" onClick={() => setShiftOpenDialog(true)}><Play className="size-4" /> فتح الوردية</Button>
+                <Button type="button" className="mt-5 h-12 rounded-2xl text-sm font-black" onClick={() => { setOpeningFloat(shiftData?.lastKeepFloat||0); setShiftOpenDialog(true) }}><Play className="size-4" /> فتح الوردية</Button>
               </div>
             </div>
           </div>
         </div>
-        <ShiftDialogs openShift={openShift} open={shiftOpenDialog} close={shiftCloseDialog} report={shiftReport} pin={shiftPin} openingFloat={openingFloat} closingFloat={closingFloat} notes={shiftNotes} openMutation={openShiftMutation} closeMutation={closeShiftMutation} setOpen={setShiftOpenDialog} setClose={setShiftCloseDialog} setReport={setShiftReport} setPin={setShiftPin} setOpeningFloat={setOpeningFloat} setClosingFloat={setClosingFloat} setNotes={setShiftNotes} />
+        <ShiftDialogs keepFloat={keepFloat} setKeepFloat={setKeepFloat} lastKeepFloat={shiftData?.lastKeepFloat} openShift={openShift} open={shiftOpenDialog} close={shiftCloseDialog} report={shiftReport} pin={shiftPin} openingFloat={openingFloat} closingFloat={closingFloat} notes={shiftNotes} openMutation={openShiftMutation} closeMutation={closeShiftMutation} setOpen={setShiftOpenDialog} setClose={setShiftCloseDialog} setReport={setShiftReport} setPin={setShiftPin} setOpeningFloat={setOpeningFloat} setClosingFloat={setClosingFloat} setNotes={setShiftNotes} />
       </>
     )
   }
@@ -1027,7 +1028,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" onClick={() => setHistoryOpen(true)} aria-label="سجل الفواتير"><History className="size-4" /></Button>
             <Button type="button" variant="outline" size="icon" className="size-10 rounded-xl" disabled={!cart.length || saveSale.isPending} onClick={holdSale} aria-label="تعليق الفاتورة"><Pause className="size-4" /></Button>
             {user.role !== 'cashier' && <Button type="button" variant="outline" size="sm" className="hidden h-10 rounded-xl font-bold md:inline-flex" onClick={() => setHistorical(v => !v)}>{historical ? 'بيع عادي' : 'مبيعات سابقة'}</Button>}
-            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }} aria-label="إغلاق الوردية" title="إغلاق الوردية"><Square className="size-3.5" /> <span className="sm:hidden">إغلاق</span><span className="hidden sm:inline">إغلاق الوردية</span></Button>
+            <Button type="button" variant="outline" size="sm" className="inline-flex h-10 rounded-xl font-bold" onClick={() => { setClosingFloat(0); setKeepFloat(shiftData?.lastKeepFloat||0); setShiftPin(''); setShiftNotes(''); setShiftCloseDialog(true) }} aria-label="إغلاق الوردية" title="إغلاق الوردية"><Square className="size-3.5" /> <span className="sm:hidden">إغلاق</span><span className="hidden sm:inline">إغلاق الوردية</span></Button>
           </div>
         </div>
 
@@ -1086,7 +1087,7 @@ const { data: shiftData, isLoading: shiftLoading } = useQuery<{
       <QuickCustomerDialog customerDialog={customerDialog} setCustomerDialog={setCustomerDialog} customerForm={customerForm} setCustomerForm={setCustomerForm} saveCustomerPending={saveCustomer.isPending} onSave={() => saveCustomer.mutate(customerForm)} />
       <ManagerApprovalDialog managerDialog={managerDialog} saveSalePending={saveSale.isPending} setManagerDialog={setManagerDialog} managerUsername={managerUsername} setManagerUsername={setManagerUsername} managerPin={managerPin} setManagerPin={setManagerPin} pendingSalePayload={pendingSalePayload} setPendingSalePayload={setPendingSalePayload} approveAndRetry={approveAndRetry} />
       <SalesDialogs printing={printing} viewing={viewing} historyOpen={historyOpen} sales={sales} salesLoading={salesQuery.isLoading} onPrintingChange={open => !open && setPrinting(null)} onViewingChange={setViewing} onHistoryChange={setHistoryOpen} onResumeDraft={resumeDraft} onShareReceipt={shareReceipt} onWhatsApp={sendReceiptWhatsApp} />
-      <ShiftDialogs openShift={openShift} open={shiftOpenDialog} close={shiftCloseDialog} report={shiftReport} pin={shiftPin} openingFloat={openingFloat} closingFloat={closingFloat} notes={shiftNotes} openMutation={openShiftMutation} closeMutation={closeShiftMutation} setOpen={setShiftOpenDialog} setClose={setShiftCloseDialog} setReport={setShiftReport} setPin={setShiftPin} setOpeningFloat={setOpeningFloat} setClosingFloat={setClosingFloat} setNotes={setShiftNotes} />
+      <ShiftDialogs keepFloat={keepFloat} setKeepFloat={setKeepFloat} lastKeepFloat={shiftData?.lastKeepFloat} openShift={openShift} open={shiftOpenDialog} close={shiftCloseDialog} report={shiftReport} pin={shiftPin} openingFloat={openingFloat} closingFloat={closingFloat} notes={shiftNotes} openMutation={openShiftMutation} closeMutation={closeShiftMutation} setOpen={setShiftOpenDialog} setClose={setShiftCloseDialog} setReport={setShiftReport} setPin={setShiftPin} setOpeningFloat={setOpeningFloat} setClosingFloat={setClosingFloat} setNotes={setShiftNotes} />
     </div>
   )
 }

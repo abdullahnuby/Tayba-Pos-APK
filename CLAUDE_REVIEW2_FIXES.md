@@ -22,13 +22,23 @@ before the fixes, the 10th pins the retained first-generation behaviour).
 ## Behaviour change to decide before publishing
 
 Cash sales now correctly land in the drawer, so the treasury balance no
-longer includes them. There is **no drawer→treasury sweep on shift close**,
-so treasury-paid cash expenses / recurring rent will hit the overdraft
-confirm (or defer, for lazy recurring generation) until the treasury is
-funded by owner contributions or a sweep is built. One warehouse test was
-updated to confirm the overdraft explicitly. Recommended follow-up:
-decide the sweep model (e.g. on shift close, move closing cash above the
-next float to treasury) before or with publishing this fix.
+longer includes them.
+
+**Decision (Abdullah, 2026-12-26): ask the user on shift close whether
+money stays in the drawer** — «بتخير المستخدم في فلوس باقيه في الدرج
+ولا لا», and usually it is small change: «احيانا بيبقي في فلوس فكه».
+Implemented: the close dialog offers «سيب فكة» (amount, defaulting to
+the last kept float, quick chips 50/100/200) or «كله للخزينة». The
+server stores `keep_float`/`swept_amount` on the session (migration
+0021) and posts a `DRAWER_SWEEP` pair (drawer out / treasury in, both
+tied to the session so expected-cash recomputation is unchanged).
+Keep > counted closing is refused; the kept float returns as
+`lastKeepFloat` and pre-fills the next shift's opening float and the
+next close choice. A legacy close without `keepFloat` (old APK) does
+not sweep — old behaviour preserved. Tests:
+`server/__tests__/drawer-sweep.test.ts` (5). Note: the historical
+reclassification SQL below must exclude `entry_type='DRAWER_SWEEP'`
+rows (the treasury leg carries a session id on purpose).
 
 Also note: after publishing, recurring definitions with missed months
 will backfill on the next finance read (oldest first, max 36 months per
@@ -45,10 +55,12 @@ this has been run against live data.
 -- Preview: rows that will move, and the net amount
 SELECT count(*) AS rows, COALESCE(SUM(amount_in - amount_out),0) AS net
 FROM cash_ledger
-WHERE register_session_id IS NOT NULL AND account <> 'drawer';
+WHERE register_session_id IS NOT NULL AND account <> 'drawer'
+  AND entry_type <> 'DRAWER_SWEEP';
 
 UPDATE cash_ledger SET account = 'drawer'
-WHERE register_session_id IS NOT NULL AND account <> 'drawer';
+WHERE register_session_id IS NOT NULL AND account <> 'drawer'
+  AND entry_type <> 'DRAWER_SWEEP';
 ```
 
 Effect: `drawerNet` rises and `treasuryNet` falls by the same net;

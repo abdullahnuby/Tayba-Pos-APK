@@ -304,7 +304,7 @@ const ALIASES: Record<string,string> = {
   category_id:'categoryId', brand_id:'brandId', product_id:'productId', variant_id:'variantId',
   sale_id:'saleId', invoice_no:'invoiceNo', return_no:'returnNo', payment_method:'paymentMethod',
   refund_method:'refundMethod', opening_float:'openingFloat', closing_float:'closingFloat',
-  expected_cash:'expectedCash', change_amount:'change', opened_at:'openedAt', closed_at:'closedAt',
+  expected_cash:'expectedCash', keep_float:'keepFloat', swept_amount:'sweptAmount', change_amount:'change', opened_at:'openedAt', closed_at:'closedAt',
   created_at:'createdAt', updated_at:'updatedAt', cost_price:'costPrice', sell_price:'sellPrice',
   min_quantity:'minQuantity', customer_name:'customerName', supplier_name:'supplierName',
   user_name:'userName', category_name:'categoryName', brand_name:'brandName',
@@ -1988,6 +1988,56 @@ async function reverseAverageCost(tx: Db, orgId: string, variantId: string,
     [variantId, next])
 }
 
+
+// Drawer sweep on shift close (migration 0021): the seller chooses to
+// leave small change (فكة) in the drawer as next shift's float or sweep
+// everything to the treasury. keep_float/swept_amount are stored on the
+// session; the sweep posts a drawer-out + treasury-in pair tied to the
+// session so session net (and expected-cash recomputation) is unchanged
+// while drawer/treasury balances move by exactly the swept amount.
+const drawerSweepSchemaReady = new WeakMap<Db, Promise<void>>()
+function ensureDrawerSweepSchema(db: Db): Promise<void> {
+  let ready = drawerSweepSchemaReady.get(db)
+  if (!ready) {
+    ready = (async () => {
+      await db.query(`ALTER TABLE register_sessions ADD COLUMN IF NOT EXISTS keep_float numeric(12,2)`)
+      await db.query(`ALTER TABLE register_sessions ADD COLUMN IF NOT EXISTS swept_amount numeric(12,2)`)
+    })().catch((e) => { drawerSweepSchemaReady.delete(db); throw e })
+    drawerSweepSchemaReady.set(db, ready)
+  }
+  return ready
+}
+
+// keepFloat absent = legacy client that never asked: no sweep, exactly
+// the old behaviour. Present (even 0) = explicit choice: sweep the rest.
+function parseKeepFloat(body: any, closing: number): { keep: number | null; swept: number } {
+  if (body.keepFloat == null) return { keep: null, swept: 0 }
+  if (typeof body.keepFloat !== 'number' && typeof body.keepFloat !== 'string')
+    fail('مبلغ الفكة الباقية غير صالح')
+  if (!isExactCents(body.keepFloat))
+    fail('الفكة الباقية بكسور قرش غير مسموحة — بقرش كامل')
+  const keep = money(body.keepFloat)
+  if (keep < 0) fail('الفكة الباقية لا يمكن أن تكون سالبة')
+  if (keep > closing)
+    fail(`الفكة الباقية (${keep}) أكبر من النقد الفعلي في الدرج (${closing})`)
+  return { keep, swept: money(closing - keep) }
+}
+
+async function postDrawerSweep(tx: Db, e: {
+  orgId: string; branchId: string; sessionId: string; userId: string
+  swept: number; keep: number
+}) {
+  if (e.swept <= 0) return
+  const note = e.keep > 0
+    ? `ترحيل درج لخزينة عند قفل الوردية — باقي فكة ${e.keep}`
+    : 'ترحيل درج لخزينة عند قفل الوردية — الدرج فاضي'
+  await tx.query(
+    `INSERT INTO cash_ledger(organization_id,branch_id,register_session_id,user_id,entry_type,reference_type,reference_id,amount_in,amount_out,note,account)
+     VALUES ($1,$2,$3,$4,'DRAWER_SWEEP','register_session',$3,0,$5,$6,'drawer'),
+            ($1,$2,$3,$4,'DRAWER_SWEEP','register_session',$3,$5,0,$6,'treasury')`,
+    [e.orgId, e.branchId, e.sessionId, e.userId, e.swept, note])
+}
+
 // cash_ledger is the treasury ledger. A row tied to a register session is
 // a drawer movement (counts in shift settlement); a row without one is a
 // treasury/safe movement. General expenses and owner cash therefore move
@@ -2005,6 +2055,24 @@ async function treasuryEntry(tx: Db, e: {
     [e.orgId, e.branchId, e.sessionId || null, e.userId, e.type, e.refType, e.refId,
      money(e.amountIn || 0), money(e.amountOut || 0), e.note || null,
      e.sessionId ? 'drawer' : 'treasury', e.createdAt || null])
+}
+
+const recurringPauseSchemaReady = new WeakMap<Db, Promise<void>>()
+function ensureRecurringPauseSchema(db: Db): Promise<void> {
+  // One-time per database, idempotent (migration 0022 mirrors this):
+  // paused_from_period/paused_through_period record the months a recurring
+  // expense was switched off, so resuming never backfills them while
+  // months missed while active still post (P2-14). Generation only reads
+  // them via SELECT *, so it needs no ensure of its own.
+  let ready = recurringPauseSchemaReady.get(db)
+  if (!ready) {
+    ready = (async () => {
+      await db.query('ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS paused_from_period text')
+      await db.query('ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS paused_through_period text')
+    })().catch((e) => { recurringPauseSchemaReady.delete(db); throw e })
+    recurringPauseSchemaReady.set(db, ready)
+  }
+  return ready
 }
 
 // Post every due recurring (fixed) expense up to today. Called lazily
@@ -2054,7 +2122,20 @@ async function generateDueRecurring(tx: Db, orgId: string, branchId: string, use
          p <= period && periods.length < 36; p = addMonths(p, 1)) {
       if (p >= startPeriod) periods.push(p)
     }
+    const pausedFrom = /^\d{4}-\d{2}$/.test(String(r.paused_from_period || ''))
+      ? String(r.paused_from_period) : null
+    const pausedThrough = /^\d{4}-\d{2}$/.test(String(r.paused_through_period || ''))
+      ? String(r.paused_through_period) : null
     for (const p of periods) {
+      // Months the definition was switched off never post, however long
+      // the pause lasted; advance past them so later months are not held
+      // behind the pause. Months before the pause (missed while active,
+      // or cash-deferred) still post first, in order.
+      if (pausedFrom && pausedThrough && p >= pausedFrom && p <= pausedThrough) {
+        await tx.query('UPDATE recurring_expenses SET last_generated_period = $2, updated_at = now() WHERE id = $1',
+          [r.id, p])
+        continue
+      }
       // First period: never post dated before the start date. Starting on
       // the 20th with day_of_month=1 posts on the 20th, not backdated to
       // the 1st; starting on the 20th with day 28 still waits for the 28th.
@@ -4041,7 +4122,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         if (!session) fail('جلسة الجرد غير موجودة', 404)
         await assertWarehouseAccess(tx, user, session.warehouse_id)
         if (session.status !== 'draft') fail('جلسة الجرد مقفولة', 409)
-        for (const raw of items) {
+        // Lock inventory rows in variant order, like completion, so a
+        // concurrent sale/purchase serializes against the count snapshot
+        // below instead of racing it.
+        const ordered = [...items].sort((a: any, b: any) =>
+          String(a?.variantId || '').localeCompare(String(b?.variantId || '')))
+        for (const raw of ordered) {
           const it = raw && typeof raw === 'object' ? raw : {}
           if (!isUuid(it.variantId)) fail('صنف غير صالح')
           const counted = it.countedQuantity == null ? null
@@ -4051,10 +4137,26 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             [it.variantId, orgId])
           if (!owned.length) fail('صنف غير موجود في متجرك', 404)
           await tx.query(
+            `SELECT quantity FROM warehouse_inventory
+             WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE`,
+            [session.warehouse_id, it.variantId])
+          // expected_quantity is the book quantity AT COUNT TIME, not the
+          // session-opening snapshot: opening 100, selling 7, then counting
+          // 93 must settle 0, not 93-100=-7 on top of the sale (86).
+          // Refresh it only when the counted value actually changes — the
+          // UI re-saves the same counts right before completing, and that
+          // re-save must not absorb sales made after the real count. A
+          // changed count is a recount against the book quantity then.
+          await tx.query(
             `INSERT INTO warehouse_stocktake_items(session_id, variant_id, expected_quantity, counted_quantity, reason)
              VALUES ($1,$2,COALESCE((SELECT quantity FROM warehouse_inventory
                WHERE warehouse_id = $4 AND variant_id = $2),0),$3,$5)
              ON CONFLICT (session_id, variant_id) DO UPDATE SET
+               expected_quantity = CASE
+                 WHEN warehouse_stocktake_items.counted_quantity
+                      IS DISTINCT FROM EXCLUDED.counted_quantity
+                 THEN EXCLUDED.expected_quantity
+                 ELSE warehouse_stocktake_items.expected_quantity END,
                counted_quantity = EXCLUDED.counted_quantity, reason = EXCLUDED.reason`,
             [session.id, it.variantId, counted, session.warehouse_id,
              typeof it.reason === 'string' ? it.reason.slice(0, 300) : null])
@@ -4091,11 +4193,13 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             [session.warehouse_id, i.variant_id]))[0]
           const before = Number(cur?.quantity || 0)
           const actual = Number(i.counted_quantity)
-          // Settle the COUNT shortage (counted - expected at snapshot
-          // time), not counted - current: pieces legitimately sold or
-          // received between counting and approval must stay moved.
-          // Counted 92 of expected 100, then 7 sold, approves to 85 —
-          // the old math resurrected the 7 back to 92.
+          // Settle the COUNT shortage (counted - book quantity at count
+          // time; the items PATCH refreshes expected_quantity then), not
+          // counted - current and not counted - opening snapshot: pieces
+          // sold/received before the count are already in both numbers,
+          // and pieces moved between counting and approval stay moved.
+          // Counted 92 of book 100, then 7 sold, approves to 85; opening
+          // 100, 7 sold, counted 93 approves to 93, not 86.
           const difference = actual - Number(i.expected_quantity || 0)
           if (difference !== 0) {
             await adjustWarehouseStock(tx, { branchId: session.branch_id,
@@ -5327,6 +5431,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
     }
 
     // ---- register sessions ---------------------------------------------
+    if (p.startsWith('/register-sessions')) await ensureDrawerSweepSchema(db)
     if (p === '/register-sessions' && method === 'GET') {
       const bad = needBranch(); if (bad) return bad
       const rows = await db.query(
@@ -5347,7 +5452,12 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
         creditSales: money(r.credit_sales), invoiceCount: Number(r.invoice_count || 0),
         cashRefunds: money(r.cash_refunds), customerCash: money(r.customer_cash),
         user: { id: r.user_id, name: r.user_name || '' } }))
-      return json({ items, total: items.length })
+      const [lastClosed] = await db.query(
+        `SELECT keep_float FROM register_sessions
+         WHERE branch_id = $1 AND status = 'closed' AND keep_float IS NOT NULL
+         ORDER BY closed_at DESC NULLS LAST, opened_at DESC LIMIT 1`, [branchId])
+      return json({ items, total: items.length,
+        lastKeepFloat: lastClosed ? money(lastClosed.keep_float) : null })
     }
     if (p === '/register-sessions' && method === 'POST') {
       const bad = needBranch(); if (bad) return bad
@@ -5406,12 +5516,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            FROM cash_ledger WHERE register_session_id = $1`, [session.id]))[0]
         const expected = money(Number(session.opening_float) + Number(cash.net))
         const closing = money(body.closingFloat)
+        const { keep, swept } = parseKeepFloat(body, closing)
         const rows = await tx.query(
           `UPDATE register_sessions SET status='closed', closed_at=now(),
-             closing_float=$2, expected_cash=$3, difference=$4
+             closing_float=$2, expected_cash=$3, difference=$4,
+             keep_float=$5, swept_amount=$6
            WHERE id=$1 RETURNING *`,
-          [session.id, closing, expected, money(closing - expected)])
-        return json(rows[0])
+          [session.id, closing, expected, money(closing - expected),
+           keep, keep == null ? null : swept])
+        if (keep != null) await postDrawerSweep(tx, {
+          orgId, branchId: session.branch_id, sessionId: session.id,
+          userId: user.id, swept, keep })
+        return json({ ...aliasRow(rows[0]),
+          keepFloat: keep, sweptAmount: keep == null ? null : swept })
       })
     }
 
@@ -6777,6 +6894,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
 
     // UI closes a shift with PATCH + sessionId; server core uses POST /:id/close
     if (p === '/register-sessions' && method === 'PATCH') {
+      await ensureDrawerSweepSchema(db)
       const sessionId = isUuid(body.sessionId) ? body.sessionId : null
       if (!sessionId) fail('الوردية مطلوبة')
       const pre = (await db.query(
@@ -6821,11 +6939,17 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
            FROM expenses WHERE register_session_id = $1`, [session.id])
         const expected = money(Number(session.opening_float) + Number(cash.net))
         const closing = money(body.closingFloat)
+        const { keep, swept } = parseKeepFloat(body, closing)
         const rows = await tx.query(
           `UPDATE register_sessions SET status='closed', closed_at=now(),
-             closing_float=$2, expected_cash=$3, difference=$4, notes=COALESCE($5, notes)
+             closing_float=$2, expected_cash=$3, difference=$4, notes=COALESCE($5, notes),
+             keep_float=$6, swept_amount=$7
            WHERE id=$1 RETURNING *`,
-          [session.id, closing, expected, money(closing - expected), body.notes || null])
+          [session.id, closing, expected, money(closing - expected), body.notes || null,
+           keep, keep == null ? null : swept])
+        if (keep != null) await postDrawerSweep(tx, {
+          orgId, branchId: session.branch_id, sessionId: session.id,
+          userId: user.id, swept, keep })
         const report = {
           invoiceCount: agg.invoices, totalSales: money(agg.total_sales),
           cashSales: byMethod('cash'), cardSales: byMethod('card'),
@@ -6833,6 +6957,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           customerCash: money(cash.customer_cash), cashRefunds: money(cash.cash_refunds),
           openingFloat: money(session.opening_float), expectedCash: expected,
           closingFloat: closing, difference: money(closing - expected),
+          keepFloat: keep, sweptAmount: keep == null ? null : swept,
           cashIn: money(cash.cash_in), cashOut: money(cash.cash_out), expenses: money(exp.total),
           otherCashNet: money(expected - (money(session.opening_float) + byMethod('cash')
             + money(cash.customer_cash) + money(cash.cash_in) - money(cash.cash_refunds)
@@ -8464,11 +8589,74 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
       // Strict boolean: Boolean('false') is true, so a stringly-typed
       // client used to switch a paused expense back ON.
       if (typeof body.active !== 'boolean') fail('قيمة active لازم تكون true أو false')
-      const rows=await db.query(
-        `UPDATE recurring_expenses SET active=$3,updated_at=now() WHERE id=$1 AND branch_id=$2 RETURNING *`,
-        [recurringMatch[1],branchId,body.active])
-      if (!rows.length) fail('المصروف الثابت غير موجود',404)
-      return json({ ...rows[0], active:rows[0].active?1:0, amount:Number(rows[0].amount||0) })
+      await ensureRecurringPauseSchema(db)
+      return await db.tx(async(tx)=>{
+        const row=(await tx.query(
+          `SELECT * FROM recurring_expenses WHERE id=$1 AND branch_id=$2 FOR UPDATE`,
+          [recurringMatch[1],branchId]))[0]
+        if (!row) fail('المصروف الثابت غير موجود',404)
+        const shape=(r:any)=>({ ...r, active:r.active?1:0, amount:Number(r.amount||0) })
+        // Re-sending the current state is a no-op: in particular a repeated
+        // «off» must not move the pause start (updated_at) forward, or the
+        // months already paused would post on resume.
+        if (Boolean(row.active) === body.active) return json(shape(row))
+        if (!body.active) {
+          const rows=await tx.query(
+            `UPDATE recurring_expenses SET active=false,updated_at=now()
+             WHERE id=$1 RETURNING *`,[row.id])
+          return json(shape(rows[0]))
+        }
+        // Resuming: record the paused interval so generation skips it.
+        // While inactive nothing else updates the row (generation only
+        // touches active definitions), so updated_at is the pause moment
+        // — including for rows paused before this fix existed. The first
+        // paused month is the first whose due date fell after the pause;
+        // a month already due while active still posts. The last paused
+        // month is the one before the resume month, so pausing and
+        // resuming inside one month still posts that month.
+        const today=cairoDate(), period=today.slice(0,7)
+        const addMonths=(ym:string,n:number)=>{
+          const [yy,mm]=ym.split('-').map(Number)
+          return new Date(Date.UTC(yy,mm-1+n,1)).toISOString().slice(0,7)
+        }
+        const pausedDate=row.updated_at
+          ? new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo'})
+              .format(new Date(row.updated_at)) : today
+        const pausedPeriod=/^\d{4}-\d{2}-\d{2}$/.test(pausedDate)
+          ? pausedDate.slice(0,7) : period
+        const dueDay=Math.min(28,Math.max(1,Number(row.day_of_month||1)))
+        let dueDate=`${pausedPeriod}-${String(dueDay).padStart(2,'0')}`
+        const startDate=isValidDateOnly(String(row.start_date||'').slice(0,10))
+          ? String(row.start_date).slice(0,10) : null
+        if (startDate && startDate.slice(0,7)===pausedPeriod && dueDate<startDate)
+          dueDate=startDate
+        let pausedFrom=dueDate>pausedDate ? pausedPeriod : addMonths(pausedPeriod,1)
+        const pausedThrough=addMonths(period,-1)
+        // An earlier pause interval the generation pointer has not passed
+        // yet (cash-deferred backlog) must not be forgotten: keep its
+        // start and extend the skip to this resume.
+        const prevFrom=/^\d{4}-\d{2}$/.test(String(row.paused_from_period||''))
+          ? String(row.paused_from_period) : null
+        const prevThrough=/^\d{4}-\d{2}$/.test(String(row.paused_through_period||''))
+          ? String(row.paused_through_period) : null
+        const lastGenerated=row.last_generated_period
+          ? String(row.last_generated_period).slice(0,7) : null
+        if (prevFrom && prevThrough && (!lastGenerated || lastGenerated<prevThrough)
+            && prevFrom<pausedFrom) pausedFrom=prevFrom
+        const rows=await tx.query(
+          `UPDATE recurring_expenses SET active=true,updated_at=now(),
+             paused_from_period=$2,paused_through_period=$3
+           WHERE id=$1 RETURNING *`,
+          [row.id, pausedFrom<=pausedThrough?pausedFrom:null,
+           pausedFrom<=pausedThrough?pausedThrough:null])
+        // Post what is due now (active backlog + current month, paused
+        // months skipped) instead of waiting for the next finance read;
+        // the lazy cash guard still defers rather than overdrawing.
+        await generateDueRecurring(tx,orgId,branchId!,user.id)
+        const fresh=(await tx.query(
+          `SELECT * FROM recurring_expenses WHERE id=$1`,[row.id]))[0]
+        return json(shape(fresh||rows[0]))
+      })
     }
     if (p === '/owner-transactions' && method === 'GET') {
       if (!isManager) fail('صلاحية غير كافية', 403)
@@ -10176,7 +10364,7 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
           // Merge only identical variant+pack factor, exactly like online
           // checkout: a dozen line keeps its pack price instead of
           // collapsing into piece pricing (or a false price_changed).
-          const merged = new Map<string, { variantId: string; qty: number; factor: number; unit: string; clientPrice: number | null }>()
+          const merged = new Map<string, { variantId: string; qty: number; factor: number; unit: string; clientPrice: number | null; originalPrice: number | null }>()
           let invalidItem = false
           for (const it of items) {
             const qty = Math.trunc(Number(it?.quantity))
@@ -10192,8 +10380,19 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
             const mergeKey = `${it.variantId}::${factor}::${unit}`
             const cur = merged.get(mergeKey)
             const clientPrice = it.unitPrice == null ? null : money(it.unitPrice)
-            if (cur) cur.qty += qty
-            else merged.set(mergeKey, { variantId: it.variantId, qty, factor, unit, clientPrice })
+            // Price the line was rung up at offline, preserved by the
+            // accept-server-price resolution (which rewrites unitPrice to
+            // the server price). This is the proof a rise actually
+            // happened before a price difference may be booked for it.
+            const originalPrice = it.offlineOriginalUnitPrice != null
+              && Number.isFinite(Number(it.offlineOriginalUnitPrice))
+              && Number(it.offlineOriginalUnitPrice) >= 0
+              ? money(it.offlineOriginalUnitPrice) : null
+            if (cur) {
+              cur.qty += qty
+              // Conflicting original prices on merged lines = no proof.
+              if (cur.originalPrice !== originalPrice) cur.originalPrice = null
+            } else merged.set(mergeKey, { variantId: it.variantId, qty, factor, unit, clientPrice, originalPrice })
           }
           if (invalidItem) { results.push(rejected('بند غير صالح في الفاتورة')); continue }
           const clientCreatedAt = saleIn.createdAt ? new Date(saleIn.createdAt) : null
@@ -10377,14 +10576,51 @@ async function handleRequestInner(db: Db, req: Request): Promise<Response> {
                 ? money(net - honorTarget / (1 + taxRate / 100))
                 : money(total - honorTarget)
               if (honoredDifference < 0) honoredDifference = 0
-              // Same authority line as discounts: a cashier may honor a
-              // small rise alone; a big one needs a manager to sync it
-              // (the sale stays queued and requeueable, never stranded).
-              if (!isManager && subtotal > 0 && honoredDifference / subtotal > 0.05)
-                return rejected('فرق سعر/ضريبة أكبر من 5% يحتاج مديرًا أو مالكًا يزامن الفاتورة — الفاتورة محفوظة في الطابور')
+              // A price difference exists only for a proven rise over the
+              // original offline terms (original unit prices + original
+              // tax terms, preserved by the resolution). Without that
+              // proof the shortfall is underpayment, not a rise: a
+              // cashier may not book it at all, and a legacy queue entry
+              // from before this proof existed needs a manager to sync
+              // it (the audited exit is kept, never stranded).
+              const origTaxRate = saleIn.offlineOriginalTaxRate != null
+                && Number.isFinite(Number(saleIn.offlineOriginalTaxRate))
+                ? Math.max(0, Math.min(100, Number(saleIn.offlineOriginalTaxRate))) : null
+              const mergedLines = [...merged.values()]
+              const hasOriginalTerms = origTaxRate != null
+                && mergedLines.every(l => l.originalPrice != null)
+              if (hasOriginalTerms) {
+                const originalSubtotal = money(mergedLines.reduce(
+                  (sum, l) => sum + (l.originalPrice as number) * l.qty, 0))
+                const originalTermsTotal = computeTax(
+                  Math.max(0, money(originalSubtotal - discount)),
+                  origTaxRate, Boolean(saleIn.offlineOriginalTaxInclusive)).total
+                const riseTotal = money(total - originalTermsTotal)
+                // honoredDifference is a pre-tax discount amount; convert
+                // the proven total rise to the same basis before capping.
+                const maxHonored = taxRate > 0 && !taxInclusive
+                  ? money(riseTotal / (1 + taxRate / 100)) : riseTotal
+                if (riseTotal <= 0.01 || honoredDifference > maxHonored + 0.01)
+                  return rejected('لا يوجد ارتفاع سعر/ضريبة مثبت عن شروط البيع الأصلية — فرق السعر لا يُسجَّل، والمتبقي يحتاج عميلًا أو خصمًا صريحًا')
+              } else if (!isManager) {
+                return rejected('فرق السعر بلا إثبات لشروط البيع الأصلية يحتاج مديرًا أو مالكًا يزامن الفاتورة — الفاتورة محفوظة في الطابور')
+              }
+              // One authority line for everything the cashier gives away:
+              // the rung discount and the honored difference share the
+              // same 5% of subtotal (5% + 5% stacked past the limit
+              // before). Exactly 5% combined is allowed; over it needs
+              // a manager to sync (sale stays queued, never stranded).
+              if (!isManager && subtotal > 0
+                  && money(discount + honoredDifference) / subtotal > 0.05 + 1e-9)
+                return rejected('الخصم وفرق السعر معًا أكبر من 5% يحتاج مديرًا أو مالكًا يزامن الفاتورة — الفاتورة محفوظة في الطابور')
               effectiveDiscount = money(discount + honoredDifference)
               total = honorTarget
-              taxAmount = money(total - money(subtotal - effectiveDiscount))
+              // The honored total is gross (what stayed in the drawer), so
+              // its VAT is extracted from it — inclusive or exclusive.
+              // Deriving it as total - (subtotal - effectiveDiscount)
+              // booked inclusive VAT as exactly 0.
+              taxAmount = taxRate > 0
+                ? money(total - total / (1 + taxRate / 100)) : 0
               if (taxAmount < 0) taxAmount = 0
               try {
                 payment = normalizeSalePayments(saleIn, total, false)
