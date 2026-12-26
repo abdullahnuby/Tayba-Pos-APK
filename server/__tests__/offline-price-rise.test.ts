@@ -157,7 +157,9 @@ describe('offline price rise, paid in full, no customer', () => {
       idempotencyKey: 'rise-small', paymentMethod: 'cash', paid: 115,
       payments: [{ method: 'cash', amount: 115 }], taxRate: 0, taxInclusive: false,
       honorPaidTotal: true, offlineOriginalTotal: 115,
-      items: [{ variantId, quantity: 1, unitPrice: 120 }], discount: 0, total: 120,
+      offlineOriginalTaxRate: 0, offlineOriginalTaxInclusive: false,
+      items: [{ variantId, quantity: 1, unitPrice: 120, offlineOriginalUnitPrice: 115 }],
+      discount: 0, total: 120,
     })
     expect(small.status).toBe('applied')
     expect(small.total).toBe(115)

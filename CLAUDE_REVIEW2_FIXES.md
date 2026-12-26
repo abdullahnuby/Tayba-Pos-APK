@@ -112,3 +112,23 @@ No automatic correction: if the remainder is still coming, reopening to
 `shipped` makes it receivable again
 (`UPDATE stock_transfers SET status='shipped', completed_at=NULL WHERE id=...`);
 if it is lost, that is a stocktake/adjustment decision for the owner.
+
+## Claude review of the fixes (ea9603a) — new findings, 26 Dec 2026
+
+Claude re-tested at ea9603a and stopped at the free-message limit (resets
+12:50 Cairo). Closed: 1, 4, 6, 7, 8, 9. Partial: 2, 14. Still wrong: 3.
+Still on published main: 10, 13 (workflow unpublished, GitHub 403).
+No verdict yet: 5, 11, 12 and the four risks; uncovered areas pending.
+
+New findings in the fixes themselves, all independently confirmed and fixed:
+
+| Finding | Fix |
+|---|---|
+| P1 stocktake counted − session-opening balance (open 100, sell 7, count 93 → 86) | `expected_quantity` is now the book balance at the moment the count value is recorded/changed; re-saving the same value before approval does not absorb sales after the real count. Draft sessions opened before this fix with a saved count still carry the opening snapshot — cancel/reopen or recount with a changed value. |
+| P1 sale cash trapped in drawer after shift close | Seller chooses on shift close: leave فكة (custody amount, defaults to last custody) in the drawer or sweep all to treasury; transfer recorded drawer→treasury, custody is next shift's opening drawer balance. Published in 63e2430. |
+| P1 inclusive tax recorded 0 when sync honors old price (invoice 96) | Tax extracted from the amount actually collected: `total - total/(1+rate/100)`, inclusive and exclusive alike; total stays what was collected. 96 at 14% inclusive now records tax 11.79. |
+| P1 cashier reaches 10% in sync (5% discount + 5% price difference, price never changed) | Combined cap `(discount + honoredDifference)/subtotal > 5%` needs a manager. Client now sends original sale terms (`offlineOriginalUnitPrice`, original tax rate/inclusive) as evidence; server caps the honored difference at the proven rise, and proven no-rise is rejected even for a manager (use explicit discount or customer remainder). Legacy payloads without evidence: cashier rejected, manager can still sync. Note: no historical price ledger exists, so original terms are client-declared; the combined 5% cashier cap bounds abuse. |
+| P2 recurring expense records paused months retroactively on resume | `paused_from_period`/`paused_through_period` (migration 0022); generation skips the paused span. A month that fell due while active still backfills; pause+resume within one month still generates that month. |
+| P2-13 test fails on main (workflow unpublished) | Test skips with an explicit reason when the workflow file is absent; published pieces still checked; present-but-wrong workflow still fails. CI/Android permissions remain unpublished (GitHub workflow permission 403). |
+
+Full suite after merge: 1137 passed / 1 skipped, typecheck clean.

@@ -49,6 +49,14 @@ export interface OfflineSaleItem {
   factor?: number
   /** Sold unit name (dozen/half_dozen/...) kept with the factor. */
   unit?: string
+  /**
+   * Per-piece price this line was rung up at offline. Set only by the
+   * accept-server-price / adjust-to-available resolutions alongside
+   * honorPaidTotal (which rewrite unitPrice to the server price): it is
+   * the proof the server checks before booking a price difference, so
+   * no difference is generated when the price never actually changed.
+   */
+  offlineOriginalUnitPrice?: number
 }
 
 export interface OfflineSalePayload {
@@ -83,6 +91,10 @@ export interface OfflineSalePayload {
   /** Total the customer actually paid under, before the rise. The server
    *  verifies paid >= this before honoring (partial payments refuse). */
   offlineOriginalTotal?: number
+  /** Tax terms the sale was rung up under, preserved with honorPaidTotal
+   *  so the server can verify the rise over the original terms. */
+  offlineOriginalTaxRate?: number
+  offlineOriginalTaxInclusive?: boolean
   /**
    * Set only by 'retry-as-is': apply the sale at the exact price/tax
    * terms it was rung up under. Manager-only on the server, like
@@ -112,6 +124,8 @@ export interface OfflineSaleInput {
   allowNegativeStock?: boolean
   honorPaidTotal?: boolean
   offlineOriginalTotal?: number
+  offlineOriginalTaxRate?: number
+  offlineOriginalTaxInclusive?: boolean
   honorOfflineTerms?: boolean
 }
 
@@ -239,6 +253,10 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
       unitPrice: roundMoney(unitPrice),
       ...(factor > 1 ? { factor } : {}),
       ...(typeof item.unit === 'string' && item.unit ? { unit: item.unit } : {}),
+      ...(item.offlineOriginalUnitPrice != null
+        && Number.isFinite(Number(item.offlineOriginalUnitPrice))
+        && Number(item.offlineOriginalUnitPrice) >= 0
+        ? { offlineOriginalUnitPrice: roundMoney(Number(item.offlineOriginalUnitPrice)) } : {}),
     }
   })
   if (items.length === 0) throw new Error('Offline sale has no items')
@@ -289,6 +307,12 @@ export function normalizeSalePayload(input: OfflineSaleInput, nowMs: number): Of
     ...(input.honorPaidTotal ? { honorPaidTotal: true } : {}),
     ...(input.honorPaidTotal && input.offlineOriginalTotal != null
       ? { offlineOriginalTotal: roundMoney(Number(input.offlineOriginalTotal)) } : {}),
+    ...(input.honorPaidTotal && input.offlineOriginalTaxRate != null
+      && Number.isFinite(Number(input.offlineOriginalTaxRate))
+      ? {
+          offlineOriginalTaxRate: Math.max(0, Math.min(100, Number(input.offlineOriginalTaxRate))),
+          offlineOriginalTaxInclusive: Boolean(input.offlineOriginalTaxInclusive),
+        } : {}),
     ...(input.honorOfflineTerms ? { honorOfflineTerms: true } : {}),
   }
 }
@@ -733,10 +757,29 @@ export class SaleQueue {
       // Cash tendered over the original total was handed back as change;
       // only the original total stayed in the drawer.
       const keptPaid = paidTaken != null ? Math.min(paidTaken, sale.payload.total) : null
-      const taxChanged = sale.conflicts.some((c) => c.reason === 'tax_changed')
-      const honorFor = (newTotal: number): boolean =>
+      // Original offline terms, captured before any resolution rewrites
+      // prices/tax: the proof of rise sent with honorPaidTotal. A price
+      // difference is honored only when the new total actually rose over
+      // these terms for the resubmitted lines — VAT switching to
+      // tax-inclusive at the same total, or a stock-only shrink, must
+      // not invent one.
+      const originalPriceOf = (item: OfflineSaleItem): number =>
+        sale.payload.items.find((o) => o.variantId === item.variantId
+          && (o.factor || 1) === (item.factor || 1))?.unitPrice ?? item.unitPrice
+      const originalTermsTotalFor = (items: OfflineSaleItem[], discount: number): number => {
+        const subtotal = roundMoney(items.reduce(
+          (sum, i) => sum + i.quantity * originalPriceOf(i), 0))
+        const net = Math.max(0, roundMoney(subtotal - discount))
+        const rate = sale.payload.taxRate ?? 0
+        return rate && !sale.payload.taxInclusive
+          ? roundMoney(net + roundMoney(net * rate / 100)) : net
+      }
+      const withOriginalTerms = (items: OfflineSaleItem[]): OfflineSaleItem[] =>
+        items.map((i) => ({ ...i, offlineOriginalUnitPrice: originalPriceOf(i) }))
+      const honorFor = (newTotal: number, items: OfflineSaleItem[], discount: number): boolean =>
         !sale.payload.customerId && paidInFull
-        && (newTotal > (keptPaid as number) + 0.005 || taxChanged)
+        && newTotal > (keptPaid as number) + 0.005
+        && newTotal > originalTermsTotalFor(items, discount) + 0.005
       const honorDetail = (newTotal: number): string =>
         `honorPaidTotal: total ${newTotal} over paid ${keptPaid}, difference booked as price-difference discount; `
 
@@ -747,7 +790,11 @@ export class SaleQueue {
         // Force means the original terms: stock may go negative AND the
         // price/tax the customer actually paid under is honored. Without
         // honorOfflineTerms a price_changed sale conflicted forever.
-        const { honorPaidTotal: _dropped, ...rest } = sale.payload
+        const {
+          honorPaidTotal: _dropped, offlineOriginalTotal: _droppedTotal,
+          offlineOriginalTaxRate: _droppedRate,
+          offlineOriginalTaxInclusive: _droppedIncl, ...rest
+        } = sale.payload
         sale.payload = { ...rest, allowNegativeStock: true, honorOfflineTerms: true }
         sale.status = 'pending'
         detail = 'Forced retry at original price/tax terms; server may drive stock negative (manager-only)'
@@ -816,13 +863,18 @@ export class SaleQueue {
           } else if (paid != null) {
             paid = Math.min(paid, total, sale.payload.total)
           }
-          const honor = honorFor(total)
+          const honor = honorFor(total, items, discount)
           if (honor) detail += honorDetail(total)
           sale.payload = normalizeSalePayload(
             {
-              ...sale.payload, items, discount, payments, paid,
+              ...sale.payload,
+              items: honor ? withOriginalTerms(items) : items,
+              discount, payments, paid,
               honorPaidTotal: honor || undefined,
               offlineOriginalTotal: honor ? sale.payload.total : undefined,
+              offlineOriginalTaxRate: honor ? (sale.payload.taxRate ?? 0) : undefined,
+              offlineOriginalTaxInclusive: honor
+                ? Boolean(sale.payload.taxInclusive) : undefined,
               honorOfflineTerms: undefined,
             },
             this.now(),
@@ -874,14 +926,19 @@ export class SaleQueue {
         } else if (paid != null) {
           paid = Math.min(paid, total, sale.payload.total)
         }
-        const honor = honorFor(total)
+        const honor = honorFor(total, items, discount)
         if (honor) detail += honorDetail(total)
         sale.payload = normalizeSalePayload(
           {
-            ...sale.payload, items, discount, payments, paid,
+            ...sale.payload,
+            items: honor ? withOriginalTerms(items) : items,
+            discount, payments, paid,
             ...(taxConflict ? { taxRate, taxInclusive } : {}),
             honorPaidTotal: honor || undefined,
             offlineOriginalTotal: honor ? sale.payload.total : undefined,
+            offlineOriginalTaxRate: honor ? (sale.payload.taxRate ?? 0) : undefined,
+            offlineOriginalTaxInclusive: honor
+              ? Boolean(sale.payload.taxInclusive) : undefined,
             honorOfflineTerms: undefined,
           },
           this.now(),

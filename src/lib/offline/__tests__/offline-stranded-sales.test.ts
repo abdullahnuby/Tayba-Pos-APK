@@ -79,7 +79,9 @@ describe('P1-5 accept-server-price with a price rise and no customer', () => {
       { variantId: 'v1', reason: 'insufficient_stock', requested: 5, available: 2, clientPrice: 45, serverPrice: 200 },
     ])
     const resolved = queue.resolveConflict('adj-1', 'adjust-to-available')
-    expect(resolved.payload.items).toEqual([{ variantId: 'v1', quantity: 2, unitPrice: 200 }])
+    expect(resolved.payload.items).toEqual([
+      { variantId: 'v1', quantity: 2, unitPrice: 200, offlineOriginalUnitPrice: 45 },
+    ])
     expect(resolved.payload.total).toBe(400)
     expect(resolved.payload.honorPaidTotal).toBe(true)
   })
